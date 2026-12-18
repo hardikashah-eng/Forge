@@ -23,19 +23,24 @@ def _request(token: str, method: str, url: str, body: dict[str, Any] | None = No
     return json.loads(raw) if raw else None
 
 
-def with_marker(markdown: str) -> str:
-    return f"{MARKER}\n{markdown}"
+CHANGESET_MARKER = "<!-- forge-changeset -->"
 
 
-def find_comment(comments: list[dict[str, Any]]) -> int | None:
-    """Return the id of Forge's existing scorecard comment, if there is one."""
+def with_marker(markdown: str, marker: str = MARKER) -> str:
+    return f"{marker}\n{markdown}"
+
+
+def find_comment(comments: list[dict[str, Any]], marker: str = MARKER) -> int | None:
+    """Return the id of Forge's existing comment with this marker, if there is one."""
     for comment in comments:
-        if MARKER in str(comment.get("body", "")):
+        if marker in str(comment.get("body", "")):
             return int(comment["id"])
     return None
 
 
-def upsert_pr_comment(token: str, repository: str, pr_number: int, markdown: str) -> str:
+def upsert_pr_comment(
+    token: str, repository: str, pr_number: int, markdown: str, marker: str = MARKER
+) -> str:
     """Create or update the scorecard comment on ``owner/repo`` PR ``pr_number``.
 
     Returns the comment's URL.
@@ -49,8 +54,8 @@ def upsert_pr_comment(token: str, repository: str, pr_number: int, markdown: str
         if len(batch) < 100:
             break
         page += 1
-    body = {"body": with_marker(markdown)}
-    existing = find_comment(comments)
+    body = {"body": with_marker(markdown, marker)}
+    existing = find_comment(comments, marker)
     if existing is None:
         created = _request(token, "POST", f"{base}/{pr_number}/comments", body)
         return str(created["html_url"])

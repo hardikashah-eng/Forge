@@ -84,6 +84,16 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--base", required=True)
     verify.add_argument("--head", default="HEAD")
 
+    cs = sub.add_parser(
+        "changeset", help="Score linked PRs across repos together and gate them as one change"
+    )
+    cs.add_argument("manifest", type=Path, help="YAML: link and members (repo, base, head)")
+    cs.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
+    cs.add_argument("--json", action="store_true")
+    cs.add_argument(
+        "--comment", action="store_true", help="post the change-set result on every member PR"
+    )
+
     base = sub.add_parser(
         "baseline", help="Score a project's recent merged PRs N times and check reproducibility"
     )
@@ -104,6 +114,28 @@ def _baseline(args: argparse.Namespace) -> int:
         print(f"forge: {len(unstable)} PR(s) were not reproducible", file=sys.stderr)
         return 1
     return 0
+
+
+def _changeset(args: argparse.Namespace) -> int:
+    from forge import changeset
+
+    result = changeset.score_changeset(changeset.load_manifest(args.manifest))
+    text = changeset.markdown(result)
+    if args.comment:
+        token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        for m in result.members:
+            if not (token and m.member.repository and m.member.pr):
+                continue
+            try:
+                url = github.upsert_pr_comment(
+                    token, m.member.repository, m.member.pr, text, github.CHANGESET_MARKER
+                )
+                print(f"forge: change set posted to {url}", file=sys.stderr)
+            except (URLError, OSError, ValueError) as exc:
+                print(f"forge: could not comment on {m.member.repository}#{m.member.pr}: {exc}",
+                      file=sys.stderr)  # fmt: skip
+    print(result.model_dump_json(indent=2) if args.json else text)
+    return 1 if result.gate in _EXIT_ON[args.fail_on] else 0
 
 
 def _spec_verify(args: argparse.Namespace) -> int:
@@ -186,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
         return _baseline(args)
     if args.command == "spec":
         return _spec_verify(args)
+    if args.command == "changeset":
+        return _changeset(args)
     if args.command == "score":
         return _score(args)
     if args.command == "explain":
