@@ -3,10 +3,10 @@ language: python
 version: 0.1.0
 files: ["**/*.py"]
 
-toolchain:
+toolchain:                      # pinned; Forge records these in every verdict's fingerprint
   python: "3.12"
-  mypy: "1.13"
-  ruff: "0.8"
+  mypy: "2.3.1"
+  ruff: "0.16.9"
 
 checks:
   typecheck: { tool: mypy, flags: ["--strict"] }
@@ -36,7 +36,7 @@ rules:
     description: Public functions and methods have full type hints.
     rationale: Lets mypy catch interface breaks before runtime.
     severity: error
-    check: { mypy: [disallow_untyped_defs] }
+    check: { mypy: [no-untyped-def] }
     status: active
 
   - id: py.no-eval
