@@ -27,6 +27,10 @@ EXPECTED_TOOLS = {
     "verify_specs",
     "list_standards",
     "run_tests",
+    "qualify_agent",
+    "agent_record",
+    "compare_agents",
+    "check_agent",
 }
 
 

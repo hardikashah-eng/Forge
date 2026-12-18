@@ -44,6 +44,8 @@ jobs:
       number: ${{ steps.pr.outputs.number }}
       base: ${{ steps.pr.outputs.base }}
       sha: ${{ steps.pr.outputs.sha }}
+      author: ${{ steps.pr.outputs.author }}
+      author_type: ${{ steps.pr.outputs.author_type }}
     steps:
       - name: Find the open pull request for this commit
         id: pr
@@ -53,18 +55,20 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           gh api --paginate "repos/${REPO}/pulls?state=open&per_page=100" \
-            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | \"\(.number) \(.base.ref)\"" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | \"\(.number) \(.base.ref) \(.user.login) \(.user.type)\"" \
             | head -n 1 > pr.txt
           if [ ! -s pr.txt ]; then
             echo "No open pull request has head ${HEAD_SHA}; nothing to score."
             exit 0
           fi
-          read -r number base < pr.txt
+          read -r number base author author_type < pr.txt
           case "$number" in (*[!0-9]*|'') echo "bad PR number"; exit 1;; esac
           {
             echo "number=${number}"
             echo "base=${base}"
             echo "sha=${HEAD_SHA}"
+            echo "author=${author}"
+            echo "author_type=${author_type}"
           } >> "$GITHUB_OUTPUT"
 
   # Runs the PR's code: the target branch's tests and test config against the PR's code,
@@ -219,6 +223,36 @@ jobs:
           fi
           exit "$score_status"
 
+      # Agent registry (optional): set the repository variable FORGE_REGISTRY_REPO
+      # (owner/name of the registry) to block PRs from agents that aren't onboarded.
+      # A private registry also needs the secret FORGE_REGISTRY_TOKEN (read-only).
+      - name: Check the agent registry
+        if: vars.FORGE_REGISTRY_REPO != ''
+        env:
+          REGISTRY: ${{ vars.FORGE_REGISTRY_REPO }}
+          REGISTRY_TOKEN: ${{ secrets.FORGE_REGISTRY_TOKEN }}
+          AUTHOR: ${{ needs.find.outputs.author }}
+          AUTHOR_TYPE: ${{ needs.find.outputs.author_type }}
+          BASE_REF: ${{ needs.find.outputs.base }}
+        run: |
+          # agents are bot accounts, or PRs whose commits declare Forge-Agent
+          version="$(git log --format='%(trailers:key=Forge-Agent-Version,valueonly)' \
+            "origin/${BASE_REF}..refs/forge/pr-head" | grep -m1 . || true)"
+          declared="$(git log --format='%(trailers:key=Forge-Agent,valueonly)' \
+            "origin/${BASE_REF}..refs/forge/pr-head" | grep -m1 . || true)"
+          if [ "$AUTHOR_TYPE" != "Bot" ] && [ -z "$declared" ]; then
+            echo "Author ${AUTHOR} is a person and no commit declares an agent; no check."
+            exit 0
+          fi
+          url="https://github.com/${REGISTRY}.git"
+          if [ -n "$REGISTRY_TOKEN" ]; then
+            url="https://x-access-token:${REGISTRY_TOKEN}@github.com/${REGISTRY}.git"
+          fi
+          git clone -q --depth 1 "$url" registry
+          forge agent check --registry registry --login "$AUTHOR" \
+            ${version:+--version "$version"} --json > out/agent.json || true
+          cat out/agent.json
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -266,4 +300,5 @@ jobs:
           forge post \
             --repository "$REPO" --pr "$PR" --sha "$SHA" \
             --scorecard out/scorecard.json --markdown out/scorecard.md \
-            --target-url "$RUN_URL" --fail-on block
+            --target-url "$RUN_URL" --fail-on block \
+            $( [ -f out/agent.json ] && echo --agent-check out/agent.json )

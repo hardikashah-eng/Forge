@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from urllib.error import URLError
 
-from forge import compliance, github, report, scorecard, spec, testrun
+from forge import cli_agents, compliance, github, report, scorecard, spec, testrun
 from forge.context import open_context
 from forge.gitutil import GitError
 
@@ -98,6 +98,8 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--base", required=True)
     verify.add_argument("--head", default="HEAD")
 
+    cli_agents.add_parsers(sub)
+
     tr = sub.add_parser("tests", help="Trusted test evidence")
     tr_sub = tr.add_subparsers(dest="tests_command", required=True)
     run_p = tr_sub.add_parser(
@@ -129,6 +131,9 @@ def _parser() -> argparse.ArgumentParser:
     post.add_argument("--markdown", type=Path, help="Markdown from `forge score`")
     post.add_argument("--target-url", help="link shown on the status, e.g. the run")
     post.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
+    post.add_argument("--agent-check", type=Path,
+                      help="JSON from `forge agent check`: an agent that isn't onboarded "
+                      "raises the gate")  # fmt: skip
 
     cs = sub.add_parser(
         "changeset", help="Score linked PRs across repos together and gate them as one change"
@@ -294,6 +299,22 @@ def _tests_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _agent_gate(path: Path | None, gate: str | None) -> tuple[str | None, str]:
+    """Raise the gate when the agent registry says the PR's author may not merge."""
+    if path is None or not path.is_file() or gate is None:
+        return gate, ""
+    try:
+        check = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return "block", "> ⛔ **Agent registry:** the registry check produced no result.\n\n"
+    if check.get("allowed"):
+        return gate, f"> ✅ **Agent registry:** {check.get('message', '')}\n\n"
+    order = {"pass": 0, "review": 1, "block": 2}
+    level = str(check.get("gate", "block"))
+    raised = level if order.get(level, 2) > order[gate] else gate
+    return raised, f"> ⛔ **Agent registry:** {check.get('message', '')}\n\n"
+
+
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -307,8 +328,9 @@ def _post(args: argparse.Namespace) -> int:
             gate = None
     if gate not in (None, "pass", "review", "block"):
         gate = None
+    gate, note = _agent_gate(args.agent_check, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:
-        _comment(args, args.markdown.read_text(encoding="utf-8"), pr=args.pr)
+        _comment(args, note + args.markdown.read_text(encoding="utf-8"), pr=args.pr)
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
     github.set_status(token, args.repository, args.sha, state, description, args.target_url)
     print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
@@ -317,6 +339,9 @@ def _post(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    handled = cli_agents.run(args)
+    if handled is not None:
+        return handled
     if args.command == "post":
         return _post(args)
     if args.command == "tests":

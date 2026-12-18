@@ -20,14 +20,19 @@ from forge import (
     __version__,
     bypass,
     changeset,
+    cli_agents,
     compliance,
     gitutil,
     integrity,
+    meter,
+    qualify,
     report,
     rulecheck,
     scorecard,
+    suite,
     testrun,
 )
+from forge import registry as agent_registry
 from forge import spec as spec_mod
 from forge import standards as std_mod
 from forge.context import open_context
@@ -248,6 +253,65 @@ def run_tests(
         for r in evidence.runs
     ]
     return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": out_path}
+
+
+@server.tool()
+def qualify_agent(
+    agent_command: str,
+    name: str,
+    version: str,
+    suite_path: str,
+    out_path: str,
+    sandbox_user: str | None = None,
+    pricing_path: str | None = None,
+    registry_path: str | None = None,
+    cases: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run an agent on a qualification suite (known regressions, improvements, no-ops)
+    and return the sealed report: pass rates per set, every case's result, scorecard and
+    effort (tokens measured by Forge's proxy, cost, time, iterations).
+
+    This runs the agent's launch command on this machine. Onboarding still happens only
+    through `forge agent onboard` and a reviewed registry PR.
+    """
+    agent = qualify.AgentSpec(name=name, version=version, command=agent_command)
+    thresholds = (
+        agent_registry.load_config(Path(registry_path)).thresholds if registry_path else None
+    )
+    pricing = meter.load_pricing(Path(pricing_path)) if pricing_path else None
+    report = qualify.qualify(agent, suite.load(Path(suite_path)), Path(out_path), sandbox_user,
+                             pricing, thresholds, None, cases)  # fmt: skip
+    return {"report": report.model_dump(mode="json"), "markdown": qualify.markdown(report)}
+
+
+@server.tool()
+def agent_record(registry_path: str, name: str | None = None) -> dict[str, Any]:
+    """An agent's registry history (identity, qualifications, decisions, track record),
+    or every agent's current status when ``name`` is omitted."""
+    root = Path(registry_path)
+    if name is None:
+        return {"agents": [a.model_dump(mode="json") for a in agent_registry.agents(root)]}
+    history = agent_registry.entries(root, name)
+    if not history:
+        return {"error": f"{name} isn't registered"}
+    return {
+        "status": agent_registry.fold(history).model_dump(mode="json"),
+        "entries": [e.model_dump(mode="json") for e in history],
+        "track": agent_registry.track(root, name),
+    }
+
+
+@server.tool()
+def compare_agents(registry_path: str, names: list[str]) -> dict[str, Any]:
+    """Agents side by side: qualification results, tokens, cost per solved case, time,
+    and their track records."""
+    return {"markdown": cli_agents.compare_markdown(Path(registry_path), names)}
+
+
+@server.tool()
+def check_agent(registry_path: str, login: str, version: str | None = None) -> dict[str, Any]:
+    """Whether PRs from this account may merge: onboarded, current and the qualified version."""
+    return agent_registry.check(Path(registry_path), login, version).model_dump(mode="json")
 
 
 @server.tool()
