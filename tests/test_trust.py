@@ -194,3 +194,17 @@ def test_repeated_runs_are_identical(tmp_path: Path) -> None:
 
     assert len({r.fingerprint for r in runs}) == 1
     assert len({(r.score, r.gate) for r in runs}) == 1
+
+
+def test_repeated_finding_code_has_diminishing_cost(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    base = _commit(repo, {"src/pkg/__init__.py": ""}, "base")
+    bad = "".join(f'def f{i}() -> int:\n    return "x{i}"\n\n\n' for i in range(5))
+    head = _commit(repo, {"src/pkg/bad.py": bad.rstrip() + "\n"}, "head")
+
+    verdict = compliance.check(repo, base, head)
+
+    (python,) = verdict.languages
+    points = [s.penalty for s in python.new if s.finding.code == "return-value"]
+    assert points == [10, 10, 10, 1, 1]
+    assert verdict.score == 68

@@ -68,17 +68,28 @@ def _diff_size(repo: Path, base: str, head: str) -> tuple[int, int]:
     return files, lines
 
 
+_CODE = (".py",)
+
+
 def score_project(url: str, count: int, runs: int, work: Path) -> list[PrResult]:
+    """Score the last ``count`` merged PRs that change code (docs-only and CI-only PRs are
+    skipped, since there is nothing to rank them on)."""
     name = url.rstrip("/").removesuffix(".git").split("github.com/")[-1]
-    repo = _clone(url, work / name.replace("/", "__"), depth=count + 2)
-    commits = _git(repo, "log", "--first-parent", f"-n{count}", "--format=%H%x09%s").splitlines()
+    scan = count * 8
+    repo = _clone(url, work / name.replace("/", "__"), depth=scan + 2)
+    commits = _git(repo, "log", "--first-parent", f"-n{scan}", "--format=%H%x09%s").splitlines()
     results: list[PrResult] = []
     for line in commits:
+        if len(results) >= count:
+            break
         sha, subject = line.split("\t", 1)
         try:
             parent = _git(repo, "rev-parse", f"{sha}^1").strip()
         except subprocess.CalledProcessError:
             continue  # reached the shallow boundary
+        changed = _git(repo, "diff", "--name-only", parent, sha).splitlines()
+        if not any(path.endswith(_CODE) for path in changed):
+            continue
         verdicts = [compliance.check(repo, parent, sha, use_merge_base=False) for _ in range(runs)]
         first = verdicts[0]
         codes = Counter(s.finding.code for lang in first.languages for s in lang.new).most_common(3)

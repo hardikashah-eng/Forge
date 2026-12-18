@@ -26,7 +26,8 @@ tests:                          # files checked for removed, skipped or weakened
 
 tiers:                          # how much a finding matters; the longest code prefix wins
   cosmetic: [E1, E2, E3, E4, E5, W, I, UP]          # layout, import order, modern syntax
-  hygiene: [F401, F841, S101, S603, S607]           # tidy-ups and noisy security heuristics
+  hygiene:                                          # tidy-ups, conventions, noisy heuristics
+    [F401, F841, S101, S603, S607, B905, no-untyped-def, no-untyped-call]
   defect: [B, S, E7, E9, F]                         # likely bugs and real security issues
   evidence: [import-not-found, import-untyped]      # the type checker couldn't see a dependency
 
@@ -53,6 +54,7 @@ rules:
     rationale: Lets mypy catch interface breaks before runtime.
     severity: error
     check: { mypy: [no-untyped-def] }
+    exclude: ["tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"]
     status: active
 
   - id: py.no-eval

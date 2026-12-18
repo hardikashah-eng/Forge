@@ -1,0 +1,76 @@
+project,commit,pr,title,files_changed,lines_changed,score,gate,defects,hygiene,cosmetic,top_codes,incomplete,reproducible
+pallets/flask,49943b5a9441,#6176,add `versionchanged` for ctx signature change (#6176),1,78,100,pass,0,0,0,,1,True
+pallets/flask,d04a0c15a83c,,fix example typo,1,4,,pass,0,0,0,,0,True
+pallets/flask,f2ef7a553e80,,werkzeug 3.2 compat,3,25,80,review,20,0,0,assertions-reduced×1,1,True
+pallets/flask,d086db856be1,,fix typing,1,3,100,pass,0,0,0,,0,True
+pallets/flask,329c32b91693,,fix dev,2,69,90,pass,10,0,0,assignment×1,1,True
+pallets/flask,41cb747cd5a9,,fix link,1,6,,pass,0,0,0,,0,True
+pallets/flask,728c5e440af7,#6168,drop support for Python 3.10 (#6168),12,500,70,review,25,0,5,"F821×1, I001×1, assertions-reduced×1",0,True
+pallets/flask,d73fa1cdcbd8,,fix docs ref,1,4,100,pass,0,0,0,,1,True
+pallets/flask,d318b6834711,,explain seek,1,4,100,pass,0,0,0,,0,True
+pallets/flask,2a8a38b051fc,,support query in methodview,1,2,100,pass,0,0,0,,0,True
+pallets/flask,d8eaaba82465,#6133,add `app.query` route decorator (#6133),3,16,100,pass,0,0,0,,0,True
+pallets/flask,3596b1ab61ce,,add entry,1,1,,pass,0,0,0,,0,True
+pallets/flask,05e9c6bd630e,#6096,"Fix `.partition("":"")` usage on potential IPv6 addresses (#6096)",4,28,80,pass,20,0,0,no-untyped-def×2,1,True
+pallets/flask,514fc6b3e840,,Merge branch 'stable',5,16,100,pass,0,0,0,,1,True
+pallets/flask,8b4fd5d18611,,use header properties,2,16,100,pass,0,0,0,,1,True
+pallets/click,656c391b60c9,#3929,Remove deprecations 9.0 (#3929),14,396,0,review,140,0,5,"test-removed×6, no-untyped-def×2, I001×1",1,True
+pallets/click,4f776f287abe,#3924,Parser rewrite 2 (#3924),24,2141,0,review,645,15,0,"no-untyped-def×53, S101×4, test-removed×4",0,True
+pallets/click,08b803cf32ce,#3921,Python 3.11 cleanups (#3921),10,42,90,pass,10,0,0,no-untyped-def×1,0,True
+pallets/click,e38188e9e205,#3920,Drop support for Python 3.10 (#3920),33,509,75,review,20,0,5,"no-redef×2, I001×1",0,True
+pallets/click,8d0cd41bb5c3,#3918,"The parameter receives an open file object, not a path (#3918)",1,3,,pass,0,0,0,,0,True
+pallets/click,a46a95c733d0,#3902,Help pages no longer break a line within a hyphenated word (#3902),6,315,0,review,100,0,0,"no-untyped-def×6, test-removed×2",0,True
+pallets/click,8abb77a8432e,#3911,Merge stable into main (#3911),5,73,,pass,0,0,0,,0,True
+pallets/click,fdb65f480971,#3896,Add `context_settings` parameter to `CliRunner.invoke` (#3896),5,218,20,review,80,0,0,no-untyped-def×8,0,True
+pallets/click,dd149eb3129d,#3910,Merge stable into main (#3910),31,1178,0,review,100,0,0,"no-untyped-def×7, no-redef×3",0,True
+pallets/click,ac0e297ec2d7,#3878,Print `\x04` and `\x1a` input bytes as `^D` and `^Z` in `CliRunner` (#3878),4,118,50,review,50,0,0,"no-untyped-def×4, no-redef×1",0,True
+pallets/click,2247b35ea1c4,#3877,Add `Parameter.spec` and deprecate `human_readable_name` (#3877),7,292,10,review,90,0,0,"no-untyped-def×7, no-redef×2",0,True
+pallets/click,06b2a6787411,#3866,"Deprecate parameter names that are: not a Python identifier, or a Python Keyword",8,884,0,review,610,0,0,"no-untyped-def×59, no-redef×2",0,True
+pallets/click,3cbaa76b6014,#3876,Merge stable into main (#3876),11,396,0,review,150,0,0,"no-untyped-def×12, no-redef×1, test-removed×1",0,True
+pallets/click,6aabf099bfdd,#3851,Stable (#3851),30,1597,0,review,790,5,5,"no-untyped-def×56, no-untyped-call×12, no-redef×3",0,True
+pallets/click,36baa15ff831,#3801,Start 8.5.1. (#3801),3,8,,pass,0,0,0,,0,True
+psf/requests,76dfda3dbbe3,#7640,Bump the actions group with 2 updates (#7640),5,14,,pass,0,0,0,,0,True
+psf/requests,3c7baaa05ab4,#7636,Bump the actions group with 4 updates (#7636),2,8,,pass,0,0,0,,0,True
+psf/requests,611c6162cbc4,#7628,Bump the actions group with 3 updates (#7628),1,6,,pass,0,0,0,,0,True
+psf/requests,dae7ef63b4df,#7616,Bump https://github.com/astral-sh/ruff-pre-commit (#7616),1,2,,pass,0,0,0,,0,True
+psf/requests,5460f467b02e,#7609,Update lock-issues.yml to latest dependencies (#7609),1,2,,pass,0,0,0,,0,True
+psf/requests,6af0b94158bb,#7608,Bump https://github.com/astral-sh/ruff-pre-commit (#7608),1,2,,pass,0,0,0,,0,True
+psf/requests,8f8b212de8c2,#7606,Bump https://github.com/astral-sh/ruff-pre-commit (#7606),1,2,,pass,0,0,0,,0,True
+psf/requests,806835628897,#7603,Bump https://github.com/astral-sh/ruff-pre-commit (#7603),1,2,,pass,0,0,0,,0,True
+psf/requests,1f6589ec3a1e,#7598,Bump https://github.com/astral-sh/ruff-pre-commit (#7598),1,2,,pass,0,0,0,,0,True
+psf/requests,414f0513c338,#7596,Bump the actions group with 2 updates (#7596),5,14,,pass,0,0,0,,0,True
+psf/requests,ded32878c009,#7597,Bump https://github.com/astral-sh/ruff-pre-commit (#7597),1,2,,pass,0,0,0,,0,True
+psf/requests,69f84847045b,#7591,Bump the actions group with 3 updates (#7591),1,6,,pass,0,0,0,,0,True
+psf/requests,b17c61b618b1,#7590,Bump https://github.com/astral-sh/ruff-pre-commit (#7590),1,2,,pass,0,0,0,,0,True
+psf/requests,f361ead047be,#7562,Bump https://github.com/astral-sh/ruff-pre-commit (#7562),1,2,,pass,0,0,0,,0,True
+psf/requests,d38495c90653,#7576,Fix link to AI Policy in CONTRIBUTING.md (#7576),1,2,,pass,0,0,0,,0,True
+encode/httpx,e347fb5e93b9,#3872,Fix Python version in publish.yml (#3872),1,2,,pass,0,0,0,,0,True
+encode/httpx,c894c553dbbc,#3871,Release 0.29 (#3871),2,4,100,pass,0,0,0,,0,True
+encode/httpx,7cff5f79bc78,#3836,Add Python 3.14 to the test matrix (#3836),2,4,,pass,0,0,0,,0,True
+encode/httpx,08cf535b34a2,#3834,Update PR template (#3834),1,2,,pass,0,0,0,,0,True
+encode/httpx,fdc0b4d62b87,#3831,Revise contributing guidelines for HTTPX (#3831),1,39,,pass,0,0,0,,0,True
+encode/httpx,c34809e81522,#3832,Version 1.0 (#3832),5,18,100,pass,0,0,0,,0,True
+encode/httpx,b5addb64f016,#3773,Adapt test_response_decode_text_using_autodetect for chardet 6.0 (#3773),1,5,100,pass,0,0,0,,0,True
+encode/httpx,ae1b9f66238f,#3699,Expose `FunctionAuth` in `__all__` (#3699),3,7,95,pass,5,0,0,F405×1,0,True
+encode/httpx,ca097c96f97d,#3703,docs/ssl: fix typo (#3703),1,2,,pass,0,0,0,,0,True
+encode/httpx,def4778d622e,#3692,Fixed a syntax error in the file upload example (#3692),1,2,,pass,0,0,0,,0,True
+encode/httpx,435e1dac899a,#3677,Bump actions/setup-python from 5 to 6 (#3677),2,4,,pass,0,0,0,,0,True
+encode/httpx,4b23574cf833,#3665,Update dependencies (#3665),1,2,,pass,0,0,0,,0,True
+encode/httpx,652f051feaf1,#3579,Documentation for SSL_CERT_FILE and SSL_CERT_DIR (#3579),2,40,,pass,0,0,0,,0,True
+encode/httpx,3fee27838e9f,#3589,[docs] Remove load_ssl_context & load_verify_locations DEBUG log (#3589),1,4,,pass,0,0,0,,0,True
+encode/httpx,bc00d2bd9f71,#3649,Update compatibility.md with documentation of exceptions differences (#3649),1,4,,pass,0,0,0,,0,True
+Textualize/rich,7d1483398fac,,Revise AI policy for PRs and issue submissions,1,14,,pass,0,0,0,,0,True
+Textualize/rich,3a109ccdffe5,#4253,Merge pull request #4253 from Textualize/typing-updates,73,2504,10,review,85,0,5,"E501×114, UP035×40, UP037×25",1,True
+Textualize/rich,7ceca93d4bb1,#4252,Merge pull request #4252 from Textualize/reformatpy315,34,243,85,pass,5,5,5,"UP006×9, UP045×3, UP007×2",0,True
+Textualize/rich,4a9a4637c916,#4251,Merge pull request #4251 from Textualize/py315,20,2672,90,pass,5,0,5,"E501×8, UP006×1, B905×1",1,True
+Textualize/rich,9d8f9a372cc5,#4175,Merge pull request #4175 from Textualize/fix-readme-master-to-main,18,1546,,pass,0,0,0,,0,True
+Textualize/rich,46cebbb032f9,,fix changelog,1,3,,pass,0,0,0,,0,True
+Textualize/rich,6ac483cbea39,,correction,1,4,,pass,0,0,0,,0,True
+Textualize/rich,458a9109c8b7,#4080,Merge pull request #4080 from Textualize/bump1500,2,8,,pass,0,0,0,,0,True
+Textualize/rich,ffe2edc5968e,#4079,Merge pull request #4079 from Textualize/inline-table-code,3,24,95,pass,0,0,5,E501×1,0,True
+Textualize/rich,19c67b9a3479,#4077,Merge pull request #4077 from Textualize/isattry,3,21,80,pass,20,0,0,"no-untyped-def×1, arg-type×1",0,True
+Textualize/rich,58ac15120fe2,#4076,Merge pull request #4076 from Textualize/ansi-newline,4,36,85,pass,10,0,5,"E501×1, no-untyped-def×1",0,True
+Textualize/rich,9cb198944f81,#4075,Merge pull request #4075 from Textualize/empty-end,5,37,70,review,25,0,5,"UP007×1, attr-defined×1, F811×1",0,True
+Textualize/rich,1fc7cb210ae5,#3941,Merge pull request #3941 from SudheerKovvuru/fix-save-html-typing,1,13,95,pass,0,0,5,"UP007×3, I001×1, E501×1",0,True
+Textualize/rich,a9c4aaba7ead,,support html inline,2,9,100,pass,0,0,0,,0,True
+Textualize/rich,ee8378c3bbbd,#4073,Merge pull request #4073 from Textualize/bump1434,2,9,,pass,0,0,0,,0,True

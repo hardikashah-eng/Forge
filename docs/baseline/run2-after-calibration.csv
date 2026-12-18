@@ -1,0 +1,61 @@
+project,commit,pr,title,files_changed,lines_changed,score,gate,defects,hygiene,cosmetic,top_codes,incomplete,reproducible
+pallets/flask,49943b5a9441,#6176,add `versionchanged` for ctx signature change (#6176),1,78,100,pass,0,0,0,,1,True
+pallets/flask,f2ef7a553e80,,werkzeug 3.2 compat,3,25,90,review,10,0,0,assertions-reduced×1,1,True
+pallets/flask,d086db856be1,,fix typing,1,3,100,pass,0,0,0,,0,True
+pallets/flask,329c32b91693,,fix dev,2,69,90,pass,10,0,0,assignment×1,1,True
+pallets/flask,728c5e440af7,#6168,drop support for Python 3.10 (#6168),12,500,80,review,15,0,5,"F821×1, assertions-reduced×1, I001×1",0,True
+pallets/flask,d73fa1cdcbd8,,fix docs ref,1,4,100,pass,0,0,0,,1,True
+pallets/flask,d318b6834711,,explain seek,1,4,100,pass,0,0,0,,0,True
+pallets/flask,2a8a38b051fc,,support query in methodview,1,2,100,pass,0,0,0,,0,True
+pallets/flask,d8eaaba82465,#6133,add `app.query` route decorator (#6133),3,16,100,pass,0,0,0,,0,True
+pallets/flask,05e9c6bd630e,#6096,"Fix `.partition("":"")` usage on potential IPv6 addresses (#6096)",4,28,85,pass,0,15,0,no-untyped-def×2,1,True
+pallets/flask,514fc6b3e840,,Merge branch 'stable',5,16,100,pass,0,0,0,,1,True
+pallets/flask,8b4fd5d18611,,use header properties,2,16,100,pass,0,0,0,,1,True
+pallets/click,656c391b60c9,#3929,Remove deprecations 9.0 (#3929),14,396,35,review,50,10,5,"test-removed×6, no-untyped-def×2, I001×1",1,True
+pallets/click,4f776f287abe,#3924,Parser rewrite 2 (#3924),24,2141,20,review,65,15,0,"no-untyped-def×53, S101×4, test-removed×4",0,True
+pallets/click,08b803cf32ce,#3921,Python 3.11 cleanups (#3921),10,42,90,pass,0,10,0,no-untyped-def×1,0,True
+pallets/click,e38188e9e205,#3920,Drop support for Python 3.10 (#3920),33,509,75,review,20,0,5,"no-redef×2, I001×1",0,True
+pallets/click,a46a95c733d0,#3902,Help pages no longer break a line within a hyphenated word (#3902),6,315,45,review,40,15,0,"no-untyped-def×6, test-removed×2",0,True
+pallets/click,fdb65f480971,#3896,Add `context_settings` parameter to `CliRunner.invoke` (#3896),5,218,85,pass,0,15,0,no-untyped-def×8,0,True
+pallets/click,dd149eb3129d,#3910,Merge stable into main (#3910),31,1178,55,review,30,15,0,"no-untyped-def×7, no-redef×3",0,True
+pallets/click,ac0e297ec2d7,#3878,Print `\x04` and `\x1a` input bytes as `^D` and `^Z` in `CliRunner` (#3878),4,118,75,review,10,15,0,"no-untyped-def×4, no-redef×1",0,True
+pallets/click,2247b35ea1c4,#3877,Add `Parameter.spec` and deprecate `human_readable_name` (#3877),7,292,65,review,20,15,0,"no-untyped-def×7, no-redef×2",0,True
+pallets/click,06b2a6787411,#3866,"Deprecate parameter names that are: not a Python identifier, or a Python Keyword",8,884,65,review,20,15,0,"no-untyped-def×59, no-redef×2",0,True
+pallets/click,3cbaa76b6014,#3876,Merge stable into main (#3876),11,396,55,review,30,15,0,"no-untyped-def×12, test-removed×1, no-redef×1",0,True
+pallets/click,6aabf099bfdd,#3851,Stable (#3851),30,1597,0,review,100,15,5,"no-untyped-def×56, no-untyped-call×12, no-redef×3",0,True
+psf/requests,6f66281a1d63,#7505,Add hasattr checks for remaining protocol isinstance checks (#7505),3,31,80,pass,5,15,0,"no-untyped-def×3, S113×1, no-untyped-call×1",1,True
+psf/requests,6f205ff422bc,#7502,Fix `_encode_files` detection for `__getattr__`-based file wrappers (#7502),2,15,85,pass,5,10,0,"no-untyped-def×1, S113×1",1,True
+psf/requests,661970d171d9,#7497,Disable commonly ignored Pyright linting rules (#7497),10,65,59,review,41,0,0,"attr-defined×4, arg-type×1",1,True
+psf/requests,1190afd14fca,#7498,Add type annotation for `Request.hooks` (#7498),1,1,100,pass,0,0,0,,0,True
+psf/requests,e50e5945294f,#7496,Improve static typing of 3rd party imports  (#7496),5,33,70,review,30,0,0,"assignment×1, no-redef×1, attr-defined×1",1,True
+psf/requests,cd90742ed94d,#7460,docs: indent continuation line in Session.get :param params: (#7460),1,2,100,pass,0,0,0,,0,True
+psf/requests,6e83187b8feb,,v2.34.2,2,12,100,pass,0,0,0,,0,True
+psf/requests,84d10f0be83e,#7441,Move Request.headers back to Mapping (#7441),2,5,100,pass,0,0,0,,0,True
+psf/requests,b7b549b54571,,v2.34.1,2,18,100,pass,0,0,0,,0,True
+psf/requests,e511bc72777a,#7431,Fix mutability issues with headers input types (#7431),3,12,100,pass,0,0,0,,0,True
+psf/requests,5691f596134c,#7436,Update JsonType containers to read-based collections (#7436),1,10,100,pass,0,0,0,,0,True
+psf/requests,2144213c3076,#7437,Constrain Response.reason to str (#7437),1,4,100,pass,0,0,0,,0,True
+encode/httpx,c894c553dbbc,#3871,Release 0.29 (#3871),2,4,100,pass,0,0,0,,0,True
+encode/httpx,c34809e81522,#3832,Version 1.0 (#3832),5,18,100,pass,0,0,0,,0,True
+encode/httpx,b5addb64f016,#3773,Adapt test_response_decode_text_using_autodetect for chardet 6.0 (#3773),1,5,100,pass,0,0,0,,0,True
+encode/httpx,ae1b9f66238f,#3699,Expose `FunctionAuth` in `__all__` (#3699),3,7,95,pass,5,0,0,F405×1,0,True
+encode/httpx,b55d4635701d,#3654,Upgrade Python type checker mypy (#3654),4,18,100,pass,0,0,0,,0,True
+encode/httpx,364697efcafe,#3651,Upgrade Python formatter ruff (#3651),4,20,100,pass,0,0,0,,0,True
+encode/httpx,336204f0121a,#3571,Display proxy protocol scheme on error (#3571),1,2,100,pass,0,0,0,,1,True
+encode/httpx,4189b7f051c6,#3519,fix typo (#3519),2,8,100,pass,0,0,0,,1,True
+encode/httpx,26d48e0634e6,#3445,Version 0.28.1 (#3445),2,4,100,pass,0,0,0,,0,True
+encode/httpx,89599a9541af,#3442,"Fix `verify=False`, `cert=...` case. (#3442)",2,11,100,pass,0,0,0,,0,True
+encode/httpx,8ecb86f0d74f,#3364,Add test for request params behavior changes (#3364) (#3440),2,14,90,pass,0,10,0,no-untyped-def×1,0,True
+encode/httpx,15e21e9ea3ca,#3426,Updating deprecated docstring Client() class (#3426),1,2,100,pass,0,0,0,,1,True
+Textualize/rich,3a109ccdffe5,#4253,Merge pull request #4253 from Textualize/typing-updates,73,2504,30,review,50,15,5,"E501×114, UP035×40, UP037×25",1,True
+Textualize/rich,7ceca93d4bb1,#4252,Merge pull request #4252 from Textualize/reformatpy315,34,243,85,pass,5,5,5,"UP006×9, UP045×3, UP007×2",0,True
+Textualize/rich,4a9a4637c916,#4251,Merge pull request #4251 from Textualize/py315,20,2672,90,pass,0,5,5,"E501×8, UP006×1, B905×1",1,True
+Textualize/rich,ffe2edc5968e,#4079,Merge pull request #4079 from Textualize/inline-table-code,3,24,95,pass,0,0,5,E501×1,0,True
+Textualize/rich,19c67b9a3479,#4077,Merge pull request #4077 from Textualize/isattry,3,21,80,pass,10,10,0,"no-untyped-def×1, arg-type×1",0,True
+Textualize/rich,58ac15120fe2,#4076,Merge pull request #4076 from Textualize/ansi-newline,4,36,85,pass,0,10,5,"E501×1, no-untyped-def×1",0,True
+Textualize/rich,9cb198944f81,#4075,Merge pull request #4075 from Textualize/empty-end,5,37,70,review,25,0,5,"UP007×1, attr-defined×1, F811×1",0,True
+Textualize/rich,1fc7cb210ae5,#3941,Merge pull request #3941 from SudheerKovvuru/fix-save-html-typing,1,13,95,pass,0,0,5,"UP007×3, I001×1, E501×1",0,True
+Textualize/rich,a9c4aaba7ead,,support html inline,2,9,100,pass,0,0,0,,0,True
+Textualize/rich,a86dce09714f,#3845,Merge pull request #3845 from akx/faster-ids,1,16,100,pass,0,0,0,,0,True
+Textualize/rich,7f40063da781,#4070,Merge pull request #4070 from KRRT7/upstream/lazy-traceback-logging,13,141,95,pass,0,0,5,"UP035×3, UP045×2, E501×1",1,True
+Textualize/rich,42899d8a0a96,,typo,1,2,100,pass,0,0,0,,0,True
