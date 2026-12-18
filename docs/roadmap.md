@@ -11,6 +11,8 @@ Status as of December 18, 2026. ✅ done, 🟡 partly done or in review, ⬜ not
 | 61–75 | P1 | **Validate against history.** Replay at least 1,000 PRs; label reverts and follow-up fixes (SZZ); compare with PR-size and churn baselines; fit and freeze weights. | Forge beats size and churn on AUC; defect rate rises with each score decile | ⬜ Plan ready: [validation-plan.md](validation-plan.md). |
 | 76–90 | P1 | **Cross-repo risk and a governance dashboard.** Change-set aggregation, org profile registry, per-agent comparison, dashboard. | Linked PRs merge together or not at all; agent leaderboard | 🟡 Change-set scoring shipped; merge coordination and dashboard not started. |
 
+**Added December 18:** agent qualification before onboarding (known regressions, improvements and no-ops, built from the validation dataset). It runs right after the validation work; see [validation-plan.md §8](validation-plan.md#8-agent-qualification-pass-the-known-cases-before-onboarding).
+
 ## Validation testbed
 
 - The user's own GitHub repos (agent-written PRs with known outcomes).

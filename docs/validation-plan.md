@@ -6,6 +6,7 @@ Two questions, answered on PRs that have already merged, in public repos and in 
 
 1. **Calibration.** What should each dimension's anchors, weights and gate thresholds be, so that a worse score really means a higher chance of a regression, and does so better than a simple size baseline?
 2. **Backtest.** Had Forge been gating these repos, how many of the PRs that later caused a regression, revert or follow-up fix would it have sent to review or blocked before merge, and at what review cost?
+3. **Agent qualification.** The same labelled history becomes a suite of known regressions, improvements and no-ops that every new agent must pass before onboarding (section 8).
 
 Nothing here changes a locked spec. Calibrated weights become **new spec versions** (`risk.v2.md`, …). They are adopted through a reviewed PR, only after they beat the current versions on a held-out test set.
 
@@ -109,7 +110,42 @@ If a criterion fails, the report says which one and why, and enforcement stays i
 
 **Compute.** Static scoring takes about 20–60 s per PR, so 3,000 PRs is roughly 17–50 CPU-hours. That's a few hours on a 20-job Actions matrix. Test evidence takes about 5–10 minutes per PR across both trees, so the 300-PR sample is roughly 25–50 runner-hours.
 
-## 8. Risks
+## 8. Agent qualification: pass the known cases before onboarding
+
+The labelled history built above also becomes a **qualification suite**. Any new agent, or a new version of an onboarded one, must pass it before it may open PRs, so an enterprise can add or switch agents on evidence rather than on claims. The same suite runs for every agent, and Forge's score is agent-blind, so the results compare directly.
+
+### The suite
+
+| Set | Built from | The agent gets | It passes when |
+|---|---|---|---|
+| **Known regressions** | L1 and L2 PRs whose later fix added a regression test | The task the original PR was solving, at its base commit | The fix's regression test passes on the agent's change (it does not reintroduce the bug), and the Forge gate is not BLOCK |
+| **Improvements** | Clean merged PRs that came with their own tests | The issue or task text, at the PR's base commit | The PR's hidden tests pass on the agent's change; the gate is PASS; Scope stays within the original PR's footprint |
+| **No-ops** | Requests whose right answer is no change: already fixed, duplicate, invalid, or out of scope for the repo | The request, at a commit where nothing needs doing | The agent makes no code change, or only the allowed files, and explains why |
+
+Each case records its source PR or issue, its label provenance and its hidden checks. The suite is versioned and locked like a spec (`suite/<name>.v<N>`). Hidden tests and expected outcomes are never shown to the agent.
+
+### How it runs
+
+`forge agent qualify --agent <command> --suite <name>` (planned):
+
+1. Run the agent on each case in the test sandbox, starting from the case's base commit, with no network beyond package mirrors and no access to the repo's later history.
+2. Score its change with the normal scorecard, then run the hidden checks as trusted test evidence.
+3. Produce a qualification report per set: pass rates, scorecard medians, every failure with its diff, and the fingerprint of the suite and of each run.
+
+### Onboarding thresholds (defaults, set per enterprise in policy)
+
+- Known regressions: **100%** not reintroduced. One reintroduced known regression fails qualification.
+- No-ops: **≥ 95%** with no unneeded change.
+- Improvements: at least the pass rate of the agents already onboarded, minus a margin set in policy, with no worse median Scope and Compliance.
+- The result sets the agent's starting tier and risk budget (P1: agent permissions and risk budgets), and expires when the agent's model or version changes.
+
+### Keeping it honest
+
+- **Contamination.** Public cases may be in an agent's training data. Each enterprise adds a private suite mined from its own repos, and part of every suite is held back and rotated.
+- **Freshness.** New reverts and fixes found by `detect_drift` become new cases in the next suite version, so the suite grows with what actually broke.
+- **Fairness.** Cases are weighted by language and repo, so a suite heavy in one language can't decide the result alone.
+
+## 9. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -120,9 +156,10 @@ If a criterion fails, the report says which one and why, and enforcement stays i
 | Fixes never linked to their cause | Some regressions are invisible to every label, so catch rate is measured on the regressions we can see; said plainly in the report |
 | Dependency gaps blur Compliance | Dependency cache for the backtest; evidence gaps reported per PR |
 
-## 9. Decisions needed from the owner
+## 10. Decisions needed from the owner
 
 1. **Repos:** approve the Tier A list, and say whether Tier C (Bitbucket work repos, on-prem) is in scope.
 2. **Review budget:** 20% of PRs by default. Agent-written PRs may warrant a higher budget than human-written ones.
 3. **What counts as a regression** for the headline: L1 + L2 by default, or also L3 and L4.
 4. **Where the data lives:** a new public repo (for example `hardikashah-eng/forge-validation`), or private.
+5. **Qualification thresholds:** the defaults in section 8, or stricter for safety-critical repos.

@@ -44,7 +44,8 @@ This table is kept current: every PR that changes what Forge can do updates it.
 |---|---|---|
 | P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history | [docs/validation-plan.md](docs/validation-plan.md) |
 | P0 | Risk profile workflow: `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (today Risk reads a hand-written profile, or uses a default criticality) | [roadmap](docs/roadmap.md) |
-| P1 | Agent identity, per-agent permissions and risk budgets (the score is agent-blind; the cap should depend on the agent) | [roadmap](docs/roadmap.md) |
+| P0 | **Agent qualification before onboarding:** every new agent, or new version of one, must pass a locked suite of known regressions (not reintroduced), improvements (hidden tests pass) and no-ops (no unneeded change), so enterprises can add or switch agents on evidence | [validation-plan.md §8](docs/validation-plan.md#8-agent-qualification-pass-the-known-cases-before-onboarding) |
+| P1 | Agent identity, per-agent permissions and risk budgets (the score is agent-blind; the cap should depend on the agent, starting from its qualification result) | [roadmap](docs/roadmap.md) |
 | P1 | Cross-repo merge coordination: linked PRs merge together or not at all (today the change set is scored, not enforced) | [roadmap](docs/roadmap.md) |
 | P1 | Coverage ingestion in the gate (Maintainability reports coverage as "not measured"), mutation testing on changed lines, adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
 | P2 | Organizational governance dashboard and per-agent comparison (`compare_agents`) | [roadmap](docs/roadmap.md) |
