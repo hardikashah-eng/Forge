@@ -16,6 +16,7 @@ checks:
 
 tests:                          # Rust unit tests live inline, so every changed .rs file counts
   paths: ["tests/**", "**/*.rs"]
+  trusted: ["tests/**"]         # integration tests are taken from the target branch when run
 
 tiers:
   evidence: [dependency-missing]

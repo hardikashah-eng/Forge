@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Kind = Literal["lint", "type", "format", "rule", "integrity"]
+Kind = Literal["lint", "type", "format", "rule", "integrity", "test"]
 Tier = Literal["defect", "hygiene", "cosmetic", "evidence"]
 
 

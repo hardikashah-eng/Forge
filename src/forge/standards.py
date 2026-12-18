@@ -57,9 +57,21 @@ class Tiers(BaseModel):
 
 
 class TestsSpec(BaseModel):
-    """Which files are tests, for test-integrity checks."""
+    """Which files are tests, and how Forge runs them for trusted test evidence."""
 
     paths: list[str] = Field(default_factory=list)
+    # Files the test run takes from the target branch, not the PR. Defaults to ``paths``.
+    trusted: list[str] | None = None
+    # Test runner: pytest, go-test, cargo-test, jest, vitest or ctest (None: auto-detect).
+    tool: str | None = None
+    # Shell commands run before the tests (install dependencies, build). None: defaults.
+    setup: list[str] | None = None
+    # Test command; ``{report}`` is replaced by the directory for the runner's report.
+    run: str | None = None
+
+    def trusted_paths(self) -> list[str]:
+        """Files the test run takes from the target branch."""
+        return self.paths if self.trusted is None else self.trusted
 
 
 class Rule(BaseModel):

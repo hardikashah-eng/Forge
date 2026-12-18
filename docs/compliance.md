@@ -101,7 +101,7 @@ Example: a PR touches C++ and Python. The C++ side adds one type error (10), two
 ## 3. Keeping it deterministic
 
 - **Pinned toolchains.** Tool versions (compiler, linters, type checkers, test runners) are set in each standards file and run in one pinned container image. Its digest is part of the verdict fingerprint.
-- **Recorded test results.** Tests run once in CI, and the scorer reads the recorded results. Re-scoring a PR re-reads those results and never re-runs the tests, so flakiness can't change a score after the fact.
+- **Recorded test results.** The gate's test job runs the tests once (`forge tests run`), with the target branch's tests and runner config, as an unprivileged sandbox user. The scorer reads the recorded evidence (`--test-evidence`), and re-scoring a PR re-reads it instead of re-running the tests, so flakiness can't change a score after the fact. Runners: pytest, `go test -json`, `cargo test`, Jest, Vitest and CTest. Setup and test commands can be set per repo under `tests:` in the standards file (`tool`, `setup`, `run`, `trusted`). See [trust-model.md](trust-model.md#trusted-test-evidence).
 - **Fixed retry policy.** A failing test is retried once. Fail-then-pass is marked flaky; failing twice is a failure.
 - **Matching local and CI runs.** Agents running a pre-flight check locally use the same container image as CI, so they see the same findings CI will.
 

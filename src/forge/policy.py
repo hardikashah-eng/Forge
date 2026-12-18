@@ -31,6 +31,12 @@ class GatePolicy(BaseModel):
     on_test_bypass: GateLevel = "block"
     # Checks that would run the PR's code (Rust builds) and need a --allow-exec sandbox.
     on_sandbox_required: GateLevel = "review"
+    # Trusted test evidence (forge tests run): a test that fails at head but not at base,
+    # evidence produced without isolation, and no evidence when the policy requires it.
+    on_test_failure: GateLevel = "block"
+    on_untrusted_test_evidence: GateLevel = "review"
+    on_missing_test_evidence: GateLevel = "review"
+    require_test_evidence: bool = False
 
 
 class Caps(BaseModel):

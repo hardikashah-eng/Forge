@@ -12,6 +12,7 @@ from forge import __version__
 from forge.context import Context, open_context
 from forge.dimensions import DimensionResult, registry, worst
 from forge.policy import GateLevel
+from forge.testrun import Evidence
 
 
 class Scorecard(BaseModel):
@@ -71,8 +72,15 @@ def score(
     only: list[str] | None = None,
     use_merge_base: bool = True,
     allow_exec: bool = False,
+    test_evidence: Evidence | None = None,
 ) -> Scorecard:
     with open_context(
-        repo, base, head, policy_ref, use_merge_base=use_merge_base, allow_exec=allow_exec
+        repo,
+        base,
+        head,
+        policy_ref,
+        use_merge_base=use_merge_base,
+        allow_exec=allow_exec,
+        test_evidence=test_evidence,
     ) as ctx:
         return score_in(ctx, only)

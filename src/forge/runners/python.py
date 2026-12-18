@@ -171,13 +171,14 @@ class PythonRunner:
             return
         result.checks_run.append("typecheck")
         result.tool_versions["mypy"] = _version("mypy", root)
+        found: list[Finding] = []
         for raw in proc.stdout.splitlines():
             match = _MYPY_LINE.match(raw)
             if not match:
                 continue
             path = Path(match["path"]).as_posix()
             line = int(match["line"])
-            result.findings.append(
+            found.append(
                 Finding(
                     kind="type",
                     tool="mypy",
@@ -188,3 +189,36 @@ class PythonRunner:
                     snippet=read_line(root, path, line),
                 )
             )
+        result.findings += unseen_import_effects(found)
+
+
+# Errors mypy reports only because an import it couldn't resolve is typed as Any: an
+# untyped decorator, returning Any, an ignore that's only unused because the real error
+# can't be seen. With the dependency installed they may vanish, or be real.
+_UNSEEN = {"import-not-found", "import-untyped"}
+_ANY_LEAKS = {"untyped-decorator", "no-any-return", "unused-ignore", "no-untyped-call",
+              "no-any-unimported"}  # fmt: skip
+
+
+def unseen_import_effects(findings: list[Finding]) -> list[Finding]:
+    """Re-code type errors caused by unresolved imports as evidence gaps, not defects.
+
+    In a file where mypy couldn't resolve an import, errors that only arise from Any
+    leaking out of that import are coded ``import-not-found/<code>``, which the standards'
+    evidence tier (prefix ``import-not-found``) treats as missing evidence. They are still
+    listed, never hidden.
+    """
+    blind = {f.path for f in findings if f.code in _UNSEEN}
+    out: list[Finding] = []
+    for f in findings:
+        leaked = f.code in _ANY_LEAKS or (f.code == "misc" and "Any" in f.message)
+        if f.path in blind and leaked:
+            f = f.model_copy(
+                update={
+                    "code": f"import-not-found/{f.code}",
+                    "message": f"{f.message} (may only be because an import in this file "
+                    "couldn't be resolved)",
+                }
+            )
+        out.append(f)
+    return out

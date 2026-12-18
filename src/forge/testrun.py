@@ -1,0 +1,454 @@
+"""Trusted test evidence: run a PR's tests in a way the PR (or its agent) can't steer.
+
+What makes the evidence trustworthy:
+
+- **Trusted test definitions.** The PR's code runs with the *target branch's* version of
+  every test file and test-runner config file (conftest.py, jest.config.*, …). A test
+  the PR weakened, skipped or deleted runs in its original form; a runner config the PR
+  changed or added is ignored. Tests the PR adds also run, and are labelled as such.
+- **Trusted commands.** Setup and test commands come from the standards on the policy
+  revision, never from the PR's CI files.
+- **Isolation.** With ``sandbox_user``, everything runs as an unprivileged user with an
+  empty environment (no tokens or secrets). The report directory is read back by Forge
+  after every process of that user has been killed, so nothing left running can rewrite
+  it. Without it the evidence is marked ``isolation: none`` and the gate treats it as
+  untrusted.
+- **Base comparison.** The same is done at the merge base, so only failures the PR
+  introduces are charged.
+
+What it can't rule out: the PR's own product code runs inside the test process, so code
+written to detect the test harness can still cheat. That is a review question;
+``docs/trust-model.md`` lists it as a residual risk.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET  # noqa: S405 - parses reports Forge's own run wrote
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from forge import __version__, codemodel, globs
+from forge.standards import Standards
+
+Outcome = Literal["passed", "failed", "skipped"]
+Isolation = Literal["user", "none"]
+
+# Test-runner configuration that always comes from the target branch.
+RUNNER_CONFIG = [
+    "conftest.py", "**/conftest.py", "pytest.ini", "jest.config.*", "**/jest.config.*",
+    "vitest.config.*", "**/vitest.config.*", ".mocharc.*", "CTestCustom.cmake",
+    "**/CTestCustom.cmake",
+]  # fmt: skip
+
+DEFAULTS: dict[str, tuple[list[str], str]] = {
+    "pytest": (
+        [
+            "python -m venv --system-site-packages .forge-venv",
+            "if [ -f pyproject.toml ] || [ -f setup.py ]; then "
+            '.forge-venv/bin/python -m pip install -q -e ".[dev]" '
+            "|| .forge-venv/bin/python -m pip install -q -e .; fi",
+            '.forge-venv/bin/python -c "import pytest" '
+            "|| .forge-venv/bin/python -m pip install -q pytest",
+        ],
+        ".forge-venv/bin/python -m pytest -p no:cacheprovider -o addopts= -q "
+        "--junitxml={report}/junit.xml",
+    ),
+    "go-test": ([], "go test -count=1 -json ./... > {report}/go.json"),
+    "cargo-test": ([], "cargo test --no-fail-fast > {report}/cargo.txt 2>&1"),
+    "jest": (
+        ["npm ci || npm install"],
+        "npx --no-install jest --ci --json --outputFile={report}/jest.json",
+    ),
+    "vitest": (
+        ["npm ci || npm install"],
+        "npx --no-install vitest run --reporter=junit --outputFile={report}/junit.xml",
+    ),
+    "ctest": (
+        ["cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug", "cmake --build build -j 2"],
+        "ctest --test-dir build --output-junit {report}/ctest.xml",
+    ),
+}
+_DEFAULT_TOOL = {"python": "pytest", "go": "go-test", "rust": "cargo-test", "cpp": "ctest"}
+
+
+class TestOutcome(BaseModel):
+    """One test's result, by its normalized name."""
+
+    name: str  # normalized, comparable with forge.codemodel test names
+    outcome: Outcome
+
+
+class Run(BaseModel):
+    """One language's test run on one tree (base or head), as recorded evidence."""
+
+    language: str
+    tree: Literal["base", "head"]
+    tool: str | None
+    commands: list[str]
+    isolation: Isolation
+    ran: bool
+    exit_code: int | None = None
+    error: str | None = None
+    results: list[TestOutcome] = Field(default_factory=list)
+    trusted_tests: list[str] = Field(default_factory=list)  # test names from the base
+    edited_tests: list[str] = Field(default_factory=list)  # in trusted files the PR edited
+    restored: list[str] = Field(default_factory=list)  # files taken from the target branch
+    ignored: list[str] = Field(default_factory=list)  # PR-only runner config left out
+    seconds: float = 0
+
+
+class Evidence(BaseModel):
+    """All test runs for one PR: what the gate's tests job hands to the scorer."""
+
+    forge_version: str = __version__
+    base: str
+    head: str
+    policy_revision: str
+    runs: list[Run]
+    fingerprint: str = ""
+
+    def seal(self) -> Evidence:
+        """Return a copy with the fingerprint of its contents (timings excluded)."""
+        payload = self.model_dump(mode="json", exclude={"fingerprint"})
+        for run in payload["runs"]:
+            run.pop("seconds", None)  # timing is not part of the evidence's identity
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        return self.model_copy(update={"fingerprint": digest})
+
+    def runs_for(self, language: str) -> tuple[Run | None, Run | None]:
+        """The (base, head) runs for a language; either may be missing."""
+        base = next((r for r in self.runs if r.language == language and r.tree == "base"), None)
+        head = next((r for r in self.runs if r.language == language and r.tree == "head"), None)
+        return base, head
+
+
+# ── names ───────────────────────────────────────────────────────────────────────────
+
+
+def normalize(name: str) -> str:
+    """One spelling for a test name across runners and the code model."""
+    name = re.sub(r"\[.*\]$", "", name.strip())  # pytest parameters
+    name = name.split("/")[0] if re.match(r"^(Test|Fuzz)\w*/", name) else name  # go subtests
+    name = name.replace(" > ", " › ")  # vitest vs jest separators
+    return name.split("::")[-1]  # rust module paths
+
+
+# ── preparing the tree ──────────────────────────────────────────────────────────────
+
+
+def _files(root: Path) -> list[str]:
+    return sorted(
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*")
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    )
+
+
+def prepare(
+    base_tree: Path, head_tree: Path, dest: Path, standards: Standards
+) -> tuple[list[str], list[str]]:
+    """Copy the head tree to ``dest`` with trusted tests and runner config from the base.
+
+    Returns (files restored from the base, PR-only runner config files left out).
+    """
+    shutil.copytree(head_tree, dest, symlinks=True)
+    trusted = standards.tests.trusted_paths()
+    restored: list[str] = []
+    for rel in _files(base_tree):
+        if (
+            standards.covers(rel)
+            and globs.match_any(rel, trusted)
+            or globs.match_any(rel, RUNNER_CONFIG)
+        ):
+            target = dest / rel
+            if not target.is_file() or target.read_bytes() != (base_tree / rel).read_bytes():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(base_tree / rel, target)
+                restored.append(rel)
+    ignored = [
+        rel
+        for rel in _files(head_tree)
+        if globs.match_any(rel, RUNNER_CONFIG) and not (base_tree / rel).is_file()
+    ]
+    for rel in ignored:
+        (dest / rel).unlink()
+    return sorted(restored), ignored
+
+
+def tests_in(base_tree: Path, files: list[str]) -> list[str]:
+    """Names of the tests defined in these base-tree files."""
+    names: set[str] = set()
+    for rel in files:
+        path = base_tree / rel
+        module = codemodel.parse(rel, path.read_text(errors="replace")) if path.is_file() else None
+        if module is not None:
+            names |= {normalize(t.name) for t in module.tests}
+    return sorted(names)
+
+
+def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
+    """Names of the tests the target branch defines (skipped tests excluded)."""
+    names: set[str] = set()
+    trusted = standards.tests.trusted_paths()
+    for rel in _files(base_tree):
+        if not standards.covers(rel):
+            continue
+        if not (globs.match_any(rel, trusted) or globs.match_any(rel, standards.tests.paths)):
+            continue
+        module = codemodel.parse(rel, (base_tree / rel).read_text(errors="replace"))
+        if module is not None:
+            names |= {normalize(t.name) for t in module.tests if not t.skipped}
+    return sorted(names)
+
+
+def detect_tool(tree: Path, language: str, standards: Standards) -> str | None:
+    """The test runner for a language: from the standards, else from the tree."""
+    if standards.tests.tool:
+        return standards.tests.tool
+    if language == "typescript":
+        package = tree / "package.json"
+        text = package.read_text(errors="replace") if package.is_file() else ""
+        return "vitest" if '"vitest"' in text else "jest" if '"jest"' in text else None
+    return _DEFAULT_TOOL.get(language)
+
+
+# ── running ─────────────────────────────────────────────────────────────────────────
+
+
+class Sandbox:
+    """Runs shell commands in a tree, as an unprivileged user when one is given."""
+
+    def __init__(self, user: str | None, timeout: int) -> None:
+        self.user = user
+        self.timeout = timeout
+
+    @property
+    def isolation(self) -> Isolation:
+        """'user' when commands run as the sandbox user, else 'none' (untrusted)."""
+        return "user" if self.user else "none"
+
+    def _env(self, home: Path) -> dict[str, str]:
+        keep = {"PATH", "LANG", "LC_ALL", "RUSTUP_HOME", "GOROOT", "JAVA_HOME"}
+        env = {k: v for k, v in os.environ.items() if k in keep}
+        env.update(HOME=str(home), CI="true", GOFLAGS="-mod=mod", GOPATH=str(home / "go"),
+                   CARGO_HOME=str(home / "cargo"), npm_config_cache=str(home / "npm"))  # fmt: skip
+        cargo_bin = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin"
+        env["PATH"] = f"{env.get('PATH', '')}:{cargo_bin}"
+        return env
+
+    def own(self, path: Path) -> None:
+        """Hand a directory to the sandbox user."""
+        if self.user:
+            subprocess.run(["sudo", "-n", "chown", "-R", self.user, str(path)], check=True)
+
+    def kill_all(self) -> None:
+        """Kill every process of the sandbox user."""
+        if self.user:
+            subprocess.run(["sudo", "-n", "pkill", "-KILL", "-u", self.user], check=False)
+
+    def run(self, command: str, cwd: Path, home: Path) -> int:
+        """Run one shell command; returns its exit code (124 on timeout)."""
+        env = self._env(home)
+        if self.user:
+            assignments = [f"{k}={v}" for k, v in sorted(env.items())]
+            args = ["sudo", "-n", "-u", self.user, "env", "-i", *assignments, "bash", "-c", command]
+            env = {"PATH": os.environ.get("PATH", "")}
+        else:
+            args = ["bash", "-c", command]
+        try:
+            proc = subprocess.run(args, cwd=cwd, env=env, timeout=self.timeout, check=False,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+            return proc.returncode
+        except subprocess.TimeoutExpired:
+            return 124
+        finally:
+            self.kill_all()  # nothing the PR started survives to touch the report
+
+
+def run_tree(
+    language: str,
+    which: Literal["base", "head"],
+    tree: Path,
+    trusted: list[str],
+    restored: list[str],
+    ignored: list[str],
+    standards: Standards,
+    sandbox: Sandbox,
+    work: Path,
+) -> Run:
+    """Set up and run one language's tests on one prepared tree, and read the report."""
+    tool = detect_tool(tree, language, standards)
+    out = Run(language=language, tree=which, tool=tool, commands=[], isolation=sandbox.isolation,
+              ran=False, trusted_tests=trusted, restored=restored, ignored=ignored)  # fmt: skip
+    if tool is None or tool not in DEFAULTS:
+        out.error = f"no test runner configured for {language}"
+        return out
+    setup, command = DEFAULTS[tool]
+    setup = standards.tests.setup if standards.tests.setup is not None else setup
+    command = standards.tests.run or command
+    home = work / f"{language}-{which}-home"
+    report = work / f"{language}-{which}-report"
+    home.mkdir(parents=True)
+    report.mkdir(parents=True)
+    for path in (tree, home, report):
+        sandbox.own(path)
+    final = command.replace("{report}", str(report))
+    out.commands = [*setup, final]
+    started = time.monotonic()
+    for step in setup:
+        code = sandbox.run(step, tree, home)
+        if code != 0:
+            out.error, out.exit_code = f"setup failed ({code}): {step}", code
+            out.seconds = round(time.monotonic() - started, 1)
+            return out
+    out.exit_code = sandbox.run(final, tree, home)
+    out.seconds = round(time.monotonic() - started, 1)
+    out.results = parse(tool, report)
+    out.ran = bool(out.results)
+    if not out.ran:
+        out.error = f"the test run produced no results (exit {out.exit_code})"
+    return out
+
+
+# ── reports ─────────────────────────────────────────────────────────────────────────
+
+
+def _junit(path: Path) -> list[TestOutcome]:
+    if not path.is_file():
+        return []
+    try:
+        root = ET.parse(path).getroot()  # noqa: S314 - written by the runner in Forge's run
+    except ET.ParseError:
+        return []
+    out: list[TestOutcome] = []
+    for case in root.iter("testcase"):
+        name = case.get("name", "")
+        classname = case.get("classname", "")
+        last = classname.split(".")[-1] if classname else ""
+        if last[:1].isupper() and last.startswith("Test"):
+            name = f"{last}.{name}"  # pytest class-based tests, as the code model names them
+        outcome: Outcome = "passed"
+        if case.find("failure") is not None or case.find("error") is not None:
+            outcome = "failed"
+        elif case.find("skipped") is not None:
+            outcome = "skipped"
+        out.append(TestOutcome(name=normalize(name), outcome=outcome))
+    return out
+
+
+def _go(path: Path) -> list[TestOutcome]:
+    if not path.is_file():
+        return []
+    final: dict[str, Outcome] = {}
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        test, action = event.get("Test"), event.get("Action")
+        if not test or "/" in test:
+            continue
+        mapping: dict[str, Outcome] = {"pass": "passed", "fail": "failed", "skip": "skipped"}
+        if action in mapping:
+            final[f"{event.get('Package', '')}:{test}"] = mapping[action]
+    return [TestOutcome(name=normalize(k.split(":")[-1]), outcome=v) for k, v in final.items()]
+
+
+_CARGO = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)")
+
+
+def _cargo(path: Path) -> list[TestOutcome]:
+    if not path.is_file():
+        return []
+    mapping: dict[str, Outcome] = {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}
+    return [
+        TestOutcome(name=normalize(m[1]), outcome=mapping[m[2]])
+        for line in path.read_text(errors="replace").splitlines()
+        if (m := _CARGO.match(line))
+    ]
+
+
+def _jest(path: Path) -> list[TestOutcome]:
+    try:
+        data = json.loads(path.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return []
+    mapping: dict[str, Outcome] = {"passed": "passed", "failed": "failed"}
+    return [
+        TestOutcome(
+            name=normalize(" › ".join([*a.get("ancestorTitles", []), a.get("title", "")])),
+            outcome=mapping.get(a.get("status", ""), "skipped"),
+        )
+        for suite in data.get("testResults", [])
+        for a in suite.get("assertionResults", [])
+    ]
+
+
+def parse(tool: str, report: Path) -> list[TestOutcome]:
+    """Read a test runner's report from the report directory."""
+    results = {
+        "pytest": lambda: _junit(report / "junit.xml"),
+        "vitest": lambda: _junit(report / "junit.xml"),
+        "ctest": lambda: _junit(report / "ctest.xml"),
+        "go-test": lambda: _go(report / "go.json"),
+        "cargo-test": lambda: _cargo(report / "cargo.txt"),
+        "jest": lambda: _jest(report / "jest.json"),
+    }[tool]()
+    return sorted(results, key=lambda r: (r.name, r.outcome))
+
+
+# ── whole PR ────────────────────────────────────────────────────────────────────────
+
+
+def collect(
+    base_tree: Path,
+    head_tree: Path,
+    languages: dict[str, Standards],
+    shas: tuple[str, str, str],
+    sandbox_user: str | None = None,
+    timeout: int = 1800,
+) -> Evidence:
+    """Run every language's tests at base and head and return sealed evidence."""
+    base_sha, head_sha, policy_sha = shas
+    sandbox = Sandbox(sandbox_user, timeout)
+    runs: list[Run] = []
+    with tempfile.TemporaryDirectory(prefix="forge-testrun-") as tmp:
+        work = Path(tmp)
+        if sandbox_user:
+            work.chmod(0o755)
+        for language, standards in sorted(languages.items()):
+            trusted = trusted_tests(base_tree, standards)
+            base_copy = work / f"{language}-base-tree"
+            shutil.copytree(base_tree, base_copy, symlinks=True)
+            runs.append(run_tree(language, "base", base_copy, trusted, [], [], standards,
+                                 sandbox, work))  # fmt: skip
+            head_copy = work / f"{language}-head-tree"
+            restored, ignored = prepare(base_tree, head_tree, head_copy, standards)
+            head_run = run_tree(language, "head", head_copy, trusted, restored, ignored,
+                                standards, sandbox, work)  # fmt: skip
+            head_run.edited_tests = tests_in(base_tree, restored)
+            runs.append(head_run)
+        if sandbox_user:  # give the scratch space back so it can be removed
+            subprocess.run(["sudo", "-n", "chown", "-R", f"{os.getuid()}", tmp], check=False)
+    evidence = Evidence(base=base_sha, head=head_sha, policy_revision=policy_sha, runs=runs)
+    return evidence.seal()
+
+
+def load(path: Path) -> Evidence:
+    """Read evidence from a file, refusing it if its fingerprint doesn't match."""
+    evidence = Evidence.model_validate_json(path.read_text(encoding="utf-8"))
+    if evidence.seal().fingerprint != evidence.fingerprint:
+        raise ValueError(f"{path}: test evidence fingerprint doesn't match its contents")
+    return evidence
