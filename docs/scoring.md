@@ -1,6 +1,8 @@
 # How the 0–100 scores are calculated
 
-Each scorecard dimension has its own formula, but all eight follow the same recipe:
+Each scorecard dimension has its own formula. Risk, Maintainability, Reusability, Complexity, Readability, Structure and Scope follow the recipe below. Breaks is a count (section 3), and Compliance subtracts penalties (section 10). Custom dimensions use either approach ([dimensions.md](dimensions.md)).
+
+The recipe:
 
 1. Measure a few **raw signals** from the canonical diff, the code at the base and head commits, and the pinned history snapshot.
 2. Turn each signal into a value between 0 and 1 with an **anchor**: the value that counts as good and the value that counts as bad.
@@ -38,7 +40,7 @@ higher-is-better dimension:  score = 100 × Σ wᵢ·nᵢ / Σ wᵢ
 lower-is-better dimension:   score = 100 × Σ wᵢ·(1 − nᵢ) / Σ wᵢ
 ```
 
-Risk has its own formula (section 2) and Breaks is a count (section 3). Everything else uses one of these two lines.
+Risk has its own formula (section 2), Breaks is a count (section 3), and Compliance subtracts penalties (section 10). The other six use one of these two lines.
 
 ### Determinism rules
 
@@ -146,10 +148,10 @@ Measured on the touched functions after the change:
 |---|---|---|---|
 | Function length in lines, averaged across touched functions | 40 | 120 | 0.30 |
 | Deepest nesting level, averaged across touched functions | 3 | 6 | 0.25 |
-| Naming and lint findings per 100 changed lines (pinned linters) | 0 | 5 | 0.30 |
+| Readability-category lint findings (naming, length) per 100 changed lines | 0 | 5 | 0.30 |
 | Share of complex functions (cognitive complexity of 15 or more) that have a comment explaining them | 1 | 0 | 0.15 |
 
-The last signal is dropped when no touched function reaches complexity 15.
+The last signal is dropped when no touched function reaches complexity 15. Only lint rules tagged `category: readability` count here; all other lint findings count in Compliance, so no finding is scored twice.
 
 ---
 
@@ -193,7 +195,20 @@ Scope = 100 × 0.6842 = **68**.
 
 ---
 
-## 10. Multi-repo change sets
+## 10. Compliance (0–100, higher is better)
+
+Start at 100 and subtract points for each check failure the PR introduces (failures already present at the base commit cost nothing):
+
+```text
+Compliance_lang = max( 0, 100 − Σ penalties of new findings in that language )
+Compliance      = min over all languages the PR touches
+```
+
+Build failures and new test failures always block. The penalty table, the per-language standards files and how to change them are in [compliance.md](compliance.md).
+
+---
+
+## 11. Multi-repo change sets
 
 Each dimension is aggregated on its own. Nothing is averaged across dimensions.
 
@@ -202,12 +217,14 @@ Each dimension is aggregated on its own. Nothing is averaged across dimensions.
 | Risk | Highest PR risk, plus 5 for each additional repo with criticality of 0.8 or more touched; capped at 100 |
 | Breaks | Sum of counts; severity recomputed over all events |
 | Structure | Lowest PR score; cycles are checked across repo boundaries too |
+| Compliance | Lowest PR score |
+| Custom dimensions | As set by the dimension's `aggregate` field |
 | Scope | Recomputed on the union: lines added up, modules de-duplicated |
 | Maintainability, Reusability, Complexity, Readability | Average of the PR scores, weighted by changed lines |
 
 ---
 
-## 11. Calibrating the anchors
+## 12. Calibrating the anchors
 
 The defaults above are starting points. During profile review, `propose_profile` suggests repo-specific anchors from the history snapshot: the good anchor at the 10th percentile and the bad anchor at the 90th percentile of past merged PRs. You accept or edit them, and they are frozen into the profile:
 

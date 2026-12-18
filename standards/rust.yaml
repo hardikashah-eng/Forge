@@ -1,0 +1,42 @@
+# Forge default standards for Rust. Repos override this in .forge/standards/rust.yaml.
+language: rust
+version: 0.1.0
+files: ["**/*.rs"]
+
+toolchain:
+  rust: "1.83"
+
+checks:
+  build:     { cmd: "cargo build --all-targets", required: true }
+  typecheck: { tool: cargo-check }
+  lint:      { tool: clippy, flags: ["-D", "warnings"] }
+  format:    { tool: rustfmt }
+  tests:     { cmd: "cargo test", required: true }
+
+rules:
+  - id: rs.no-unwrap-in-library
+    title: No unwrap or expect in library code
+    description: Propagate errors with ? instead.
+    rationale: unwrap turns recoverable errors into crashes.
+    severity: error
+    check: { clippy: ["clippy::unwrap_used", "clippy::expect_used"] }
+    paths: ["src/**"]
+    exclude: ["src/main.rs", "src/bin/**"]
+    status: active
+
+  - id: rs.safety-comment-on-unsafe
+    title: Explain every unsafe block
+    description: Each unsafe block has a // SAFETY: comment.
+    rationale: Reviewers need the invariant that makes the block sound.
+    severity: error
+    check: { clippy: ["clippy::undocumented_unsafe_blocks"] }
+    status: active
+
+  - id: rs.no-panic-in-library
+    title: No panic in library code
+    description: Return Result instead of panicking.
+    rationale: A panic in a library takes down every caller.
+    severity: warning
+    check: { clippy: ["clippy::panic"] }
+    paths: ["src/**"]
+    status: active

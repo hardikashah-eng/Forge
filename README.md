@@ -6,7 +6,7 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets an **8-dimension scorecard**: risk, breaks, maintainability, reusability, complexity, readability, structure and scope.
+Every PR gets a **scorecard** with nine built-in dimensions: risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
@@ -86,7 +86,7 @@ flowchart LR
     subgraph P2["Phase 2 · Judge every PR"]
         direction LR
         B1["judge_pr<br/>load profile from main,<br/>score diff, check evidence"]
-        B2["Scorecard with reasons<br/>8 dimensions, each gated"]
+        B2["Scorecard with reasons<br/>9 dimensions + custom, each gated"]
         B3["Enforce<br/>GitHub check / Bitbucket merge check:<br/>allow, review or block"]
         B4["detect_drift<br/>new hot spots, reverts →<br/>propose profile updates"]
         B1 --> B2 --> B3 --> B4
@@ -128,6 +128,9 @@ gates:                       # per dimension, 0-100; overrides the draft default
   readability:     { review_below: 60 }
   structure:       { block_on_new_cycles: true }
   scope:           { review_if_fluff_pct: 15 }
+  compliance:      { review_below: 80 }       # build and new test failures always block
+standards: .forge/standards/   # per-language checks and best-practice rules (see docs/compliance.md)
+dimensions: .forge/dimensions/ # custom dimensions, e.g. regulatory (see docs/dimensions.md)
 fluff:
   exclude: ["**/generated/**", "third_party/**"]
 scorer:
@@ -136,7 +139,7 @@ scorer:
 
 ### The PR scorecard
 
-Every PR presents its own scorecard: eight dimensions, each scored 0–100 and posted on the PR.
+Every PR presents its own scorecard: nine built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
 
 | Dimension | Better | Measured from (deterministic, no LLM) | Default gate (draft) |
 |---|---|---|---|
@@ -148,8 +151,10 @@ Every PR presents its own scorecard: eight dimensions, each scored 0–100 and p
 | **Readability** | Higher | Function length, nesting depth, naming and lint rules, comments on non-obvious logic | Review below 60 |
 | **Structure** | Higher (modular) | Layer violations, new dependency cycles, imports of other modules' internals, file cohesion | Block on new cycles |
 | **Scope** | Narrower | Modules touched vs the task, fluff ratio (incidental lines), size vs similar past PRs | Review if fluff > 15% |
+| **Compliance** | Higher | New build, type-check, lint, format and test failures, plus language standards rules; each subtracts points, per language | Block on build or test failure; review below 80 |
+| *Custom* (e.g. ISO 26262) | As defined | Any deterministic signal: requirement traceability, rule packs, evidence files, required reviewers | As defined |
 
-**How each 0–100 is calculated:** every dimension normalizes a few measured signals between a good and a bad anchor, weights them, and scales to 0–100, rounding once at the end. The full formulas, anchors, weights and a worked example are in [docs/scoring.md](docs/scoring.md). Anchors and weights live in the reviewed profile, so changing them changes the fingerprint.
+**How each 0–100 is calculated:** every dimension normalizes a few measured signals between a good and a bad anchor, weights them, and scales to 0–100, rounding once at the end. The full formulas, anchors, weights and a worked example are in [docs/scoring.md](docs/scoring.md). Compliance penalties and the per-language standards are in [docs/compliance.md](docs/compliance.md), and adding your own dimension is in [docs/dimensions.md](docs/dimensions.md). Anchors and weights live in the reviewed profile, so changing them changes the fingerprint.
 
 Rules for the scorecard:
 
@@ -171,6 +176,8 @@ Complexity      +8% ✓
 Readability     77  ✓
 Structure       90  ✓
 Scope           68  ✓          fluff 9%, 1 extra module, 1.9× typical size
+Compliance      85  ✓          C++: 1 type error, 2 lint warnings, 1 rule warning · Python: clean
+ISO 26262       74  ▲ review   2 of 5 changed ASIL units lack a REQ- link
 Verdict: REVIEW (code owner + safety owner)
 ```
 
@@ -193,7 +200,7 @@ flowchart LR
     AG["Any coding agent<br/>Claude Code, Codex, Cursor, Copilot,<br/>in-house agents"]
     PRE["Pre-flight judge_pr<br/>agent scores its own diff<br/>and trims fluff before opening the PR"]
     J["judge_pr in CI<br/>pinned inputs, no LLM,<br/>same score + fingerprint"]
-    CMP["compare_agents<br/>per agent, per task type:<br/>all 8 scorecard dimensions + reverts"]
+    CMP["compare_agents<br/>per agent, per task type:<br/>every scorecard dimension + reverts"]
     POL["Policy<br/>agent tier picks the cap;<br/>tiers move with track record"]
 
     AG --> PRE --> J --> CMP --> POL
@@ -252,11 +259,14 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 |---|---|
 | `scan_repo` | Mine history, dependencies, coverage and ownership |
 | `propose_profile` | Draft `risk-profile.yaml` with a reason for each score |
-| `judge_pr` | Produce the 8-dimension scorecard for one PR against the reviewed profile |
+| `judge_pr` | Produce the full scorecard for one PR against the reviewed profile |
 | `judge_change_set` | Score linked PRs across repos as one change |
 | `detect_drift` | Propose profile updates from new hot spots and reverts |
 | `explain_score` | Show which profile entries and signals drove a verdict |
 | `compare_agents` | Rank agents on every scorecard dimension per task type |
+| `check_compliance` | Run pinned build, type, lint and test checks at base and head; return new failures per language |
+| `list_standards` / `propose_standard_change` / `render_standards` | Review, change and publish each language's best-practice rules |
+| `list_dimensions` / `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it |
 
 **Skill:** walks you through reviewing the drafted profile, then sets up the PR check.
 

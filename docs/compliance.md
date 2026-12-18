@@ -1,0 +1,192 @@
+# Compliance: build, type, lint, test and language standards
+
+Compliance is the ninth scorecard dimension. It turns every check failure in a PR into negative points, scored separately for each language the PR touches.
+
+Each language gets a **standards file**: plain YAML that lists the checks and best-practice rules for that language, each with its reason. Forge ships defaults in [`standards/`](../standards). A repo copies and edits them under `.forge/standards/`, and changes go through review like any other code. For example, a C++ repo can add "no threads" or cap the language at C++14.
+
+---
+
+## 1. What counts as a failure
+
+Only failures **the PR introduces** are penalized. Forge runs the same checks at the base and head commits and compares the findings. A finding is matched across the two runs by rule, file and a normalized snippet, so moved code doesn't look new.
+
+Failures that already exist at the base commit are listed in the report but cost nothing. The PR shouldn't pay for legacy debt it didn't add.
+
+| New finding | Penalty | Gate |
+|---|---|---|
+| Build or compile failure | 100 | **Block** |
+| Test that passed at base and now fails | 25 each | **Block** |
+| Flaky test (fails, then passes on retry) | 5 each | Review |
+| Type-check error | 10 each | Review |
+| Standards rule, severity `block` | 40 each | **Block** |
+| Standards rule, severity `error` | 10 each | — |
+| Lint error | 5 each | — |
+| Standards rule, severity `warning` | 3 each | — |
+| Lint warning | 1 each | — |
+| Formatting violation | 1 per file | — |
+| A required check couldn't run | — | Dimension is `n/a`, goes to review |
+
+Penalties can be changed per repo in the standards file.
+
+### No double counting
+
+Every finding counts in exactly one dimension:
+
+- Lint rules tagged `category: readability` (naming, function length) count only in **Readability**.
+- Deleted, skipped or weakened tests count only in **Breaks**.
+- Everything else (build, type, test results, lint, formatting, standards rules) counts here.
+
+---
+
+## 2. Calculating the score
+
+Penalties are added up per language, using the findings in that language's files:
+
+```text
+Compliance_lang = max( 0, 100 − Σ penalties of new findings in that language )
+Compliance      = min over all languages the PR touches
+```
+
+The lowest language wins. A clean Python change doesn't hide a failing C++ build in the same PR.
+
+Default gates:
+
+- **Block:** any build failure, new test failure, or `block` rule.
+- **Review:** compliance below 80.
+
+Example: a PR touches C++ and Python. The C++ side adds one type error (10), two lint warnings (2) and one `warning` rule hit (3), giving 100 − 15 = 85. The Python side is clean, giving 100. Compliance is 85.
+
+---
+
+## 3. Keeping it deterministic
+
+- **Pinned toolchains.** Tool versions (compiler, linters, type checkers, test runners) are set in each standards file and run in one pinned container image. Its digest is part of the verdict fingerprint.
+- **Recorded test results.** Tests run once in CI, and the scorer reads the recorded results. Re-scoring a PR re-reads those results and never re-runs the tests, so flakiness can't change a score after the fact.
+- **Fixed retry policy.** A failing test is retried once. Fail-then-pass is marked flaky; failing twice is a failure.
+- **Matching local and CI runs.** Agents running a pre-flight check locally use the same container image as CI, so they see the same findings CI will.
+
+---
+
+## 4. Standards files
+
+Each language has one file. A repo's own file `extends` the Forge default and changes only what it needs. Only repo files that differ from the default need to be committed.
+
+```text
+standards/                  # shipped with Forge (defaults)
+  cpp.yaml  python.yaml  go.yaml  typescript.yaml  rust.yaml
+.forge/standards/           # in the repo being scored (overrides)
+  cpp.yaml
+```
+
+### Format
+
+```yaml
+language: cpp
+extends: forge:cpp@0.1.0          # pinned default to inherit from
+files: ["**/*.cc", "**/*.cpp", "**/*.h", "**/*.hpp"]
+
+toolchain:                        # pinned; part of the fingerprint
+  compiler: clang-17
+  std: c++17                      # highest language standard allowed
+
+checks:                           # each one maps to a row in the penalty table
+  build:     { cmd: "cmake --build build", required: true }
+  typecheck: { tool: clang, flags: ["-Wall", "-Wextra", "-Werror"] }
+  lint:      { tool: clang-tidy, config: .clang-tidy }
+  format:    { tool: clang-format }
+  tests:     { cmd: "ctest --output-on-failure", required: true }
+
+penalties:                        # optional per-repo override of section 1
+  lint_warning: 1
+
+rules:
+  - id: cpp.no-raw-new-delete
+    title: No raw new/delete
+    description: Own memory with std::unique_ptr, std::make_unique or containers.
+    rationale: Raw ownership causes leaks and double frees.
+    severity: error               # block | error | warning | info
+    check: { clang_tidy: [cppcoreguidelines-owning-memory] }
+    paths: ["src/**"]
+    status: active                # active | proposed | disabled
+    owner: hardik
+    reviewed: 2026-12-17
+```
+
+Every rule needs `id`, `title`, `description`, `rationale`, `severity`, `check` and `status`. The `rationale` is what reviewers judge the rule by.
+
+### Ways a rule can be checked
+
+| `check` key | What it does |
+|---|---|
+| `clang_tidy`, `ruff`, `eslint`, `clippy`, `staticcheck`, … | Maps the rule to rule names in a pinned linter |
+| `compiler_flags` | Fails the build if the flags aren't met (for example `-std=c++14`) |
+| `banned_includes` / `banned_imports` | Forbids headers, modules or packages |
+| `banned_symbols` | Forbids functions, types or macros by fully qualified name |
+| `ast_grep` | A structural code pattern ([ast-grep](https://ast-grep.github.io/)) for anything else |
+| `cmd` | A custom command; a non-zero exit is one finding |
+
+All of these are deterministic. None of them uses an LLM.
+
+---
+
+## 5. Reviewing, adding and changing rules
+
+Standards are reviewed like the risk profile:
+
+1. **Propose.** `scan_repo` detects the languages in the repo. `propose_standards` then drafts `.forge/standards/<lang>.yaml` from the defaults and your existing linter configs (`.clang-tidy`, `pyproject.toml`, `.eslintrc`, and so on). Every rule starts as `proposed`.
+2. **Review.** The skill walks you through the proposed rules. You keep, change or drop each one, and only reviewed rules become `active`.
+3. **Change later.** `propose_standard_change` edits a rule and opens a PR. `.forge/standards/` should have a CODEOWNERS entry, so only its owners can approve changes to it.
+4. **Publish.** `render_standards` turns the YAML into `STANDARDS.md`, a readable page listing each rule with its rationale and owner, so people can review the standards without reading YAML.
+
+A rule change takes effect when its PR merges, and only for PRs scored after that. The standards commit is part of the fingerprint, so you can always see which rules a past verdict used.
+
+### Example: C++ with no threads, capped at C++14
+
+```yaml
+# .forge/standards/cpp.yaml
+language: cpp
+extends: forge:cpp@0.1.0
+
+toolchain:
+  std: c++14                      # override: no C++17 or newer features
+
+checks:
+  typecheck: { tool: clang, flags: ["-std=c++14", "-Wall", "-Wextra", "-Werror"] }
+
+rules:
+  - id: cpp.max-standard
+    title: C++14 only
+    description: No C++17 or newer features (std::optional, if constexpr, structured bindings, …).
+    rationale: The target toolchain and the safety-certified compiler support C++14 only.
+    severity: block
+    check: { compiler_flags: ["-std=c++14", "-pedantic-errors"] }
+    status: active
+    owner: hardik
+    reviewed: 2026-12-17
+
+  - id: cpp.no-threads
+    title: No raw threads
+    description: Don't create threads directly; use the platform task scheduler.
+    rationale: Scheduling must be deterministic and analyzable on the target ECU.
+    severity: block
+    check:
+      banned_includes: ["<thread>", "<future>", "<pthread.h>"]
+      banned_symbols: ["std::thread", "std::jthread", "std::async", "pthread_create"]
+    paths: ["src/**"]
+    exclude: ["src/platform/scheduler/**"]   # the one place allowed to make threads
+    status: active
+    owner: hardik
+    reviewed: 2026-12-17
+```
+
+---
+
+## 6. MCP tools
+
+| Tool | Purpose |
+|---|---|
+| `check_compliance` | Run the pinned checks at base and head, and return the new findings and penalties per language |
+| `list_standards` | Show the active rules for each language, with rationale and owner |
+| `propose_standards` | Draft standards files for the languages detected in the repo |
+| `propose_standard_change` | Add, change or disable a rule, and open a PR for review |
+| `render_standards` | Generate `STANDARDS.md` from the YAML |

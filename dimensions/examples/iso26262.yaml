@@ -1,0 +1,65 @@
+# Example custom dimension: ISO 26262 evidence for safety-critical code.
+# Copy to .forge/dimensions/iso26262.yaml, adjust, and merge through review.
+id: iso26262
+title: ISO 26262 evidence
+version: 1
+status: proposed
+owner: hardik
+reviewed: null
+
+applies_to:
+  profile_min_criticality: 0.8   # only units the reviewed profile marks as safety-critical
+  languages: [cpp, c]
+
+direction: higher_is_better
+
+scoring:
+  method: weighted
+  signals:
+    - id: requirement_trace
+      collector: requirement_ids
+      params:
+        pattern: "REQ-[0-9]+"
+        source: [pr_description, commits, code_comments]
+        per: changed_critical_unit
+      good: 1.0
+      bad: 0.0
+      weight: 0.35
+
+    - id: verified_by_tests
+      collector: command
+      params:
+        # share of changed critical units covered by a test that cites a requirement ID
+        cmd: "forge-helpers req-test-coverage --pattern 'REQ-[0-9]+'"
+      good: 1.0
+      bad: 0.0
+      weight: 0.25
+
+    - id: misra_findings
+      collector: rule_pack
+      params: { pack: misra-cpp-2023, new_only: true }
+      good: 0
+      bad: 5
+      weight: 0.20
+
+    - id: safety_analysis_updated
+      collector: file_present
+      params:
+        when_changed: { profile_min_criticality: 1.0 }   # ASIL-D units
+        require_changed: ["docs/safety/**"]
+      good: 1
+      bad: 0
+      weight: 0.10
+
+    - id: independent_review
+      collector: reviewers
+      params: { require_role: safety-assessor, exclude_author_team: true }
+      good: 1
+      bad: 0
+      weight: 0.10
+
+gates:
+  block_below: 50
+  review_below: 80
+
+aggregate: min
