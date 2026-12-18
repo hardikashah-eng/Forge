@@ -1,17 +1,26 @@
 # Forge default standards for Rust. Repos override this in .forge/standards/rust.yaml.
 language: rust
-version: 0.1.0
+version: 0.2.0
 files: ["**/*.rs"]
 
-toolchain:
-  rust: "1.83"
+toolchain:                      # pinned; a pin matches that version or any x.y.z under it
+  rust: "1.97"
+  rustfmt: "1.9"
+  edition: "2021"
 
 checks:
-  build:     { cmd: "cargo build --all-targets", required: true }
-  typecheck: { tool: cargo-check }
-  lint:      { tool: clippy, flags: ["-D", "warnings"] }
-  format:    { tool: rustfmt }
-  tests:     { cmd: "cargo test", required: true }
+  typecheck: { tool: rustc }      # via clippy; runs build.rs and proc-macros, so --allow-exec only
+  lint:      { tool: clippy }     # rules below switch on the restriction lints they name
+  format:    { tool: rustfmt }    # static, always runs
+  tests:     { cmd: "cargo test", required: true }   # needs the test sandbox
+
+tests:                          # Rust unit tests live inline, so every changed .rs file counts
+  paths: ["tests/**", "**/*.rs"]
+
+tiers:
+  evidence: [dependency-missing]
+  defect: [E, "clippy::correctness", "clippy::suspicious", syntax-error]
+  hygiene: ["clippy::"]
 
 rules:
   - id: rs.no-unwrap-in-library
@@ -21,7 +30,7 @@ rules:
     severity: error
     check: { clippy: ["clippy::unwrap_used", "clippy::expect_used"] }
     paths: ["src/**"]
-    exclude: ["src/main.rs", "src/bin/**"]
+    exclude: ["src/main.rs", "src/bin/**", "tests/**"]
     status: active
 
   - id: rs.safety-comment-on-unsafe
@@ -37,6 +46,17 @@ rules:
     description: Return Result instead of panicking.
     rationale: A panic in a library takes down every caller.
     severity: warning
-    check: { clippy: ["clippy::panic"] }
+    check: { banned_calls: ["panic"], clippy: ["clippy::panic"] }
     paths: ["src/**"]
+    exclude: ["src/main.rs", "src/bin/**"]
+    status: active
+
+  - id: rs.no-std-process-exit
+    title: No process::exit in library code
+    description: Return an error and let main decide.
+    rationale: exit skips destructors and takes the choice away from the caller.
+    severity: error
+    check: { banned_symbols: ["std::process::exit", "process::exit"] }
+    paths: ["src/**"]
+    exclude: ["src/main.rs", "src/bin/**"]
     status: active

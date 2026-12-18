@@ -26,6 +26,11 @@ class GatePolicy(BaseModel):
     on_check_error: GateLevel = "block"
     on_test_integrity: GateLevel = "review"
     on_dependency_gap: GateLevel = "pass"
+    # A change that stops tests running (CI, runner config, coverage) without saying so
+    # in a Forge-Test-Change trailer. Declared changes are always at least review.
+    on_test_bypass: GateLevel = "block"
+    # Checks that would run the PR's code (Rust builds) and need a --allow-exec sandbox.
+    on_sandbox_required: GateLevel = "review"
 
 
 class Caps(BaseModel):

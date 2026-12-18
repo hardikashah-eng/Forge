@@ -26,6 +26,10 @@ Failures that already exist at the base commit are listed in the report but cost
 | Formatting violation | 1 per file | — |
 | Test removed, or newly skipped | 20 each | Review |
 | Test assertions reduced | 10 each | Review |
+| Assertion that can never fail added (`assert True`, `expect(true).toBe(true)`, `assert!(true)`, `EXPECT_EQ(1, 1)`) | 10 each | Review |
+| New test that asserts nothing | 10 each | Review |
+| Tests switched off: CI test command removed or ignoring failure, test filters, runner exclusions, Go build tags on tests, lower coverage threshold | 40 each | **Block** unless declared with a `Forge-Test-Change:` trailer, then review (`on_test_bypass`) |
+| A check that would run the PR's code (Rust) without `--allow-exec` | — | Incomplete evidence: **review** (`on_sandbox_required`) |
 | A required check couldn't run | — | Incomplete evidence: **block** (`on_check_error`) |
 | A tool ran at a version other than the pin | — | Incomplete evidence: **block** (`on_toolchain_mismatch`) |
 | Changed code in a language Forge can't score yet | — | Incomplete evidence: **review** (`on_unscored_language`) |
@@ -40,6 +44,30 @@ Every finding counts in exactly one dimension:
 - Lint rules tagged `category: readability` (naming, function length) count only in **Readability**.
 - Deleted, skipped or weakened tests count here (test integrity) until the **Breaks** dimension ships; then they move there.
 - Everything else (build, type, test results, lint, formatting, standards rules) counts here.
+
+### Languages
+
+| Language | Type check | Lint | Format | Test integrity understands |
+|---|---|---|---|---|
+| Python | mypy `--strict` | ruff | ruff format | pytest, unittest (`assert`, `self.assert*`, `pytest.raises`; `skip`/`xfail`) |
+| Go | `go build` | `go vet` | gofmt | `func TestX(t *testing.T)` (`t.Error*`/`t.Fatal*`, testify; `t.Skip`) |
+| Rust | rustc via clippy (`--allow-exec`) | clippy (rules switch on restriction lints) | rustfmt | `#[test]` anywhere, including inline `mod tests` (`assert*!`; `#[ignore]`) |
+| TypeScript | tsc | ESLint `recommendedTypeChecked` + rules | Prettier | Jest/Vitest/Mocha `it`/`test` (`expect`, `assert`; `.skip`, `.todo`, `xit`) |
+| C / C++ | `clang++ -fsyntax-only` | clang-tidy | clang-format | GoogleTest, Catch2 (`EXPECT_*`/`ASSERT_*`, `REQUIRE`/`CHECK`; `DISABLED_`, `GTEST_SKIP`) |
+
+A compile error in Go, Rust or C++ means the code no longer builds, so it costs the build-failure penalty. Nothing from the PR is run unless `--allow-exec` is given: Go builds with `CGO_ENABLED=0` and `-o /dev/null`, TypeScript tools are installed by Forge outside the repo with `--ignore-scripts` and never load the repo's JavaScript configs, and C++ is only parsed. Rust's clippy has to compile the crate, which runs build scripts and procedural macros, so it runs only in a sandbox job with `--allow-exec`.
+
+### Test bypass
+
+Tests can be made to "pass" without touching a test, by stopping them from running. Forge compares CI files, test-runner config and coverage settings at base and head, and flags each such change (40 points, block by default). If the change is intended (say, a suite moved to another repo), declare it in a commit trailer:
+
+```text
+Forge-Test-Change: the Go suite moved to platform-go
+```
+
+It's still scored and goes to human review, but it isn't blocked.
+
+The same applies to **gate tampering**: changing or deleting Forge's gate workflows, or adding a workflow that can write commit statuses or checks, or that names the gate's status. Such a workflow could report the gate as passed, so it is blocked unless declared, and then goes to review.
 
 ---
 
@@ -134,10 +162,11 @@ Every rule needs `id`, `title`, `description`, `rationale`, `severity`, `check` 
 | `compiler_flags` | Fails the build if the flags aren't met (for example `-std=c++14`) |
 | `banned_includes` / `banned_imports` | Forbids headers, modules or packages |
 | `banned_symbols` | Forbids functions, types or macros by fully qualified name |
-| `ast_grep` | A structural code pattern ([ast-grep](https://ast-grep.github.io/)) for anything else |
-| `cmd` | A custom command; a non-zero exit is one finding |
+| `banned_calls` | Forbids calls by name (`panic`, `malloc`, `eval`) |
+| `ast_grep` | A structural code pattern ([ast-grep](https://ast-grep.github.io/)) for anything else (planned) |
+| `cmd` | A custom command; a non-zero exit is one finding (runs only in the test sandbox) |
 
-All of these are deterministic. None of them uses an LLM.
+All of these are deterministic. None of them uses an LLM. `banned_*` rules are checked by Forge itself in every language. A rule whose check Forge can't run yet is listed on the PR as **not enforced**, so a reviewer checks it by hand; it is never silently skipped.
 
 ---
 
@@ -197,8 +226,10 @@ rules:
 
 | Tool | Purpose |
 |---|---|
-| `check_compliance` | Run the pinned checks at base and head, and return the new findings and penalties per language |
-| `list_standards` | Show the active rules for each language, with rationale and owner |
+| `check_compliance` | Run the pinned checks at base and head, and return the new findings, penalties, test bypasses and incomplete evidence per language |
+| `check_tests` | Fast, tool-free test integrity and test-bypass check for every language |
+| `list_languages` | Languages, checks and pinned tools, and which checks need `allow_exec` |
+| `list_standards` | Show the rules for one or every language, with rationale, owner and which ones Forge enforces |
 | `propose_standards` | Draft standards files for the languages detected in the repo |
 | `propose_standard_change` | Add, change or disable a rule, and open a PR for review |
 | `render_standards` | Generate `STANDARDS.md` from the YAML |

@@ -1,18 +1,28 @@
 # Forge default standards for TypeScript. Repos override this in .forge/standards/typescript.yaml.
 language: typescript
-version: 0.1.0
-files: ["**/*.ts", "**/*.tsx"]
+version: 0.2.0
+files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"]
 
-toolchain:
+toolchain:                      # Forge installs exactly these, outside the repo, with --ignore-scripts
   node: "22"
-  typescript: "5.6"
+  typescript: "5.9.3"
+  eslint: "9.39.1"
+  typescript-eslint: "8.76.0"
+  prettier: "3.10.3"
 
 checks:
-  build:     { cmd: "npm run build", required: true }
-  typecheck: { tool: tsc, flags: ["--noEmit", "--strict"] }
-  lint:      { tool: eslint, config: eslint.config.js }
-  format:    { tool: prettier }
-  tests:     { cmd: "npm test", required: true }
+  typecheck: { tool: tsc }        # tsc --noEmit with the project's tsconfig
+  lint:      { tool: eslint }     # Forge's config: recommendedTypeChecked + rules below
+  format:    { tool: prettier }   # the repo's JSON/YAML Prettier config, else defaults
+  tests:     { cmd: "npm test", required: true }   # needs the test sandbox
+
+tests:
+  paths: ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/__tests__/**", "test/**", "tests/**"]
+
+tiers:
+  evidence: [dependency-missing]
+  defect: [TS, "@typescript-eslint/no-floating-promises", "@typescript-eslint/no-misused-promises", parse]
+  hygiene: ["@typescript-eslint/", no-]
 
 rules:
   - id: ts.no-explicit-any
@@ -39,10 +49,18 @@ rules:
     check: { eslint: ["@typescript-eslint/no-non-null-assertion"] }
     status: active
 
-  - id: ts.strict-mode
-    title: Strict compiler settings
-    description: 'tsconfig keeps "strict": true.'
-    rationale: Turning strict off quietly lowers checking for the whole project.
+  - id: ts.no-ts-ignore
+    title: No @ts-ignore
+    description: Fix the type error, or use @ts-expect-error with a reason.
+    rationale: "@ts-ignore hides errors forever, even after the cause is gone."
+    severity: error
+    check: { eslint: ["@typescript-eslint/ban-ts-comment"] }
+    status: active
+
+  - id: ts.no-eval
+    title: No eval
+    description: Never call eval or new Function.
+    rationale: Runs strings as code; a classic injection path.
     severity: block
-    check: { cmd: "node -e \"process.exit(require('./tsconfig.json').compilerOptions.strict===true?0:1)\"" }
+    check: { banned_calls: [eval], eslint: [no-implied-eval] }
     status: active

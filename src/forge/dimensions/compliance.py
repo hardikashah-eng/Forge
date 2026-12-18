@@ -12,8 +12,8 @@ class Compliance(Dimension):
     id = "compliance"
     title = "Compliance"
     order = 90
-    spec_file = "scoring/compliance.v1.md"
-    spec_sha256 = "da5d8aad7bf17d878ec7b50701444464704ce4cb63c5e748ac116d564dee993d"
+    spec_file = "scoring/compliance.v2.md"
+    spec_sha256 = "db3d7baf7d4d6ac8a9250699129b1eb66c37717c33cc046c6b7a242576f41b37"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         verdict = compliance.check_in(ctx)
@@ -52,4 +52,27 @@ class Compliance(Dimension):
                             message=f"−{scored.penalty} {f.code}: {f.message}",
                         )
                     )
+        if verdict.test_bypass:
+            result.signals.append(
+                Signal(
+                    id="tests.bypass",
+                    label="changes that stop tests running or failing CI",
+                    raw=float(len(verdict.test_bypass)),
+                    good=0,
+                    bad=0,
+                    weight=0,
+                    points=float(sum(s.penalty for s in verdict.test_bypass)),
+                    detail="declared" if verdict.test_changes_declared else "",
+                )
+            )
+            for scored in verdict.test_bypass:
+                f = scored.finding
+                result.items.append(
+                    Item(
+                        signal="tests.bypass",
+                        path=f.path,
+                        line=f.line,
+                        message=f"−{scored.penalty} {f.code}: {f.message}",
+                    )
+                )
         return result

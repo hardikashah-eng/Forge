@@ -22,10 +22,10 @@ def test_scorecard_includes_compliance_and_explains_it(tmp_path: Path) -> None:
     compliance = card.dimension("compliance")
     assert compliance is not None
     assert compliance.score == 80
-    assert compliance.spec_path == "scoring/compliance.v1.md"
+    assert compliance.spec_path == "scoring/compliance.v2.md"
     text = report.scorecard_markdown(card)
     assert "Forge scorecard" in text
-    assert "spec/scoring/compliance.v1.md" in text
+    assert "spec/scoring/compliance.v2.md" in text
 
 
 def test_scorecard_is_reproducible(tmp_path: Path) -> None:

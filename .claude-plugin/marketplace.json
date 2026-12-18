@@ -1,0 +1,11 @@
+{
+  "name": "forge",
+  "owner": { "name": "Hardik Shah" },
+  "plugins": [
+    {
+      "name": "forge",
+      "source": "./",
+      "description": "Forge MCP server and skill: score a PR the way CI will before you open it."
+    }
+  ]
+}

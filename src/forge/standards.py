@@ -32,6 +32,7 @@ class CheckSpec(BaseModel):
     config: str | None = None
     required: bool = False
     line_length: int | None = None
+    include_dirs: list[str] = Field(default_factory=list)
     per_file_ignores: dict[str, list[str]] = Field(default_factory=dict)
 
 
@@ -85,7 +86,8 @@ class Rule(BaseModel):
         return globs.match_any(path, self.paths) and not globs.match_any(path, self.exclude)
 
     def codes_for(self, tool: str) -> list[str]:
-        codes = self.check.get(tool, [])
+        # standards keys use underscores (clang_tidy, go_vet); tool names may use dashes
+        codes = self.check.get(tool, self.check.get(tool.replace("-", "_"), []))
         return [str(c) for c in codes] if isinstance(codes, list) else []
 
 

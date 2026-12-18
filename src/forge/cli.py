@@ -41,6 +41,11 @@ def _parser() -> argparse.ArgumentParser:
         default="block",
         help="exit non-zero when the gate reaches this level (default: block)",
     )
+    chk.add_argument(
+        "--allow-exec",
+        action="store_true",
+        help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
+    )
     chk.add_argument("--json", action="store_true", help="print the full verdict as JSON")
     chk.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
     chk.add_argument(
@@ -61,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
     sc.add_argument("--policy-ref", help="trusted revision for .forge/ (default: --base)")
     sc.add_argument("--only", nargs="*", help="score only these dimensions")
     sc.add_argument("--no-merge-base", action="store_true")
+    sc.add_argument(
+        "--allow-exec",
+        action="store_true",
+        help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
+    )
     sc.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
     sc.add_argument("--json", action="store_true", help="print the scorecard as JSON")
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
@@ -178,6 +188,7 @@ def _score(args: argparse.Namespace) -> int:
             policy_ref=args.policy_ref,
             only=args.only,
             use_merge_base=not args.no_merge_base,
+            allow_exec=args.allow_exec,
         )
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
@@ -271,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             policy_ref=args.policy_ref,
             review_below=args.review_below,
             use_merge_base=not args.no_merge_base,
+            allow_exec=args.allow_exec,
         )
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)

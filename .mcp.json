@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "forge": {
+      "command": "uvx",
+      "args": ["--from", "forge-pr[mcp] @ git+https://github.com/hardikashah-eng/forge", "forge-mcp"]
+    }
+  }
+}

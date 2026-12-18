@@ -284,12 +284,14 @@ Success measures: fewer reverts and HIL regressions on agent PRs, and fewer revi
 
 ---
 
-## Getting started (v0.1: Compliance for Python)
+## Getting started
 
-The first working piece is the **Compliance** dimension for Python:
+**Compliance** covers Python, Go, Rust, TypeScript and C/C++:
 
-- New lint (ruff), type (mypy `--strict`) and format failures cost points. Failures already present at the base are free.
-- Removing, skipping or weakening tests is caught (test integrity).
+- New type-check, lint and format failures cost points (mypy/ruff, go build/vet/gofmt, clippy/rustfmt, tsc/ESLint/Prettier, clang/clang-tidy/clang-format, all pinned). Failures already present at the base are free.
+- Removing, skipping or weakening tests is caught in every language, including assertions that can never fail and new tests that assert nothing (test integrity).
+- Changes that switch tests off without touching them (a CI test step removed or made to ignore failure, test filters, runner exclusions, lower coverage thresholds) are caught as **test bypass** and blocked unless declared with a `Forge-Test-Change:` trailer.
+- Best-practice rules per language are reviewable YAML in [`standards/`](standards/); rules Forge can't check yet are listed on the PR for a human, never silently skipped.
 - Findings are weighed by tier: **defects** in full, **hygiene** and **cosmetic** findings capped, so style noise never outweighs a real bug.
 - It **fails closed**: changed code Forge can't score, a tool at the wrong version or a check that can't run is reported as incomplete evidence and goes to review or blocks; it never passes silently.
 - Standards and policy come from the **target branch tip**, never from the PR. Check tools never import code from the PR.
@@ -326,11 +328,26 @@ Copy both files, then make **Forge compliance gate** a required status check and
 
 The scorecard is posted on the PR as one comment that updates on every push, and written to the job summary.
 
-**MCP server** (any coding agent)
+**MCP server and skill** (any coding agent)
 
 ```bash
 pip install "forge-pr[mcp] @ git+https://github.com/hardikashah-eng/forge"
-forge-mcp      # stdio server with check_compliance and list_standards
+forge-mcp      # stdio MCP server
 ```
+
+Or point an MCP client at [`.mcp.json`](.mcp.json) (runs it with `uvx`). The repo is also a Claude Code plugin ([`.claude-plugin/`](.claude-plugin/)) bundling the server with the [`forge` skill](skills/forge/SKILL.md), which tells the agent to check tests, score and fix before opening a PR.
+
+| Tool | What it does |
+|---|---|
+| `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |
+| `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
+| `score_pr` | The full scorecard CI will post, with one gate and fingerprint |
+| `explain_score` | Why a dimension scored what it did, signal by signal |
+| `score_change_set` | Linked PRs across repos scored as one change |
+| `list_languages` / `list_standards` | Languages, pinned tools, rules and which ones are enforced |
+| `list_dimensions` / `get_formula` | Dimensions and their locked 0–100 formulas |
+| `verify_specs` | Fail a change that edits a locked spec |
+
+`allow_exec` (MCP) and `--allow-exec` (CLI) let Rust's clippy compile the crate, which runs its build scripts; use them only in a sandbox.
 
 **Changing the rules for your repo**: add `.forge/standards/python.yaml` and `.forge/policy.yaml` and merge them through review. This repo's own [`.forge/`](.forge) is an example.

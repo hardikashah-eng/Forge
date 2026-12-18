@@ -11,7 +11,7 @@ from tests.test_compliance import _commit, _repo
 def test_pinned_spec_loads() -> None:
     loaded = spec.load(Compliance.spec_file, Compliance.spec_sha256)
     assert loaded.params["id"] == "compliance"
-    assert loaded.version == 1
+    assert loaded.version == 2
 
 
 def test_spec_with_a_different_hash_is_refused() -> None:

@@ -1,0 +1,1106 @@
+"""One syntax model for every supported language: Python, Go, Rust, TypeScript and C++.
+
+Every dimension that looks at code (complexity, readability, scope, reusability,
+maintainability, breaks, risk, structure) and the test-integrity checks read source through
+this module, so each language is measured the same way. Python uses the standard ``ast``
+module; Go, Rust, TypeScript and C++ use tree-sitter grammars that are pinned Python
+packages and bundled with Forge, so parsing never touches the network and never runs
+the code being parsed.
+
+The model is deliberately small:
+
+- ``Function``: a function or method, with its qualified name, line span, parameters,
+  whether it's public API, whether it's documented, its cognitive complexity and its
+  deepest nesting.
+- ``TestCase``: a test, with how many assertions it makes, whether it's skipped and how
+  many of its assertions are trivially true (``assert True``, ``expect(true).toBe(true)``).
+- ``Module``: the functions, tests, imports and names used in one file.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import keyword
+import re
+import tokenize
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+import tree_sitter as ts
+import tree_sitter_cpp
+import tree_sitter_go
+import tree_sitter_rust
+import tree_sitter_typescript
+
+from forge import pyast
+
+Token = tuple[str, int]  # (normalized text, line)
+
+
+@dataclass(frozen=True)
+class Function:
+    qualname: str
+    name: str
+    start: int
+    end: int
+    params: tuple[str, ...]
+    required: tuple[str, ...]
+    is_public: bool
+    has_doc: bool
+    complexity: int
+    nesting: int
+    decorated: bool = False
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
+
+    def touches(self, lines: set[int]) -> bool:
+        return any(self.start <= line <= self.end for line in lines)
+
+
+@dataclass(frozen=True)
+class TestCase:
+    name: str
+    start: int
+    end: int
+    asserts: int
+    skipped: bool
+    trivial: int  # assertions that can never fail
+
+
+@dataclass
+class Module:
+    language: str
+    path: str
+    functions: list[Function] = field(default_factory=list)
+    tests: list[TestCase] = field(default_factory=list)
+    imports: set[str] = field(default_factory=set)
+    names: set[str] = field(default_factory=set)
+    public_types: set[str] = field(default_factory=set)
+
+    def public(self) -> dict[str, Function]:
+        return {f.qualname: f for f in self.functions if f.is_public}
+
+    def in_test(self, fn: Function) -> bool:
+        """True for a function that is itself a test (e.g. Rust ``#[test]`` in a source file)."""
+        return any(t.start <= fn.start and fn.end <= t.end for t in self.tests)
+
+
+_SUFFIXES: dict[str, str] = {
+    ".py": "python",
+    ".go": "go",
+    ".rs": "rust",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "typescript",
+    ".c": "cpp",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".cxx": "cpp",
+    ".h": "cpp",
+    ".hh": "cpp",
+    ".hpp": "cpp",
+    ".hxx": "cpp",
+}
+
+
+def grammar_versions() -> dict[str, str]:
+    """Versions of the parsers in use; part of what makes a score reproducible."""
+    from importlib.metadata import version
+
+    names = (
+        "tree-sitter",
+        "tree-sitter-cpp",
+        "tree-sitter-go",
+        "tree-sitter-rust",
+        "tree-sitter-typescript",
+    )
+    return {name: version(name) for name in names}
+
+
+def language_of(path: str) -> str | None:
+    """The code-model language for a path, from its suffix."""
+    for suffix, language in _SUFFIXES.items():
+        if path.endswith(suffix):
+            return language
+    return None
+
+
+def parse(path: str, text: str | None) -> Module | None:
+    """Parse one file into the model, or ``None`` if the language is unknown or the file
+    can't be parsed."""
+    language = language_of(path)
+    if language is None or text is None:
+        return None
+    if language == "python":
+        return _python(path, text)
+    return _TreeSitter(LANGS[language], path, text).module()
+
+
+def tokens(path: str, text: str, normalize_names: bool) -> list[Token]:
+    """Code tokens without comments or whitespace. Literals become ``0`` and ``S``; with
+    ``normalize_names`` every identifier becomes ``N``. Used for clone detection."""
+    language = language_of(path)
+    if language == "python":
+        return _python_tokens(text, normalize_names)
+    if language is None:
+        return []
+    return _TreeSitter(LANGS[language], path, text).tokens(normalize_names)
+
+
+def function_tokens(path: str, text: str, fn: Function, normalize_names: bool) -> list[Token]:
+    return [t for t in tokens(path, text, normalize_names) if fn.start <= t[1] <= fn.end]
+
+
+# ── Python ──────────────────────────────────────────────────────────────────────────────
+
+_PY_SKIP_WORDS = ("skip", "xfail")
+
+
+def _python(path: str, text: str) -> Module | None:
+    tree = pyast.parse(text)
+    if tree is None:
+        return None
+    module = Module(language="python", path=path)
+    for fn in pyast.functions(tree):
+        module.functions.append(
+            Function(
+                qualname=fn.qualname,
+                name=fn.name,
+                start=fn.start,
+                end=fn.end,
+                params=fn.params,
+                required=fn.required,
+                is_public=fn.is_public,
+                has_doc=fn.has_doc,
+                complexity=pyast.cognitive_complexity(fn.node),
+                nesting=pyast.max_nesting(fn.node),
+                decorated=bool(fn.node.decorator_list),
+            )
+        )
+    for name, node in pyast.public_symbols(tree).items():
+        if isinstance(node, ast.ClassDef):
+            module.public_types.add(name)
+    name = pyast.module_name(path)
+    module.imports = pyast.imports(tree, name, path.endswith("__init__.py"))
+    module.names = pyast.names_used(tree)
+    module.tests = _python_tests(tree)
+    return module
+
+
+def _py_is_trivial(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        test = node.test
+        return isinstance(test, ast.Constant) and bool(test.value) and test.value is not ...
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        args = node.args
+        if node.func.attr == "assertTrue" and args:
+            return isinstance(args[0], ast.Constant) and bool(args[0].value)
+        if node.func.attr == "assertEqual" and len(args) >= 2:
+            return ast.dump(args[0]) == ast.dump(args[1])
+    return False
+
+
+def _python_tests(tree: ast.Module) -> list[TestCase]:
+    found: list[TestCase] = []
+
+    def skipped_by(decorators: list[ast.expr]) -> bool:
+        return any(w in ast.unparse(d) for d in decorators for w in _PY_SKIP_WORDS)
+
+    def visit(body: list[ast.stmt], class_skipped: bool, prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                visit(
+                    node.body,
+                    class_skipped or skipped_by(node.decorator_list),
+                    f"{prefix}{node.name}.",
+                )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                node.name.startswith("test")
+            ):
+                asserts = trivial = 0
+                skip_call = False
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Assert):
+                        asserts += 1
+                    elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                        attr = sub.func.attr
+                        if attr.startswith("assert") or attr == "raises":
+                            asserts += 1
+                        if attr in ("skip", "skipTest", "xfail"):
+                            skip_call = True
+                    elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                        if sub.func.id in ("skip", "xfail"):
+                            skip_call = True
+                    if _py_is_trivial(sub):
+                        trivial += 1
+                found.append(
+                    TestCase(
+                        name=prefix + node.name,
+                        start=node.lineno,
+                        end=node.end_lineno or node.lineno,
+                        asserts=asserts,
+                        skipped=class_skipped or skipped_by(node.decorator_list) or skip_call,
+                        trivial=trivial,
+                    )
+                )
+
+    visit(tree.body, False, "")
+    return found
+
+
+_PY_SKIP_TOKENS = {
+    tokenize.COMMENT,
+    tokenize.NL,
+    tokenize.NEWLINE,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.ENCODING,
+    tokenize.ENDMARKER,
+}
+
+
+def _python_tokens(text: str, normalize_names: bool) -> list[Token]:
+    out: list[Token] = []
+    fstring = {
+        getattr(tokenize, n)
+        for n in ("FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END")
+        if hasattr(tokenize, n)
+    }
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in _PY_SKIP_TOKENS:
+                continue
+            value = tok.string
+            if tok.type == tokenize.NUMBER:
+                value = "0"
+            elif tok.type == tokenize.STRING or tok.type in fstring:
+                value = "S"
+            elif normalize_names and tok.type == tokenize.NAME and not keyword.iskeyword(value):
+                value = "N"
+            out.append((value, tok.start[0]))
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return []
+    return out
+
+
+# ── tree-sitter languages ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Lang:
+    name: str
+    grammar: Callable[[], object]
+    tsx_grammar: Callable[[], object] | None
+    if_types: frozenset[str]
+    branch_types: frozenset[str]  # +1 plus nesting, and nest their bodies
+    nesting_types: frozenset[str]  # count toward the deepest nesting
+    lambda_types: frozenset[str]
+    else_types: frozenset[str]
+    comment_types: frozenset[str]
+    string_types: frozenset[str]
+    number_types: frozenset[str]
+    doc_prefixes: tuple[str, ...]
+
+
+def _f(*items: str) -> frozenset[str]:
+    return frozenset(items)
+
+
+LANGS: dict[str, Lang] = {
+    "go": Lang(
+        name="go",
+        grammar=tree_sitter_go.language,
+        tsx_grammar=None,
+        if_types=_f("if_statement"),
+        branch_types=_f(
+            "for_statement",
+            "expression_switch_statement",
+            "type_switch_statement",
+            "select_statement",
+        ),
+        nesting_types=_f(
+            "if_statement",
+            "for_statement",
+            "expression_switch_statement",
+            "type_switch_statement",
+            "select_statement",
+        ),
+        lambda_types=_f("func_literal"),
+        else_types=_f(),
+        comment_types=_f("comment"),
+        string_types=_f("interpreted_string_literal", "raw_string_literal", "rune_literal"),
+        number_types=_f("int_literal", "float_literal", "imaginary_literal"),
+        doc_prefixes=("//",),
+    ),
+    "rust": Lang(
+        name="rust",
+        grammar=tree_sitter_rust.language,
+        tsx_grammar=None,
+        if_types=_f("if_expression"),
+        branch_types=_f(
+            "match_expression", "while_expression", "loop_expression", "for_expression"
+        ),
+        nesting_types=_f(
+            "if_expression",
+            "match_expression",
+            "while_expression",
+            "loop_expression",
+            "for_expression",
+        ),
+        lambda_types=_f("closure_expression"),
+        else_types=_f("else_clause"),
+        comment_types=_f("line_comment", "block_comment"),
+        string_types=_f("string_literal", "raw_string_literal", "char_literal"),
+        number_types=_f("integer_literal", "float_literal"),
+        doc_prefixes=("///", "//!", "/**", "#[doc"),
+    ),
+    "typescript": Lang(
+        name="typescript",
+        grammar=tree_sitter_typescript.language_typescript,
+        tsx_grammar=tree_sitter_typescript.language_tsx,
+        if_types=_f("if_statement"),
+        branch_types=_f(
+            "for_statement",
+            "for_in_statement",
+            "while_statement",
+            "do_statement",
+            "switch_statement",
+            "catch_clause",
+            "ternary_expression",
+        ),
+        nesting_types=_f(
+            "if_statement",
+            "for_statement",
+            "for_in_statement",
+            "while_statement",
+            "do_statement",
+            "switch_statement",
+            "try_statement",
+        ),
+        lambda_types=_f("arrow_function", "function_expression", "function"),
+        else_types=_f("else_clause"),
+        comment_types=_f("comment"),
+        string_types=_f("string", "template_string", "regex"),
+        number_types=_f("number"),
+        doc_prefixes=("/**", "*", "//"),
+    ),
+    "cpp": Lang(
+        name="cpp",
+        grammar=tree_sitter_cpp.language,
+        tsx_grammar=None,
+        if_types=_f("if_statement"),
+        branch_types=_f(
+            "for_statement",
+            "for_range_loop",
+            "while_statement",
+            "do_statement",
+            "switch_statement",
+            "catch_clause",
+            "conditional_expression",
+        ),
+        nesting_types=_f(
+            "if_statement",
+            "for_statement",
+            "for_range_loop",
+            "while_statement",
+            "do_statement",
+            "switch_statement",
+            "try_statement",
+        ),
+        lambda_types=_f("lambda_expression"),
+        else_types=_f("else_clause"),
+        comment_types=_f("comment"),
+        string_types=_f(
+            "string_literal", "raw_string_literal", "char_literal", "concatenated_string"
+        ),
+        number_types=_f("number_literal"),
+        doc_prefixes=("///", "//!", "/**", "/*!", "*", "//"),
+    ),
+}
+
+_BOOL_OPS = {"&&", "||"}
+_GTEST = {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "FRIEND_TEST"}
+_CATCH = {"TEST_CASE", "SCENARIO", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE"}
+_CPP_ASSERT = re.compile(
+    r"^(EXPECT|ASSERT)_[A-Z_]+$|^(REQUIRE|CHECK)(_[A-Z_]+)?$|^(STATIC_)?REQUIRE$"
+)
+_GO_ASSERT_FIELDS = {"Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow"}
+_RUST_ASSERT = re.compile(r"^(debug_)?assert(_eq|_ne|_matches)?$|^(prop_)?assert\w*$")
+_TS_TEST_FUNCS = {"it", "test", "xit", "xtest", "fit"}
+_TS_SUITES = {"describe", "xdescribe", "fdescribe", "suite"}
+
+
+def _kids(node: ts.Node | None) -> list[ts.Node]:
+    return list(node.named_children) if node is not None else []
+
+
+@lru_cache(maxsize=8)
+def _parser(grammar: Callable[[], object]) -> ts.Parser:
+    return ts.Parser(ts.Language(grammar()))
+
+
+class _TreeSitter:
+    def __init__(self, lang: Lang, path: str, text: str) -> None:
+        self.lang = lang
+        self.path = path
+        self.src = text.encode("utf-8", errors="replace")
+        self.lines = text.splitlines()
+        grammar = lang.tsx_grammar if lang.tsx_grammar and path.endswith(".tsx") else lang.grammar
+        self.tree = _parser(grammar).parse(self.src)
+
+    # helpers ---------------------------------------------------------------------------
+
+    def text(self, node: ts.Node | None) -> str:
+        if node is None:
+            return ""
+        return self.src[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+    def walk(self, node: ts.Node) -> Iterator[ts.Node]:
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            yield current
+            stack.extend(reversed(current.children))
+
+    def has_doc(self, node: ts.Node) -> bool:
+        line = node.start_point[0] - 1  # 0-based index of the line above
+        while line >= 0:
+            stripped = self.lines[line].strip()
+            if stripped.startswith(("#[", "@", "template", "[[")) and not stripped.startswith(
+                "#[doc"
+            ):
+                line -= 1
+                continue
+            return stripped.startswith(self.lang.doc_prefixes) or stripped.endswith("*/")
+        return False
+
+    # model -----------------------------------------------------------------------------
+
+    def module(self) -> Module | None:
+        root = self.tree.root_node
+        module = Module(language=self.lang.name, path=self.path)
+        self._functions(root, [], module, public_scope=True)
+        module.tests = self._tests(root)
+        module.imports = self._imports(root)
+        module.names = {
+            self.text(n)
+            for n in self.walk(root)
+            if n.child_count == 0 and n.type.endswith("identifier")
+        }
+        return module
+
+    def tokens(self, normalize_names: bool) -> list[Token]:
+        out: list[Token] = []
+        for node in self.walk(self.tree.root_node):
+            if node.type in self.lang.comment_types:
+                continue
+            line = node.start_point[0] + 1
+            if node.type in self.lang.string_types:
+                out.append(("S", line))
+                continue
+            if node.child_count:
+                continue
+            if self._inside_literal(node):
+                continue
+            value = self.text(node)
+            if node.type in self.lang.number_types:
+                value = "0"
+            elif normalize_names and node.type.endswith("identifier"):
+                value = "N"
+            if value.strip():
+                out.append((value, line))
+        return out
+
+    def _inside_literal(self, node: ts.Node) -> bool:
+        parent = node.parent
+        while parent is not None:
+            if parent.type in self.lang.string_types or parent.type in self.lang.comment_types:
+                return True
+            parent = parent.parent
+        return False
+
+    # functions -------------------------------------------------------------------------
+
+    def _functions(
+        self, node: ts.Node, scope: list[str], module: Module, public_scope: bool
+    ) -> None:
+        for child in node.named_children:
+            handled = self._function(child, scope, module, public_scope)
+            if handled:
+                continue
+            nested_scope, nested_public = self._scope(child, scope, public_scope, module)
+            if nested_scope is not None:
+                self._functions(child, nested_scope, module, nested_public)
+            elif child.type in (
+                "export_statement",
+                "declaration_list",
+                "field_declaration_list",
+                "template_declaration",
+                "linkage_specification",
+                "lexical_declaration",
+                "variable_declaration",
+                "preproc_if",
+                "preproc_ifdef",
+                "preproc_else",
+            ):
+                self._functions(child, scope, module, public_scope)
+
+    def _scope(
+        self, node: ts.Node, scope: list[str], public: bool, module: Module
+    ) -> tuple[list[str] | None, bool]:
+        lang = self.lang.name
+        t = node.type
+        if lang == "rust" and t == "impl_item":
+            name = self.text(node.child_by_field_name("type")).split("<")[0]
+            return [*scope, name], public
+        if lang == "rust" and t in ("trait_item", "mod_item"):
+            name = self.text(node.child_by_field_name("name"))
+            vis = any(c.type == "visibility_modifier" for c in node.children)
+            if t == "trait_item" and vis:
+                module.public_types.add(name)
+            return [*scope, name], public and (vis or t == "trait_item")
+        if lang == "typescript" and t in (
+            "class_declaration",
+            "abstract_class_declaration",
+            "class",
+            "interface_declaration",
+        ):
+            name = self.text(node.child_by_field_name("name"))
+            exported = node.parent is not None and node.parent.type == "export_statement"
+            if exported:
+                module.public_types.add(name)
+            body = node.child_by_field_name("body")
+            if body is not None:
+                self._functions(body, [*scope, name], module, exported)
+            return None, public
+        if lang == "cpp" and t == "namespace_definition":
+            name = self.text(node.child_by_field_name("name"))
+            body = node.child_by_field_name("body")
+            if body is not None:
+                anonymous = not name
+                self._functions(
+                    body, [*scope, name] if name else scope, module, public and not anonymous
+                )
+            return None, public
+        if lang == "cpp" and t in ("class_specifier", "struct_specifier"):
+            name = self.text(node.child_by_field_name("name"))
+            body = node.child_by_field_name("body")
+            if body is not None and name:
+                self._cpp_class(body, [*scope, name], module, public, t == "struct_specifier")
+            return None, public
+        if lang == "go" and t == "type_declaration" and public:
+            for spec in node.named_children:
+                name = self.text(spec.child_by_field_name("name"))
+                if name[:1].isupper():
+                    module.public_types.add(name)
+            return None, public
+        if lang == "rust" and t in ("struct_item", "enum_item"):
+            if any(c.type == "visibility_modifier" for c in node.children):
+                module.public_types.add(self.text(node.child_by_field_name("name")))
+            return None, public
+        return None, public
+
+    def _cpp_class(
+        self, body: ts.Node, scope: list[str], module: Module, public: bool, is_struct: bool
+    ) -> None:
+        access_public = is_struct
+        header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
+        if public and header:
+            module.public_types.add("::".join(scope))
+        for child in body.named_children:
+            if child.type == "access_specifier":
+                access_public = self.text(child).strip().rstrip(":") == "public"
+                continue
+            self._function(child, scope, module, public and access_public, in_class=True)
+            if child.type in ("class_specifier", "struct_specifier"):
+                self._scope(child, scope, public and access_public, module)
+
+    def _function(
+        self,
+        node: ts.Node,
+        scope: list[str],
+        module: Module,
+        public: bool,
+        in_class: bool = False,
+    ) -> bool:
+        lang = self.lang.name
+        t = node.type
+        name: str | None = None
+        body: ts.Node | None = None
+        params_node: ts.Node | None = None
+        is_public = public
+        qual_scope = list(scope)
+        if lang == "go" and t in ("function_declaration", "method_declaration"):
+            name = self.text(node.child_by_field_name("name"))
+            params_node = node.child_by_field_name("parameters")
+            body = node.child_by_field_name("body")
+            if t == "method_declaration":
+                receiver = self.text(node.child_by_field_name("receiver"))
+                rtype = re.findall(r"[A-Za-z_]\w*", receiver.replace("*", " "))
+                qual_scope = [rtype[-1]] if rtype else []
+            is_public = name[:1].isupper()
+        elif lang == "rust" and t == "function_item":
+            name = self.text(node.child_by_field_name("name"))
+            params_node = node.child_by_field_name("parameters")
+            body = node.child_by_field_name("body")
+            is_public = public and any(c.type == "visibility_modifier" for c in node.children)
+        elif lang == "typescript" and t in (
+            "function_declaration",
+            "generator_function_declaration",
+            "method_definition",
+        ):
+            name = self.text(node.child_by_field_name("name"))
+            params_node = node.child_by_field_name("parameters")
+            body = node.child_by_field_name("body")
+            if t == "method_definition":
+                modifier = next(
+                    (self.text(c) for c in node.children if c.type == "accessibility_modifier"),
+                    "public",
+                )
+                is_public = public and modifier == "public" and not name.startswith("#")
+            else:
+                is_public = node.parent is not None and node.parent.type == "export_statement"
+        elif lang == "typescript" and t == "variable_declarator":
+            value = node.child_by_field_name("value")
+            if value is None or value.type not in (
+                "arrow_function",
+                "function_expression",
+                "function",
+            ):
+                return False
+            name = self.text(node.child_by_field_name("name"))
+            params_node = value.child_by_field_name("parameters")
+            body = value.child_by_field_name("body")
+            decl = node.parent
+            is_public = bool(decl and decl.parent and decl.parent.type == "export_statement")
+        elif lang == "cpp" and t in ("function_definition", "declaration", "field_declaration"):
+            declarator = node.child_by_field_name("declarator")
+            while declarator is not None and declarator.type in (
+                "pointer_declarator",
+                "reference_declarator",
+                "init_declarator",
+            ):
+                declarator = declarator.child_by_field_name("declarator")
+            if declarator is None or declarator.type != "function_declarator":
+                return False
+            body = node.child_by_field_name("body")
+            if t != "function_definition":
+                return False  # declarations only describe API; definitions carry code
+            inner = declarator.child_by_field_name("declarator")
+            full = self.text(inner)
+            parts = [p for p in re.split(r"::", full) if p]
+            name = parts[-1] if parts else full
+            if name in _GTEST or name in _CATCH:
+                return True  # a test macro, not a function (see _tests)
+            qual_scope = [*scope, *parts[:-1]]
+            params_node = declarator.child_by_field_name("parameters")
+            storage = {self.text(c) for c in node.children if c.type == "storage_class_specifier"}
+            header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
+            is_public = (
+                public
+                and "static" not in storage
+                and (header or in_class)
+                and "anonymous" not in qual_scope
+            )
+        else:
+            return False
+        if not name:
+            return False
+        params, required = self._params(params_node)
+        qualname = (
+            "::".join(qual_scope + [name])
+            if lang in ("rust", "cpp")
+            else ".".join(qual_scope + [name])
+        )
+        complexity, nesting = self._complexity(body, name) if body is not None else (0, 0)
+        target = node.parent if lang == "typescript" and t == "variable_declarator" else node
+        if (
+            target is not None
+            and target.parent is not None
+            and target.parent.type == "export_statement"
+        ):
+            target = target.parent
+        module.functions.append(
+            Function(
+                qualname=qualname,
+                name=name,
+                start=node.start_point[0] + 1,
+                end=node.end_point[0] + 1,
+                params=params,
+                required=required,
+                is_public=is_public,
+                has_doc=self.has_doc(target) if target is not None else False,
+                complexity=complexity,
+                nesting=nesting,
+                decorated=self._decorated(node),
+            )
+        )
+        return True
+
+    def _decorated(self, node: ts.Node) -> bool:
+        prev = node.prev_named_sibling
+        return prev is not None and prev.type in ("attribute_item", "decorator")
+
+    def _params(self, node: ts.Node | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        if node is None:
+            return (), ()
+        names: list[str] = []
+        required: list[str] = []
+        lang = self.lang.name
+        for p in node.named_children:
+            if lang == "go" and p.type in (
+                "parameter_declaration",
+                "variadic_parameter_declaration",
+            ):
+                ids = [self.text(c) for c in p.children_by_field_name("name")]
+                names += ids
+                required += ids
+            elif lang == "rust" and p.type == "parameter":
+                ident = self.text(p.child_by_field_name("pattern"))
+                names.append(ident)
+                required.append(ident)
+            elif lang == "typescript" and p.type in ("required_parameter", "optional_parameter"):
+                ident = self.text(p.child_by_field_name("pattern"))
+                names.append(ident)
+                if p.type == "required_parameter" and p.child_by_field_name("value") is None:
+                    required.append(ident)
+            elif lang == "cpp" and p.type in (
+                "parameter_declaration",
+                "optional_parameter_declaration",
+            ):
+                ident = next(
+                    (self.text(n) for n in self.walk(p) if n.type == "identifier"),
+                    self.text(p.child_by_field_name("type")),
+                )
+                names.append(ident)
+                if p.type == "parameter_declaration":
+                    required.append(ident)
+        return tuple(names), tuple(required)
+
+    # cognitive complexity --------------------------------------------------------------
+
+    def _complexity(self, body: ts.Node, fn_name: str) -> tuple[int, int]:
+        total = 0
+        deepest = 0
+        lang = self.lang
+
+        def first_if(node: ts.Node) -> ts.Node | None:
+            if node.type in lang.if_types:
+                return node
+            if node.type in lang.else_types:
+                kids = node.named_children
+                if len(kids) == 1 and kids[0].type in lang.if_types:
+                    return kids[0]
+            return None
+
+        def handle_if(node: ts.Node, nesting: int, is_elif: bool) -> None:
+            nonlocal total, deepest
+            total += 1 if is_elif else 1 + nesting
+            deepest = max(deepest, nesting + 1)
+            for name in ("condition", "consequence"):
+                part = node.child_by_field_name(name)
+                if part is not None:
+                    visit_one(part, nesting if name == "condition" else nesting + 1)
+            alternative = node.child_by_field_name("alternative")
+            if alternative is None:
+                return
+            inner = first_if(alternative)
+            if inner is not None:
+                handle_if(inner, nesting, True)
+            else:
+                total += 1
+                visit_one(alternative, nesting + 1)
+
+        def visit(node: ts.Node, nesting: int) -> None:
+            for child in node.named_children:
+                visit_one(child, nesting)
+
+        def visit_one(child: ts.Node, nesting: int) -> None:
+            nonlocal total, deepest
+            t = child.type
+            if t in lang.if_types:
+                handle_if(child, nesting, False)
+            elif t in lang.branch_types:
+                total += 1 + nesting
+                if t in lang.nesting_types:
+                    deepest = max(deepest, nesting + 1)
+                visit(child, nesting + 1)
+            elif t in lang.lambda_types:
+                visit(child, nesting + 1)
+            elif t == "try_statement":
+                deepest = max(deepest, nesting + 1)
+                visit(child, nesting)
+            else:
+                if t == "binary_expression":
+                    op = next((self.text(c) for c in child.children if not c.is_named), "")
+                    parent = child.parent
+                    parent_op = (
+                        next((self.text(c) for c in parent.children if not c.is_named), "")
+                        if parent is not None and parent.type == "binary_expression"
+                        else ""
+                    )
+                    if op in _BOOL_OPS and op != parent_op:
+                        total += 1
+                if t in ("call_expression", "macro_invocation"):
+                    fn = child.child_by_field_name("function")
+                    if fn is not None and self.text(fn).split(".")[-1].split("::")[-1] == fn_name:
+                        total += 1
+                visit(child, nesting)
+
+        visit(body, 0)
+        return total, deepest
+
+    # tests -----------------------------------------------------------------------------
+
+    def _tests(self, root: ts.Node) -> list[TestCase]:
+        return {
+            "go": self._go_tests,
+            "rust": self._rust_tests,
+            "typescript": self._ts_tests,
+            "cpp": self._cpp_tests,
+        }[self.lang.name](root)
+
+    def _case(
+        self, name: str, node: ts.Node, asserts: int, skipped: bool, trivial: int
+    ) -> TestCase:
+        return TestCase(
+            name, node.start_point[0] + 1, node.end_point[0] + 1, asserts, skipped, trivial
+        )
+
+    def _go_tests(self, root: ts.Node) -> list[TestCase]:
+        if not self.path.endswith("_test.go"):
+            return []
+        out: list[TestCase] = []
+        for node in root.named_children:
+            if node.type != "function_declaration":
+                continue
+            name = self.text(node.child_by_field_name("name"))
+            if not re.match(r"^(Test|Fuzz)[A-Z_0-9]", name):
+                continue
+            asserts = trivial = 0
+            skipped = False
+            for call in self.walk(node):
+                if call.type != "call_expression":
+                    continue
+                fn = call.child_by_field_name("function")
+                if fn is None or fn.type != "selector_expression":
+                    continue
+                operand = self.text(fn.child_by_field_name("operand"))
+                fld = self.text(fn.child_by_field_name("field"))
+                if fld in ("Skip", "Skipf", "SkipNow"):
+                    skipped = True
+                elif fld in _GO_ASSERT_FIELDS or operand in ("assert", "require"):
+                    asserts += 1
+                    args = [self.text(a) for a in _kids(call.child_by_field_name("arguments"))]
+                    if fld in ("True",) and args[-1:] == ["true"]:
+                        trivial += 1
+                    elif fld in ("Equal", "EqualValues") and len(args) >= 3 and args[1] == args[2]:
+                        trivial += 1
+            out.append(self._case(name, node, asserts, skipped, trivial))
+        return out
+
+    def _rust_tests(self, root: ts.Node) -> list[TestCase]:
+        out: list[TestCase] = []
+        for node in self.walk(root):
+            if node.type != "function_item":
+                continue
+            attrs: list[str] = []
+            prev = node.prev_named_sibling
+            while prev is not None and prev.type == "attribute_item":
+                attrs.append(self.text(prev))
+                prev = prev.prev_named_sibling
+            if not any(re.search(r"#\[\s*(\w+::)?test\b|#\[\s*rstest\b", a) for a in attrs):
+                continue
+            skipped = any(re.search(r"#\[\s*ignore\b", a) for a in attrs) or self._rust_cfg_off(
+                node
+            )
+            asserts = trivial = 0
+            for sub in self.walk(node):
+                if sub.type == "macro_invocation":
+                    macro = self.text(sub.child_by_field_name("macro"))
+                    if _RUST_ASSERT.match(macro):
+                        asserts += 1
+                        body = self.text(sub).split("!", 1)[-1].strip("()[]{} ;")
+                        if macro == "assert" and body == "true":
+                            trivial += 1
+                        elif macro == "assert_eq":
+                            left, _, right = body.partition(",")
+                            if left.strip() and left.strip() == right.strip():
+                                trivial += 1
+            if any("should_panic" in a for a in attrs):
+                asserts += 1
+            name = self.text(node.child_by_field_name("name"))
+            out.append(self._case(name, node, asserts, skipped, trivial))
+        return out
+
+    def _rust_cfg_off(self, node: ts.Node) -> bool:
+        """Inside a module compiled out by ``#[cfg(any())]`` or ``#[cfg(FALSE)]``."""
+        parent = node.parent
+        while parent is not None:
+            if parent.type == "mod_item" or parent.type == "declaration_list":
+                target = parent if parent.type == "mod_item" else parent.parent
+                prev = target.prev_named_sibling if target is not None else None
+                while prev is not None and prev.type == "attribute_item":
+                    if re.search(r"cfg\(\s*(any\(\s*\)|FALSE|false|never)\s*\)", self.text(prev)):
+                        return True
+                    prev = prev.prev_named_sibling
+            parent = parent.parent
+        return False
+
+    def _ts_tests(self, root: ts.Node) -> list[TestCase]:
+        out: list[TestCase] = []
+
+        def callee(call: ts.Node) -> tuple[str, list[str]]:
+            fn = call.child_by_field_name("function")
+            chain: list[str] = []
+            while fn is not None:
+                if fn.type == "member_expression":
+                    chain.insert(0, self.text(fn.child_by_field_name("property")))
+                    fn = fn.child_by_field_name("object")
+                elif fn.type == "call_expression":  # it.each([...])("name", fn)
+                    fn = fn.child_by_field_name("function")
+                else:
+                    chain.insert(0, self.text(fn))
+                    break
+            return (chain[0] if chain else ""), chain[1:]
+
+        def title(call: ts.Node) -> str:
+            args = call.child_by_field_name("arguments")
+            first = args.named_children[0] if args is not None and args.named_children else None
+            return self.text(first).strip("'\"`") if first is not None else "?"
+
+        def visit(node: ts.Node, prefix: str, suite_skipped: bool) -> None:
+            for child in node.named_children:
+                if child.type == "call_expression":
+                    base, mods = callee(child)
+                    if base in _TS_SUITES:
+                        skipped = suite_skipped or base.startswith("x") or "skip" in mods
+                        visit(child, f"{prefix}{title(child)} › ", skipped)
+                        continue
+                    if base in _TS_TEST_FUNCS:
+                        skipped = (
+                            suite_skipped
+                            or base.startswith("x")
+                            or any(m in ("skip", "todo") for m in mods)
+                        )
+                        asserts, trivial = self._ts_asserts(child)
+                        out.append(
+                            self._case(prefix + title(child), child, asserts, skipped, trivial)
+                        )
+                        continue
+                visit(child, prefix, suite_skipped)
+
+        visit(root, "", False)
+        return out
+
+    def _ts_asserts(self, node: ts.Node) -> tuple[int, int]:
+        asserts = trivial = 0
+        for sub in self.walk(node):
+            if sub.type != "call_expression":
+                continue
+            fn = sub.child_by_field_name("function")
+            text = self.text(fn)
+            if fn is not None and fn.type == "identifier" and text in ("expect", "assert"):
+                asserts += 1
+                arg = self.text(sub.child_by_field_name("arguments")).strip("() ")
+                parent = sub.parent
+                outer = parent.parent if parent is not None else None
+                matcher_args = (
+                    self.text(outer.child_by_field_name("arguments")).strip("() ")
+                    if outer is not None and outer.type == "call_expression"
+                    else None
+                )
+                if text == "assert" and arg == "true":
+                    trivial += 1
+                elif (
+                    matcher_args is not None
+                    and arg
+                    and arg == matcher_args
+                    and (
+                        re.fullmatch(
+                            r"true|false|null|undefined|-?\d+(\.\d+)?|'[^']*'|\"[^\"]*\"", arg
+                        )
+                    )
+                ):
+                    trivial += 1
+                elif (
+                    matcher_args == ""
+                    and arg == "true"
+                    and self.text(parent).endswith((".toBeTruthy", ".toBeDefined"))
+                ):
+                    trivial += 1
+            elif fn is not None and fn.type == "member_expression" and text.startswith("assert."):
+                asserts += 1
+        return asserts, trivial
+
+    def _cpp_tests(self, root: ts.Node) -> list[TestCase]:
+        out: list[TestCase] = []
+        for node in self.walk(root):
+            if node.type != "function_definition":
+                continue
+            declarator = node.child_by_field_name("declarator")
+            if declarator is None or declarator.type != "function_declarator":
+                continue
+            macro = self.text(declarator.child_by_field_name("declarator"))
+            if macro not in _GTEST and macro not in _CATCH:
+                continue
+            raw = self.text(declarator.child_by_field_name("parameters")).strip("() ")
+            if macro in _CATCH:
+                names = re.findall(r'"((?:[^"\\]|\\.)*)"', raw)
+                name = names[0] if names else raw
+                tags = names[1] if len(names) > 1 else ""
+                skipped = "[.]" in tags or "[!" in tags and "mayfail" in tags
+            else:
+                parts = [p.strip() for p in raw.split(",")]
+                name = ".".join(parts[:2])
+                skipped = any(p.startswith("DISABLED_") for p in parts[:2])
+            asserts = trivial = 0
+            body = node.child_by_field_name("body")
+            for sub in self.walk(body) if body is not None else iter(()):
+                if sub.type != "call_expression":
+                    continue
+                fn = self.text(sub.child_by_field_name("function"))
+                args = [self.text(a) for a in _kids(sub.child_by_field_name("arguments"))]
+                if fn in ("GTEST_SKIP", "SKIP"):
+                    skipped = True
+                elif _CPP_ASSERT.match(fn):
+                    asserts += 1
+                    if fn.endswith(("_TRUE", "REQUIRE", "CHECK")) and args == ["true"]:
+                        trivial += 1
+                    elif fn.endswith("_EQ") and len(args) == 2 and args[0] == args[1]:
+                        trivial += 1
+            out.append(self._case(name, node, asserts, skipped, trivial))
+        return out
+
+    # imports ---------------------------------------------------------------------------
+
+    def _imports(self, root: ts.Node) -> set[str]:
+        found: set[str] = set()
+        lang = self.lang.name
+        for node in self.walk(root):
+            t = node.type
+            if lang == "go" and t == "import_spec":
+                found.add(self.text(node.child_by_field_name("path")).strip('"`'))
+            elif lang == "rust" and t == "use_declaration":
+                found.add(self.text(node.child_by_field_name("argument")).split("{")[0].rstrip(":"))
+            elif lang == "rust" and t == "mod_item" and node.child_by_field_name("body") is None:
+                found.add("mod:" + self.text(node.child_by_field_name("name")))
+            elif lang == "typescript" and t in ("import_statement", "export_statement"):
+                source = node.child_by_field_name("source")
+                if source is not None:
+                    found.add(self.text(source).strip("'\"`"))
+            elif lang == "typescript" and t == "call_expression":
+                fn = self.text(node.child_by_field_name("function"))
+                if fn in ("require", "import"):
+                    args = node.child_by_field_name("arguments")
+                    if args is not None and args.named_children:
+                        found.add(self.text(args.named_children[0]).strip("'\"`"))
+            elif lang == "cpp" and t == "preproc_include":
+                path = self.text(node.child_by_field_name("path"))
+                found.add(path.strip('"') if path.startswith('"') else path)
+        return found

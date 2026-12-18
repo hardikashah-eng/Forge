@@ -28,12 +28,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, gitutil
+from forge import __version__, bypass, globs, rulecheck
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
-from forge.integrity import python_test_integrity
+from forge.integrity import check_tests
 from forge.policy import GateLevel, Policy
 from forge.runners import get_runner
+from forge.runners.common import version_matches
 from forge.standards import Standards
 
 Gate = GateLevel
@@ -44,6 +45,9 @@ DEFAULT_PENALTIES: dict[str, int] = {
     "test_failure": 25,
     "test_integrity": 20,
     "test_weakened": 10,
+    "test_bypass": 40,
+    "trivial_assertion": 10,
+    "test_without_assertions": 10,
     "flaky_test": 5,
     "type_error": 10,
     "rule_block": 40,
@@ -95,6 +99,8 @@ class LanguageResult(BaseModel):
     problems: list[str] = Field(default_factory=list)
     tool_versions: dict[str, str] = Field(default_factory=dict)
     toolchain_mismatch: list[str] = Field(default_factory=list)
+    checks_need_sandbox: list[str] = Field(default_factory=list)
+    rules_not_enforced: list[str] = Field(default_factory=list)
 
 
 class Verdict(BaseModel):
@@ -108,6 +114,8 @@ class Verdict(BaseModel):
     reasons: list[str]
     incomplete_evidence: list[str]
     languages: list[LanguageResult]
+    test_bypass: list[ScoredFinding] = Field(default_factory=list)
+    test_changes_declared: list[str] = Field(default_factory=list)
     standards_sources: dict[str, str]
     fingerprint: str
 
@@ -143,7 +151,15 @@ def _penalty_key(finding: Finding) -> str:
     if finding.kind == "rule":
         return f"rule_{finding.severity}"
     if finding.kind == "integrity":
-        return "test_weakened" if finding.code == "assertions-reduced" else "test_integrity"
+        if finding.tool == "forge-bypass":
+            return "test_bypass"
+        return {
+            "assertions-reduced": "test_weakened",
+            "assertion-trivial": "trivial_assertion",
+            "test-without-assertions": "test_without_assertions",
+        }.get(finding.code, "test_integrity")
+    if finding.kind == "type" and (finding.code == "compile-error" or finding.tool == "rustc"):
+        return "build_failure"  # compiled languages: the code no longer builds
     return {"type": "type_error", "format": "format_violation"}.get(finding.kind, "lint_error")
 
 
@@ -165,13 +181,16 @@ def check(
     policy_ref: str | None = None,
     review_below: int | None = None,
     use_merge_base: bool = True,
+    allow_exec: bool = False,
 ) -> Verdict:
     """Score Compliance for the change from ``base`` to ``head``.
 
     ``policy_ref`` is the trusted revision whose ``.forge/`` standards and policy apply.
     It defaults to ``base`` as given (the target branch tip), not the merge base.
     """
-    with open_context(repo, base, head, policy_ref, review_below, use_merge_base) as ctx:
+    with open_context(
+        repo, base, head, policy_ref, review_below, use_merge_base, allow_exec
+    ) as ctx:
         return check_in(ctx)
 
 
@@ -203,14 +222,29 @@ def check_in(ctx: Context) -> Verdict:
             ctx.compare_sha,
             (ctx.base_tree, ctx.head_tree),
             ctx.work / f"compliance-{language}",
+            ctx.allow_exec,
         )
         for language, files in sorted(by_language.items())
     ]
+    bypass_found = [
+        ScoredFinding(
+            finding=f, penalty_key="test_bypass", penalty=DEFAULT_PENALTIES["test_bypass"]
+        )
+        for f in bypass.detect(ctx.base_tree, ctx.head_tree, ctx.changed, ctx.deleted)
+    ]
+    declared = ctx.trailers("Forge-Test-Change")
     used_sources = {k: v for r in results for k, v in ctx.standards_sources[r.language].items()}
     if ctx.policy_source:
         used_sources[".forge/policy.yaml"] = ctx.policy_source
     return _verdict(
-        ctx.compare_sha, ctx.head_sha, ctx.policy_sha, results, unscored, used_sources, ctx.policy
+        ctx.compare_sha,
+        ctx.head_sha,
+        ctx.policy_sha,
+        results,
+        unscored,
+        used_sources,
+        ctx.policy,
+        (bypass_found, declared),
     )
 
 
@@ -224,6 +258,7 @@ def _score_language(
     base_sha: str,
     trees: tuple[Path, Path],
     work: Path,
+    allow_exec: bool = False,
 ) -> LanguageResult:
     base_tree, head_tree = trees
     runner = get_runner(language)
@@ -233,16 +268,21 @@ def _score_language(
         out.problems.append(f"Forge {__version__} has no {language} runner yet")
         return out
 
-    base_files = [f for f in files if gitutil.exists_at(repo, base_sha, f)]
-    head_run = runner.run(head_tree, files, standards, work / "head")
-    base_run = runner.run(base_tree, base_files, standards, work / "base")
+    present = [f for f in files if (head_tree / f).is_file()]
+    base_files = [f for f in files if (base_tree / f).is_file()]
+    head_run = runner.run(head_tree, present, standards, work / "head", allow_exec)
+    base_run = runner.run(base_tree, base_files, standards, work / "base", allow_exec)
+    head_run.findings += rulecheck.check(head_tree, present, standards)
+    base_run.findings += rulecheck.check(base_tree, base_files, standards)
 
     out.checks_run = head_run.checks_run
     out.checks_not_supported = head_run.checks_not_supported
     out.tool_versions = head_run.tool_versions
+    out.checks_need_sandbox = sorted(set(head_run.checks_need_sandbox))
+    out.rules_not_enforced = rulecheck.not_enforced(language, standards)
     for tool, version in sorted(head_run.tool_versions.items()):
         pinned = standards.toolchain.get(tool)
-        if pinned is not None and pinned != version:
+        if pinned is not None and not version_matches(str(pinned), version):
             out.toolchain_mismatch.append(f"{tool} {version} ran, standards pin {pinned}")
 
     failed = {**base_run.checks_failed_to_run, **head_run.checks_failed_to_run}
@@ -251,11 +291,22 @@ def _score_language(
     head_findings = [_classify(f, standards) for f in head_run.findings]
     base_findings = [_classify(f, standards) for f in base_run.findings]
     new, existing = split_new(base_findings, head_findings)
-    if language == "python" and standards.tests.paths:
-        integrity = python_test_integrity(
-            base_tree, head_tree, files, deleted, standards.tests.paths
+
+    # Rust keeps unit tests inline in source files; elsewhere only test files count.
+    def is_test(path: str) -> bool:
+        return (
+            language == "rust"
+            or not standards.tests.paths
+            or (globs.match_any(path, standards.tests.paths))
         )
-        new += [_classify(f, standards) for f in integrity]
+
+    integrity = check_tests(
+        base_tree,
+        head_tree,
+        [f for f in files if is_test(f)],
+        [f for f in deleted if is_test(f)],
+    )
+    new += [_classify(f, standards) for f in integrity]
 
     out.evidence_gaps = [f for f in head_findings if f.tier == "evidence"]
     new = [f for f in new if f.tier != "evidence"]
@@ -305,6 +356,7 @@ def _verdict(
     unscored: list[str],
     sources: dict[str, str],
     policy: Policy,
+    tests: tuple[list[ScoredFinding], list[str]] = ([], []),
 ) -> Verdict:
     gate: Gate = "pass"
     reasons: list[str] = []
@@ -347,11 +399,25 @@ def _verdict(
                 f"{lang}: {len(r.evidence_gaps)} import(s) the type checker can't see"
             )
             raise_gate(rules.on_dependency_gap, f"{lang}: dependencies missing for the type check")
+        if r.checks_need_sandbox:
+            names = ", ".join(r.checks_need_sandbox)
+            incomplete.append(f"{lang}: {names} need a sandbox run (--allow-exec)")
+            raise_gate(rules.on_sandbox_required, f"{lang}: {names} were not run outside a sandbox")
+    bypassed, declared = tests
+    bypass_points = min(sum(s.penalty for s in bypassed), policy.caps.integrity)
+    if bypassed:
+        what = f"{len(bypassed)} change(s) stop tests from running or from failing CI"
+        if declared:
+            raise_gate("review", f"{what} (declared: {'; '.join(declared)})")
+        else:
+            raise_gate(rules.on_test_bypass, f"{what}, with no Forge-Test-Change trailer")
     if unscored:
         incomplete.append(f"{len(unscored)} changed code file(s) in languages without standards")
         raise_gate(rules.on_unscored_language, "changed code in a language Forge does not score")
 
     scores = [r.score for r in results if r.score is not None]
+    if bypassed:
+        scores.append(100 - bypass_points)
     score = min(scores) if scores else None
     if not reasons:
         if results:
@@ -370,6 +436,8 @@ def _verdict(
         "standards": sources,
         "results": [r.model_dump(mode="json") for r in results],
         "unscored": unscored,
+        "test_bypass": [s.model_dump(mode="json") for s in bypassed],
+        "test_changes_declared": declared,
         "score": score,
         "gate": gate,
     }
@@ -385,6 +453,8 @@ def _verdict(
         reasons=reasons,
         incomplete_evidence=incomplete,
         languages=results,
+        test_bypass=bypassed,
+        test_changes_declared=declared,
         standards_sources=sources,
         fingerprint=fingerprint,
     )

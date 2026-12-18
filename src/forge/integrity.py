@@ -1,92 +1,106 @@
-"""Test integrity: catch a PR that makes tests pass by removing, skipping or weakening them.
+"""Test integrity: catch a PR that makes tests pass by removing, skipping or weakening them,
+in every supported language.
 
-Compares every test function in the changed and deleted test files at base and head.
+Every test case in a language's changed and deleted files is compared between base and
+head through the code model (forge.codemodel), so Python, Go, Rust (including inline
+``#[cfg(test)]`` modules), TypeScript and C++ (GoogleTest, Catch2) are judged the same way.
 A test that moved to another changed file is matched by name, so moving is not removal.
+
+- ``test-removed``: a test that existed at base is gone;
+- ``test-skipped``: a test that ran at base is skipped at head (skip/xfail/ignore/todo,
+  ``DISABLED_`` prefixes, ``GTEST_SKIP``, ``t.Skip``);
+- ``assertions-reduced``: a test makes fewer assertions than at base;
+- ``assertion-trivial``: a test gained an assertion that can never fail
+  (``assert True``, ``expect(true).toBe(true)``, ``assert!(true)``, ``EXPECT_EQ(1, 1)``);
+- ``test-without-assertions``: a new test that asserts nothing.
 """
 
 from __future__ import annotations
 
-import ast
-from dataclasses import dataclass
 from pathlib import Path
 
-from forge import globs
+from forge import codemodel
+from forge.codemodel import TestCase
 from forge.findings import Finding
 
-_SKIP_WORDS = ("skip", "xfail")
 
-
-@dataclass(frozen=True)
-class _TestInfo:
-    path: str
-    name: str
-    line: int
-    asserts: int
-    skipped: bool
-
-
-def _is_skip_call(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
-    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-    return name in ("skip", "skipTest", "xfail")
-
-
-def _count_asserts(fn: ast.AST) -> int:
-    count = 0
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assert):
-            count += 1
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr.startswith("assert") or node.func.attr == "raises":
-                count += 1
-    return count
-
-
-def _tests_in(root: Path, path: str) -> list[_TestInfo]:
-    try:
-        tree = ast.parse((root / path).read_text(encoding="utf-8", errors="replace"))
-    except (OSError, SyntaxError, ValueError):
-        return []  # unparsable files are reported by lint (syntax error), not here
-    found: list[_TestInfo] = []
-
-    def visit(body: list[ast.stmt], class_skipped: bool, prefix: str) -> None:
-        for node in body:
-            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                skipped = class_skipped or _decorated_skip(node.decorator_list)
-                visit(node.body, skipped, f"{prefix}{node.name}.")
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-                node.name.startswith("test")
-            ):
-                skipped = (
-                    class_skipped
-                    or _decorated_skip(node.decorator_list)
-                    or any(_is_skip_call(n) for n in ast.walk(node))
-                )
-                found.append(
-                    _TestInfo(path, prefix + node.name, node.lineno, _count_asserts(node), skipped)
-                )
-
-    visit(tree.body, False, "")
-    return found
-
-
-def _decorated_skip(decorators: list[ast.expr]) -> bool:
-    return any(word in ast.unparse(d) for d in decorators for word in _SKIP_WORDS)
-
-
-def _finding(code: str, info: _TestInfo, message: str) -> Finding:
+def _finding(code: str, path: str, test: TestCase, message: str) -> Finding:
     return Finding(
         kind="integrity",
         tool="forge",
         code=code,
-        path=info.path,
-        line=info.line,
+        path=path,
+        line=test.start,
         message=message,
-        snippet=info.name,
+        snippet=test.name,
         tier="defect",
     )
+
+
+def _cases(root: Path, paths: list[str]) -> list[tuple[str, TestCase]]:
+    out: list[tuple[str, TestCase]] = []
+    for path in paths:
+        file = root / path
+        if not file.is_file():
+            continue
+        module = codemodel.parse(path, file.read_text(encoding="utf-8", errors="replace"))
+        if module is not None:
+            out += [(path, t) for t in module.tests]
+    return out
+
+
+def check_tests(
+    base_root: Path, head_root: Path, changed: list[str], deleted: list[str]
+) -> list[Finding]:
+    """Integrity findings for one language's changed and deleted files."""
+    base = _cases(base_root, sorted(set(changed + deleted)))
+    head = _cases(head_root, sorted(set(changed) - set(deleted)))
+    head_by_key = {(p, t.name): (p, t) for p, t in head}
+    head_by_name: dict[str, tuple[str, TestCase]] = {}
+    for p, t in head:
+        head_by_name.setdefault(t.name, (p, t))
+    base_names = {t.name for _, t in base}
+
+    findings: list[Finding] = []
+    for path, old in sorted(base, key=lambda pt: (pt[0], pt[1].start)):
+        match = head_by_key.get((path, old.name)) or head_by_name.get(old.name)
+        if match is None:
+            findings.append(_finding("test-removed", path, old, f"test {old.name} was removed"))
+            continue
+        new_path, new = match
+        if new.skipped and not old.skipped:
+            findings.append(
+                _finding("test-skipped", new_path, new, f"test {new.name} is now skipped")
+            )
+        if new.asserts < old.asserts:
+            findings.append(
+                _finding(
+                    "assertions-reduced",
+                    new_path,
+                    new,
+                    f"test {new.name} checks less: {old.asserts} → {new.asserts} assertions",
+                )
+            )
+        if new.trivial > old.trivial:
+            findings.append(
+                _finding(
+                    "assertion-trivial",
+                    new_path,
+                    new,
+                    f"test {new.name} gained {new.trivial - old.trivial} assertion(s) "
+                    "that can never fail",
+                )
+            )
+    for path, new in head:
+        if new.name in base_names or new.skipped:
+            continue
+        if new.asserts == 0:
+            message = f"new test {new.name} asserts nothing"
+            findings.append(_finding("test-without-assertions", path, new, message))
+        elif new.trivial >= new.asserts:
+            message = f"new test {new.name} only makes assertions that can never fail"
+            findings.append(_finding("assertion-trivial", path, new, message))
+    return findings
 
 
 def python_test_integrity(
@@ -94,36 +108,7 @@ def python_test_integrity(
     head_root: Path,
     changed: list[str],
     deleted: list[str],
-    test_paths: list[str],
+    test_paths: list[str] | None = None,
 ) -> list[Finding]:
-    base_files = [p for p in changed + deleted if globs.match_any(p, test_paths)]
-    head_files = [p for p in changed if globs.match_any(p, test_paths)]
-    base_tests = [
-        t for p in base_files if (base_root / p).is_file() for t in _tests_in(base_root, p)
-    ]
-    head_tests = [
-        t for p in head_files if (head_root / p).is_file() for t in _tests_in(head_root, p)
-    ]
-
-    head_by_key = {(t.path, t.name): t for t in head_tests}
-    head_by_name: dict[str, _TestInfo] = {}
-    for t in head_tests:
-        head_by_name.setdefault(t.name, t)
-
-    findings: list[Finding] = []
-    for old in sorted(base_tests, key=lambda t: (t.path, t.line)):
-        new = head_by_key.get((old.path, old.name)) or head_by_name.get(old.name)
-        if new is None:
-            findings.append(_finding("test-removed", old, f"test {old.name} was removed"))
-            continue
-        if new.skipped and not old.skipped:
-            findings.append(_finding("test-skipped", new, f"test {new.name} is now skipped"))
-        if new.asserts < old.asserts:
-            findings.append(
-                _finding(
-                    "assertions-reduced",
-                    new,
-                    f"test {new.name} checks less: {old.asserts} → {new.asserts} assertions",
-                )
-            )
-    return findings
+    """Kept for callers of Forge 0.1; same as check_tests on Python files."""
+    return check_tests(base_root, head_root, changed, deleted)
