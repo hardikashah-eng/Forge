@@ -33,8 +33,8 @@ rules:
 
   - id: ts.no-non-null-assertion
     title: No non-null assertions
-    description: Narrow types with checks instead of `!`.
-    rationale: `!` hides exactly the null bugs strict mode exists to catch.
+    description: "Narrow types with checks instead of `!`."
+    rationale: "`!` hides exactly the null bugs strict mode exists to catch."
     severity: warning
     check: { eslint: ["@typescript-eslint/no-non-null-assertion"] }
     status: active

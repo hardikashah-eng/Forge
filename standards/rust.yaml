@@ -26,7 +26,7 @@ rules:
 
   - id: rs.safety-comment-on-unsafe
     title: Explain every unsafe block
-    description: Each unsafe block has a // SAFETY: comment.
+    description: "Each unsafe block has a // SAFETY: comment."
     rationale: Reviewers need the invariant that makes the block sound.
     severity: error
     check: { clippy: ["clippy::undocumented_unsafe_blocks"] }
