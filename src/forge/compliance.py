@@ -32,7 +32,7 @@ from forge import __version__, bypass, globs, rulecheck, testrun
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import check_tests
-from forge.policy import GateLevel, Policy
+from forge.policy import GateLevel, GatePolicy, Policy
 from forge.runners import get_runner
 from forge.runners.common import version_matches
 from forge.standards import Standards
@@ -383,46 +383,21 @@ def _test_findings(
     if not head.ran:
         out.check_errors.append(f"tests: {head.error or 'did not run'}")
         return []
-    counts = {"passed": 0, "failed": 0, "skipped": 0}
-    for r in head.results:
-        counts[r.outcome] += 1
-    out.tests = counts
-    base_failed = {r.name for r in base.results if r.outcome == "failed"} if base else set()
+    out.tests = {o: sum(1 for r in head.results if r.outcome == o)
+                 for o in ("passed", "failed", "skipped")}  # fmt: skip
     if base is None or not base.ran:
         out.test_evidence_problems.append(
             "tests didn't run at the merge base, so every failure is charged"
         )
-    base_ran = {r.name for r in base.results if r.outcome != "skipped"} if base else set()
-    findings: list[Finding] = []
-    seen: set[str] = set()
-    edited = set(head.edited_tests)
-    for r in head.results:
-        if r.outcome != "failed" or r.name in base_failed or r.name in seen:
-            continue
-        seen.add(r.name)
-        if r.name in weakened:
-            findings.append(
-                Finding(kind="test", tool=head.tool or "tests", code="test-failed", path="",
-                        line=0, snippet=r.name,
-                        message=f"the target branch's version of {r.name} fails, and this PR "
-                        "weakened that test")
-            )  # fmt: skip
-            continue
-        if r.name in edited:
-            findings.append(
-                Finding(kind="integrity", tool="forge-tests", code="test-expectation-changed",
-                        path="", line=0, snippet=r.name,
-                        message=f"the target branch's version of {r.name} fails; this PR "
-                        "edited that test, so confirm the new expectation")
-            )  # fmt: skip
-            continue
-        new = r.name not in base_ran
-        findings.append(
-            Finding(kind="test", tool=head.tool or "tests", code="test-failed", path="", line=0,
-                    message=f"{'new ' if new else ''}test {r.name} fails"
-                    + ("" if new else " (it passes at the merge base)"),
-                    snippet=r.name)
-        )  # fmt: skip
+    base_results = base.results if base else []
+    base_failed = {r.name for r in base_results if r.outcome == "failed"}
+    base_ran = {r.name for r in base_results if r.outcome != "skipped"}
+    failed = sorted({r.name for r in head.results if r.outcome == "failed"} - base_failed)
+    findings = [
+        _failure(name, head.tool or "tests", name in base_ran, name in weakened,
+                 name in head.edited_tests)
+        for name in failed
+    ]  # fmt: skip
     head_names = {r.name for r in head.results}
     for name in sorted(base_ran - head_names):
         findings.append(
@@ -431,6 +406,116 @@ def _test_findings(
                     snippet=name)
         )  # fmt: skip
     return findings
+
+
+def _failure(name: str, tool: str, ran_at_base: bool, weakened: bool, edited: bool) -> Finding:
+    """How a newly failing test counts (compliance.v2, "Test evidence").
+
+    The failing test is the target branch's version. If the PR edited it, the PR changed
+    what it expects: a human confirms that (review), unless the PR's edit also weakened
+    the test, which is a weaker test hiding a broken change (a test failure, block).
+    """
+    if edited and not weakened:
+        return Finding(kind="integrity", tool="forge-tests", code="test-expectation-changed",
+                       path="", line=0, snippet=name,
+                       message=f"the target branch's version of {name} fails; this PR edited "
+                       "that test, so confirm the new expectation")  # fmt: skip
+    if weakened:
+        message = f"the target branch's version of {name} fails, and this PR weakened that test"
+    elif ran_at_base:
+        message = f"test {name} fails (it passes at the merge base)"
+    else:
+        message = f"new test {name} fails"
+    return Finding(kind="test", tool=tool, code="test-failed", path="", line=0,
+                   message=message, snippet=name)  # fmt: skip
+
+
+class _Gate:
+    """The verdict being built: the strictest gate level reached, and why."""
+
+    def __init__(self) -> None:
+        self.level: Gate = "pass"
+        self.reasons: list[str] = []
+        self.incomplete: list[str] = []
+
+    def raise_to(self, level: Gate, reason: str) -> None:
+        if _GATE_ORDER[level] > _GATE_ORDER[self.level]:
+            self.level = level
+        if level != "pass":
+            self.reasons.append(reason)
+
+    def unverified(self, items: list[str], level: Gate, reason: str) -> None:
+        """Record evidence Forge couldn't verify, and apply the policy's gate for it."""
+        if items:
+            self.incomplete += items
+            self.raise_to(level, reason)
+
+
+def _check_gates(r: LanguageResult, rules: GatePolicy, g: _Gate) -> None:
+    """Gates from the static checks of one language."""
+    lang = r.language
+    if r.blocking_rules:
+        g.raise_to(
+            "block", f"{lang}: blocking rule broken ({', '.join(sorted(set(r.blocking_rules)))})"
+        )
+    integrity = [s for s in r.new if s.finding.kind == "integrity"]
+    if integrity:
+        g.raise_to(
+            rules.on_test_integrity,
+            f"{lang}: {len(integrity)} test(s) removed, skipped or weakened",
+        )
+    if r.score is not None and r.score < rules.review_below:
+        g.raise_to("review", f"{lang}: compliance {r.score} is below {rules.review_below}")
+    if r.status == "not-supported":
+        g.unverified(
+            [f"{lang}: {len(r.files)} changed file(s) not scored"],
+            rules.on_unscored_language,
+            f"{lang}: changed files were not scored",
+        )
+    g.unverified(
+        [f"{lang}: check could not run ({p})" for p in r.check_errors],
+        rules.on_check_error,
+        f"{lang}: a required check could not run",
+    )
+    g.unverified(
+        [f"{lang}: {m}" for m in r.toolchain_mismatch],
+        rules.on_toolchain_mismatch,
+        f"{lang}: tools differ from the pinned versions",
+    )
+    if r.evidence_gaps:
+        g.unverified(
+            [f"{lang}: {len(r.evidence_gaps)} import(s) the type checker can't see"],
+            rules.on_dependency_gap,
+            f"{lang}: dependencies missing for the type check",
+        )
+    if r.checks_need_sandbox:
+        names = ", ".join(r.checks_need_sandbox)
+        g.unverified(
+            [f"{lang}: {names} need a sandbox run (--allow-exec)"],
+            rules.on_sandbox_required,
+            f"{lang}: {names} were not run outside a sandbox",
+        )
+
+
+def _test_gates(r: LanguageResult, rules: GatePolicy, g: _Gate) -> None:
+    """Gates from the trusted test evidence of one language."""
+    lang = r.language
+    failing = [s for s in r.new if s.finding.kind == "test"]
+    if failing:
+        g.raise_to(rules.on_test_failure, f"{lang}: {len(failing)} test(s) fail")
+    if r.test_isolation == "none":
+        g.unverified(
+            [f"{lang}: tests ran without isolation, so the results are untrusted"],
+            rules.on_untrusted_test_evidence,
+            f"{lang}: test evidence is not isolated",
+        )
+    missing = [p for p in r.test_evidence_problems if "no trusted test evidence" in p]
+    g.incomplete += [f"{lang}: {p}" for p in r.test_evidence_problems if p not in missing]
+    g.unverified(
+        [f"{lang}: {p}" for p in missing],
+        rules.on_missing_test_evidence,
+        f"{lang}: no trusted test evidence",
+    )
 
 
 def _verdict(
@@ -443,71 +528,26 @@ def _verdict(
     policy: Policy,
     tests: tuple[list[ScoredFinding], list[str]] = ([], []),
 ) -> Verdict:
-    gate: Gate = "pass"
-    reasons: list[str] = []
-    incomplete: list[str] = []
+    g = _Gate()
     rules = policy.gate
-
-    def raise_gate(level: Gate, reason: str) -> None:
-        nonlocal gate
-        if _GATE_ORDER[level] > _GATE_ORDER[gate]:
-            gate = level
-        if level != "pass":
-            reasons.append(reason)
-
     for r in results:
-        lang = r.language
-        if r.blocking_rules:
-            names = ", ".join(sorted(set(r.blocking_rules)))
-            raise_gate("block", f"{lang}: blocking rule broken ({names})")
-        integrity = [s for s in r.new if s.finding.kind == "integrity"]
-        if integrity:
-            raise_gate(
-                rules.on_test_integrity,
-                f"{lang}: {len(integrity)} test(s) removed, skipped or weakened",
-            )
-        if r.score is not None and r.score < rules.review_below:
-            raise_gate("review", f"{lang}: compliance {r.score} is below {rules.review_below}")
-        if r.status == "not-supported":
-            incomplete.append(f"{lang}: {len(r.files)} changed file(s) not scored")
-            raise_gate(rules.on_unscored_language, f"{lang}: changed files were not scored")
-        incomplete += [f"{lang}: check could not run ({p})" for p in r.check_errors]
-        if r.check_errors:
-            raise_gate(rules.on_check_error, f"{lang}: a required check could not run")
-        incomplete += [f"{lang}: {m}" for m in r.toolchain_mismatch]
-        if r.toolchain_mismatch:
-            raise_gate(
-                rules.on_toolchain_mismatch, f"{lang}: tools differ from the pinned versions"
-            )
-        if r.evidence_gaps:
-            incomplete.append(
-                f"{lang}: {len(r.evidence_gaps)} import(s) the type checker can't see"
-            )
-            raise_gate(rules.on_dependency_gap, f"{lang}: dependencies missing for the type check")
-        failing = [s for s in r.new if s.finding.kind == "test"]
-        if failing:
-            raise_gate(rules.on_test_failure, f"{lang}: {len(failing)} test(s) fail")
-        if r.test_isolation == "none":
-            incomplete.append(f"{lang}: tests ran without isolation, so the results are untrusted")
-            raise_gate(rules.on_untrusted_test_evidence, f"{lang}: test evidence is not isolated")
-        incomplete += [f"{lang}: {p}" for p in r.test_evidence_problems]
-        if any("no trusted test evidence" in p for p in r.test_evidence_problems):
-            raise_gate(rules.on_missing_test_evidence, f"{lang}: no trusted test evidence")
-        if r.checks_need_sandbox:
-            names = ", ".join(r.checks_need_sandbox)
-            incomplete.append(f"{lang}: {names} need a sandbox run (--allow-exec)")
-            raise_gate(rules.on_sandbox_required, f"{lang}: {names} were not run outside a sandbox")
+        _check_gates(r, rules, g)
+        _test_gates(r, rules, g)
     bypassed, declared = tests
     bypass_points = min(sum(s.penalty for s in bypassed), policy.caps.integrity)
     if bypassed:
         what = f"{len(bypassed)} change(s) stop tests from running or from failing CI"
         if declared:
-            raise_gate("review", f"{what} (declared: {'; '.join(declared)})")
+            g.raise_to("review", f"{what} (declared: {'; '.join(declared)})")
         else:
-            raise_gate(rules.on_test_bypass, f"{what}, with no Forge-Test-Change trailer")
+            g.raise_to(rules.on_test_bypass, f"{what}, with no Forge-Test-Change trailer")
     if unscored:
-        incomplete.append(f"{len(unscored)} changed code file(s) in languages without standards")
-        raise_gate(rules.on_unscored_language, "changed code in a language Forge does not score")
+        g.unverified(
+            [f"{len(unscored)} changed code file(s) in languages without standards"],
+            rules.on_unscored_language,
+            "changed code in a language Forge does not score",
+        )
+    gate, reasons, incomplete = g.level, g.reasons, g.incomplete
 
     scores = [r.score for r in results if r.score is not None]
     if bypassed:

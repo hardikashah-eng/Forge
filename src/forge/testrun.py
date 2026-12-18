@@ -82,11 +82,15 @@ _DEFAULT_TOOL = {"python": "pytest", "go": "go-test", "rust": "cargo-test", "cpp
 
 
 class TestOutcome(BaseModel):
+    """One test's result, by its normalized name."""
+
     name: str  # normalized, comparable with forge.codemodel test names
     outcome: Outcome
 
 
 class Run(BaseModel):
+    """One language's test run on one tree (base or head), as recorded evidence."""
+
     language: str
     tree: Literal["base", "head"]
     tool: str | None
@@ -104,6 +108,8 @@ class Run(BaseModel):
 
 
 class Evidence(BaseModel):
+    """All test runs for one PR: what the gate's tests job hands to the scorer."""
+
     forge_version: str = __version__
     base: str
     head: str
@@ -112,6 +118,7 @@ class Evidence(BaseModel):
     fingerprint: str = ""
 
     def seal(self) -> Evidence:
+        """Return a copy with the fingerprint of its contents (timings excluded)."""
         payload = self.model_dump(mode="json", exclude={"fingerprint"})
         for run in payload["runs"]:
             run.pop("seconds", None)  # timing is not part of the evidence's identity
@@ -121,6 +128,7 @@ class Evidence(BaseModel):
         return self.model_copy(update={"fingerprint": digest})
 
     def runs_for(self, language: str) -> tuple[Run | None, Run | None]:
+        """The (base, head) runs for a language; either may be missing."""
         base = next((r for r in self.runs if r.language == language and r.tree == "base"), None)
         head = next((r for r in self.runs if r.language == language and r.tree == "head"), None)
         return base, head
@@ -191,6 +199,7 @@ def tests_in(base_tree: Path, files: list[str]) -> list[str]:
 
 
 def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
+    """Names of the tests the target branch defines (skipped tests excluded)."""
     names: set[str] = set()
     trusted = standards.tests.trusted_paths()
     for rel in _files(base_tree):
@@ -205,6 +214,7 @@ def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
 
 
 def detect_tool(tree: Path, language: str, standards: Standards) -> str | None:
+    """The test runner for a language: from the standards, else from the tree."""
     if standards.tests.tool:
         return standards.tests.tool
     if language == "typescript":
@@ -226,6 +236,7 @@ class Sandbox:
 
     @property
     def isolation(self) -> Isolation:
+        """'user' when commands run as the sandbox user, else 'none' (untrusted)."""
         return "user" if self.user else "none"
 
     def _env(self, home: Path) -> dict[str, str]:
@@ -238,14 +249,17 @@ class Sandbox:
         return env
 
     def own(self, path: Path) -> None:
+        """Hand a directory to the sandbox user."""
         if self.user:
             subprocess.run(["sudo", "-n", "chown", "-R", self.user, str(path)], check=True)
 
     def kill_all(self) -> None:
+        """Kill every process of the sandbox user."""
         if self.user:
             subprocess.run(["sudo", "-n", "pkill", "-KILL", "-u", self.user], check=False)
 
     def run(self, command: str, cwd: Path, home: Path) -> int:
+        """Run one shell command; returns its exit code (124 on timeout)."""
         env = self._env(home)
         if self.user:
             assignments = [f"{k}={v}" for k, v in sorted(env.items())]
@@ -274,6 +288,7 @@ def run_tree(
     sandbox: Sandbox,
     work: Path,
 ) -> Run:
+    """Set up and run one language's tests on one prepared tree, and read the report."""
     tool = detect_tool(tree, language, standards)
     out = Run(language=language, tree=which, tool=tool, commands=[], isolation=sandbox.isolation,
               ran=False, trusted_tests=trusted, restored=restored, ignored=ignored)  # fmt: skip
@@ -382,6 +397,7 @@ def _jest(path: Path) -> list[TestOutcome]:
 
 
 def parse(tool: str, report: Path) -> list[TestOutcome]:
+    """Read a test runner's report from the report directory."""
     results = {
         "pytest": lambda: _junit(report / "junit.xml"),
         "vitest": lambda: _junit(report / "junit.xml"),
@@ -431,6 +447,7 @@ def collect(
 
 
 def load(path: Path) -> Evidence:
+    """Read evidence from a file, refusing it if its fingerprint doesn't match."""
     evidence = Evidence.model_validate_json(path.read_text(encoding="utf-8"))
     if evidence.seal().fingerprint != evidence.fingerprint:
         raise ValueError(f"{path}: test evidence fingerprint doesn't match its contents")

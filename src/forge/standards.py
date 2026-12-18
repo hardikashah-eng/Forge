@@ -70,6 +70,7 @@ class TestsSpec(BaseModel):
     run: str | None = None
 
     def trusted_paths(self) -> list[str]:
+        """Files the test run takes from the target branch."""
         return self.paths if self.trusted is None else self.trusted
 
 
