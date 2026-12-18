@@ -72,7 +72,7 @@ For each case Forge:
    - The agent is never told which kind of case it is.
    - Its model calls go through Forge's **metering proxy** (`ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` point at it), so tokens are measured, and the case's token, request and time caps are enforced.
    - An agent may write its own numbers (turns, tool calls) to `FORGE_EFFORT_FILE`. They are kept as *reported*, next to Forge's measurements.
-3. **Copies in the hidden checks** only after the agent's processes are gone. It then judges the change and scores it with the normal scorecard:
+3. **Copies in the hidden checks** only after the agent's processes are gone. The checks run with the qualifying machine's tools: the `python`, `go` or `npm` first on its PATH must have what the suite's check commands need (the example suite needs pytest). It then judges the change and scores it with the normal scorecard:
 
 | Set | Passes when |
 |---|---|

@@ -1,9 +1,11 @@
 """Onboarding agents: suites, qualification, the registry and the gate's check."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,16 @@ ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "suites" / "example.v1"
 AGENTS = Path(__file__).resolve().parent / "fixtures" / "agents"
 LOOSE = qualify.Thresholds(require_isolation=False)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _this_python_first() -> Iterator[None]:
+    """The example suite's checks run `python -m pytest`: make that this interpreter, which
+    has pytest, even where the first `python` on PATH doesn't (as in the gate's test job)."""
+    before = os.environ["PATH"]
+    os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{before}"
+    yield
+    os.environ["PATH"] = before
 
 
 def _agent(kind: str, version: str = "1") -> qualify.AgentSpec:
