@@ -25,9 +25,14 @@ Every finding has a **tier**, set per language in the standards (`tiers:`, longe
 | Tier | Python examples | Effect |
 |---|---|---|
 | **Defect** | type errors, `B` (bugbear), `S` (security), `F` (pyflakes errors), syntax errors, test integrity, `error`/`block` rules | Full penalty, never capped. These drive the gate. |
-| **Hygiene** | unused imports and variables, noisy security heuristics (`S603`, `S607`), `warning`/`info` rules | Capped at **15 points** per language. |
+| **Hygiene** | unused imports and variables, noisy security heuristics (`S603`, `S607`), `zip()` without `strict=` (`B905`), missing type annotations in tests, `warning`/`info` rules | Capped at **15 points** per language. |
 | **Cosmetic** | formatting, line length, import order, pyupgrade | Capped at **5 points** per language. |
 | **Evidence** | `import-not-found`, `import-untyped` (dependency missing from the scoring environment) | No points. Listed as incomplete evidence; gate `on_dependency_gap` (default pass). |
+
+Two more rules keep one decision from being counted dozens of times:
+
+- **Repeats:** the first 3 findings of the same code (or rule) cost full points; each later one costs 1 point. All of them are still listed.
+- **Test integrity** findings (removed 20, skipped 20, weakened 10) are capped at **40 points**, but any one of them still sends the PR to review.
 
 Hygiene and cosmetic together can cost at most 20 points. Style noise alone can therefore never push a PR below the review threshold of 80, while a single type error still can. Asserts in test files are allowed by default.
 

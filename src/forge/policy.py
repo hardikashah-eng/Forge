@@ -30,12 +30,26 @@ class GatePolicy(BaseModel):
 
 class Caps(BaseModel):
     """Most points each low-impact tier can cost one language, so style noise can't drown
-    out real defects. Defects are never capped."""
+    out real defects. Other defects are never capped."""
 
     model_config = ConfigDict(extra="forbid")
 
     cosmetic: int = 5
     hygiene: int = 15
+    integrity: int = 40  # removed, skipped or weakened tests; the gate still applies
+
+
+class Repeats(BaseModel):
+    """The same finding code repeated across a PR mostly reflects one decision.
+
+    The first ``full`` occurrences of a code cost full points; each later one costs
+    ``then`` points. Every occurrence is still listed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    full: int = 3
+    then: int = 1
 
 
 class Policy(BaseModel):
@@ -44,6 +58,7 @@ class Policy(BaseModel):
     version: int = 1
     gate: GatePolicy = Field(default_factory=GatePolicy)
     caps: Caps = Field(default_factory=Caps)
+    repeats: Repeats = Field(default_factory=Repeats)
 
 
 class LoadedPolicy(BaseModel):

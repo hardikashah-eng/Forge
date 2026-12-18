@@ -45,6 +45,7 @@ DEFAULT_PENALTIES: dict[str, int] = {
     "build_failure": 100,
     "test_failure": 25,
     "test_integrity": 20,
+    "test_weakened": 10,
     "flaky_test": 5,
     "type_error": 10,
     "rule_block": 40,
@@ -76,6 +77,7 @@ class TierTotals(BaseModel):
     cosmetic: int = 0
     hygiene_capped: bool = False
     cosmetic_capped: bool = False
+    integrity_capped: bool = False
 
 
 class LanguageResult(BaseModel):
@@ -142,11 +144,9 @@ def _penalty_key(finding: Finding) -> str:
         return "dependency_gap"
     if finding.kind == "rule":
         return f"rule_{finding.severity}"
-    return {
-        "type": "type_error",
-        "format": "format_violation",
-        "integrity": "test_integrity",
-    }.get(finding.kind, "lint_error")
+    if finding.kind == "integrity":
+        return "test_weakened" if finding.code == "assertions-reduced" else "test_integrity"
+    return {"type": "type_error", "format": "format_violation"}.get(finding.kind, "lint_error")
 
 
 def _language_of(path: str, loaded: dict[str, Standards]) -> str | None:
@@ -286,21 +286,32 @@ def _score_language(
 
     penalties = {**DEFAULT_PENALTIES, **standards.penalties}
     raw = {"defect": 0, "hygiene": 0, "cosmetic": 0}
-    for finding in new:
+    integrity_points = 0
+    seen: dict[str, int] = {}
+    ordered = sorted(new, key=lambda f: (f.path, f.line, f.code, f.message))
+    for finding in ordered:
         key = _penalty_key(finding)
         points = penalties.get(key, 0)
+        repeat_key = finding.rule_id or f"{finding.tool}:{finding.code}"
+        seen[repeat_key] = seen.get(repeat_key, 0) + 1
+        if seen[repeat_key] > policy.repeats.full:
+            points = min(points, policy.repeats.then)
         out.new.append(ScoredFinding(finding=finding, penalty_key=key, penalty=points))
-        raw[finding.tier or "hygiene"] += points
+        if finding.kind == "integrity":
+            integrity_points += points
+        else:
+            raw[finding.tier or "hygiene"] += points
         if key == "rule_block" and finding.rule_id:
             out.blocking_rules.append(finding.rule_id)
 
     caps = policy.caps
     out.tiers = TierTotals(
-        defect=raw["defect"],
+        defect=raw["defect"] + min(integrity_points, caps.integrity),
         hygiene=min(raw["hygiene"], caps.hygiene),
         cosmetic=min(raw["cosmetic"], caps.cosmetic),
         hygiene_capped=raw["hygiene"] > caps.hygiene,
         cosmetic_capped=raw["cosmetic"] > caps.cosmetic,
+        integrity_capped=integrity_points > caps.integrity,
     )
     out.preexisting = len(existing)
     out.penalty_total = out.tiers.defect + out.tiers.hygiene + out.tiers.cosmetic
