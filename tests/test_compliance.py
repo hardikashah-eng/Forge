@@ -136,3 +136,29 @@ def test_unformatted_file_costs_one_point(tmp_path: Path) -> None:
     (python,) = verdict.languages
     assert [(s.finding.kind, s.penalty) for s in python.new] == [("format", 1)]
     assert verdict.score == 99
+
+
+def test_errors_from_unresolved_imports_are_evidence_not_defects() -> None:
+    from forge.findings import Finding
+    from forge.runners.python import unseen_import_effects
+
+    def f(code: str, path: str = "a.py", message: str = "m") -> Finding:
+        return Finding(kind="type", tool="mypy", code=code, path=path, line=1, message=message,
+                       snippet="")  # fmt: skip
+
+    out = unseen_import_effects(
+        [
+            f("import-not-found"),
+            f("untyped-decorator"),
+            f("misc", message='Class cannot subclass "X" (has type "Any")'),
+            f("arg-type"),  # a real error stays a real error
+            f("untyped-decorator", path="b.py"),  # b.py resolved all its imports
+        ]
+    )
+    assert [x.code for x in out] == [
+        "import-not-found",
+        "import-not-found/untyped-decorator",
+        "import-not-found/misc",
+        "arg-type",
+        "untyped-decorator",
+    ]

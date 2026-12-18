@@ -39,7 +39,7 @@ async def _session_calls(calls: list[tuple[str, dict[str, Any]]]) -> tuple[set[s
         for name, args in calls:
             result = await session.call_tool(name, args)
             assert not result.is_error, result.content
-            text = result.content[0].text  # type: ignore[union-attr]
+            text = getattr(result.content[0], "text", "")
             results.append(json.loads(text))
         return tools, results
 

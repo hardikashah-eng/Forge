@@ -476,7 +476,7 @@ class _TreeSitter:
             ):
                 line -= 1
                 continue
-            return stripped.startswith(self.lang.doc_prefixes) or stripped.endswith("*/")
+            return bool(stripped.startswith(self.lang.doc_prefixes) or stripped.endswith("*/"))
         return False
 
     # model -----------------------------------------------------------------------------
