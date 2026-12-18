@@ -1,0 +1,135 @@
+"""Breaks: public API removed or changed incompatibly while callers remain. See the spec."""
+
+from __future__ import annotations
+
+import ast
+from fractions import Fraction
+
+import yaml
+
+from forge import globs, pyast
+from forge.context import Context
+from forge.dimensions import Dimension, DimensionResult, Item, Signal, round_half_up
+from forge.spec import Spec
+
+
+def _signature(node: ast.stmt) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    args = node.args
+    names = [a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]]
+    if names and names[0] in ("self", "cls"):
+        names = names[1:]
+    positional = [a.arg for a in [*args.posonlyargs, *args.args]]
+    if positional and positional[0] in ("self", "cls"):
+        positional = positional[1:]
+    defaults = len(args.defaults)
+    required = positional[: len(positional) - defaults] if defaults else positional
+    required += [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
+    return tuple(names), tuple(required)
+
+
+def criticality(ctx: Context, path: str, default: float) -> float:
+    """Criticality of a path from .forge/risk-profile.yaml (most specific rule wins)."""
+    profile = ctx.policy_tree / ".forge" / "risk-profile.yaml"
+    if not profile.is_file():
+        return default
+    data = yaml.safe_load(profile.read_text(encoding="utf-8")) or {}
+    best: tuple[int, float] | None = None
+    for rule in data.get("rules", []):
+        pattern = str(rule.get("path", ""))
+        if globs.match(path.split("::")[0], pattern) and (best is None or len(pattern) > best[0]):
+            best = (len(pattern), float(rule.get("score", default)))
+    return float(data.get("default", default)) if best is None else best[1]
+
+
+class Breaks(Dimension):
+    id = "breaks"
+    title = "Breaks"
+    order = 20
+    spec_file = "scoring/breaks.v1.md"
+    spec_sha256 = "48ce5d22d796b9497b585f600cb2c4e25400c0496282d9674140dcd34896686a"
+
+    def score(self, ctx: Context, spec: Spec) -> DimensionResult:
+        result = self.new_result(spec, score=None)
+        files = [
+            p for p in ctx.changed_in("python") + ctx.deleted_in("python") if not ctx.is_test(p)
+        ]
+        files = [p for p in files if ctx.exists_in_base(p)]
+        if not files:
+            return result
+        points = {k: int(v) for k, v in spec.params["points"].items()}
+        default_c = float(spec.params["default_criticality"])
+        references = self._references(ctx)
+        counts = dict.fromkeys(points, 0)
+        weighted = Fraction(0)
+        for path in sorted(files):
+            base = pyast.parse(ctx.read("base", path))
+            if base is None:
+                continue
+            head = pyast.parse(ctx.read("head", path))
+            old_api = pyast.public_symbols(base)
+            new_api = pyast.public_symbols(head) if head else {}
+            c = criticality(ctx, path, default_c)
+            for name, node in sorted(old_api.items()):
+                leaf = name.rsplit(".", 1)[-1]
+                used = references.get(leaf, set()) - {path}
+                where = f" (used in {sorted(used)[0]})" if used else ""
+                if name not in new_api:
+                    kind = "removed_used" if used else "removed_unused"
+                    message = f"public {name} was removed{where}"
+                else:
+                    before, after = _signature(node), _signature(new_api[name])
+                    if before is None or after is None:
+                        continue
+                    removed = [p for p in before[0] if p not in after[0]]
+                    added_required = [p for p in after[1] if p not in before[0]]
+                    if not removed and not added_required:
+                        continue
+                    kind = "signature_used" if used else "signature_unused"
+                    change = ", ".join(
+                        [f"removed parameter {p}" for p in removed]
+                        + [f"new required parameter {p}" for p in added_required]
+                    )
+                    message = f"{name}: {change}{where}"
+                counts[kind] += 1
+                weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
+                result.items.append(
+                    Item(signal=kind, path=path, line=getattr(node, "lineno", 0), message=message)
+                )
+        result.signals = [
+            Signal(id=k, label=k.replace("_", " "), raw=float(n), good=0, bad=0, weight=0,
+                   points=float(n * points[k]))
+            for k, n in counts.items()
+        ]  # fmt: skip
+        result.score = min(100, round_half_up(weighted))
+        result.extra["count"] = sum(counts.values())
+        hard = counts["removed_used"] + counts["signature_used"]
+        soft = counts["removed_unused"] + counts["signature_unused"]
+        declared = self._declared(ctx, spec)
+        if hard:
+            result.gate = "review" if declared else "block"
+            result.reasons.append(
+                f"{hard} break(s) with callers in this repo"
+                + (f"; declared: {declared}" if declared else "; not declared (Forge-Breaks:)")
+            )
+        elif soft:
+            result.gate = "review"
+            result.reasons.append(f"{soft} public API change(s) with no callers in this repo")
+        return result
+
+    def _references(self, ctx: Context) -> dict[str, set[str]]:
+        refs: dict[str, set[str]] = {}
+        for file in sorted(ctx.head_tree.rglob("*.py")):
+            rel = file.relative_to(ctx.head_tree).as_posix()
+            if rel in ctx.changed:
+                continue  # the PR's own files are updated with it
+            tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))
+            if tree is None:
+                continue
+            for name in pyast.names_used(tree):
+                refs.setdefault(name, set()).add(rel)
+        return refs
+
+    def _declared(self, ctx: Context, spec: Spec) -> str:
+        return "; ".join(ctx.trailers(str(spec.params["declare_trailer"])))
