@@ -127,7 +127,7 @@ Each case records its source PR or issue, its label provenance and its hidden ch
 
 ### How it runs
 
-`forge agent qualify --agent <command> --suite <name>` (planned):
+`forge agent qualify --agent <command> --suite <dir>` (built in #19; see [agents.md](agents.md)):
 
 1. Run the agent on each case in the test sandbox, starting from the case's base commit, with no network beyond package mirrors and no access to the repo's later history.
 2. Score its change with the normal scorecard, then run the hidden checks as trusted test evidence.
@@ -192,7 +192,7 @@ Every onboarding decision, and everything an agent does afterwards, is kept as e
 - **The gate checks it.** A PR whose agent identity has no current entry (unregistered, expired or suspended) goes to the policy's gate level (block by default). This uses the agent identity work (P1).
 - **Evidence is reproducible.** Each entry pins the suite version, the Forge version and the fingerprints, so a reviewer can re-run the qualification later and get the same result.
 
-**Commands (planned)**
+**Commands** (built in #19; see [agents.md](agents.md))
 
 | Command | What it does |
 |---|---|

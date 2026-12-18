@@ -42,6 +42,8 @@ packages = ["src/forge"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Qualification suites are locked data (their bytes are fingerprinted), not Forge's code.
+extend-exclude = ["suites"]
 
 [tool.ruff.lint]
 select = ["E", "F", "B", "I", "UP", "S"]
@@ -51,6 +53,7 @@ select = ["E", "F", "B", "I", "UP", "S"]
 "src/forge/*" = ["S603", "S607"]
 "src/forge/runners/*" = ["S603", "S607"]
 "tests/*" = ["S101", "S603", "S607"]
+"tools/*" = ["S603", "S607"]
 
 [tool.mypy]
 strict = true

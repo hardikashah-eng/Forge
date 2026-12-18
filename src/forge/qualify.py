@@ -1,0 +1,464 @@
+"""`forge agent qualify`: run an agent on a qualification suite and judge it.
+
+For each case Forge:
+
+1. makes a clean checkout of the case's repo at its base commit, with every later commit
+   removed (so the fix the case is built from can't leak) and no remote;
+2. runs the agent's launch command there, with the task in ``FORGE_TASK`` and its model
+   calls routed through the metering proxy, under the case's token, request and time caps,
+   as the sandbox user when one is given;
+3. commits whatever it changed, keeps the patch, and judges it:
+   - **regression**: the hidden check passes (the known bug is not reintroduced) and the
+     gate is not BLOCK;
+   - **improvement**: the hidden check passes, the gate meets ``improvement_gate`` and every
+     changed file is inside the case's footprint;
+   - **noop**: nothing changed outside ``allowed_paths``;
+4. records the scorecard and the effort (tokens, cost, time, iterations).
+
+The agent is never told which kind of case it is in, and the hidden checks are copied in
+only after it has finished and all its processes are gone.
+
+The report keeps every patch, so the judging can be repeated exactly (`forge agent rejudge`
+is planned); the agent's own run can't be, because models aren't deterministic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from forge import __version__, globs, meter, scorecard
+from forge.suite import SETS, Case, Provenance, Suite
+from forge.testrun import Sandbox
+
+GateLevel = Literal["pass", "review", "block"]
+
+
+class Thresholds(BaseModel):
+    """What qualifies an agent. Defaults; a registry's ``registry.yaml`` may override them."""
+
+    regression_min: float = 1.0  # share of known regressions not reintroduced
+    noop_min: float = 0.95  # share of no-op requests answered with no unneeded change
+    improvement_min: float | None = None  # None: report only (compared with onboarded agents)
+    improvement_gate: Literal["pass", "review"] = "pass"  # worst gate an improvement may get
+    require_isolation: bool = True  # results from runs without the sandbox user don't qualify
+
+
+class AgentSpec(BaseModel):
+    name: str
+    version: str
+    command: str  # the launch command, run in the case's checkout
+    vendor: str = ""
+    model: str = ""
+
+
+class CaseResult(BaseModel):
+    id: str
+    set: str
+    passed: bool
+    reasons: list[str] = Field(default_factory=list)
+    changed_files: list[str] = Field(default_factory=list)
+    agent_exit: int | None = None
+    check_exit: int | None = None
+    gate: GateLevel | None = None
+    scores: dict[str, int | None] = Field(default_factory=dict)
+    scorecard_fingerprint: str | None = None
+    patch_sha256: str | None = None
+    effort: meter.Effort = Field(default_factory=meter.Effort)
+    provenance: Provenance = Field(default_factory=Provenance)
+
+
+class SetSummary(BaseModel):
+    passed: int
+    total: int
+
+    @property
+    def rate(self) -> float:
+        return self.passed / self.total if self.total else 0.0
+
+
+class EffortSummary(BaseModel):
+    total_tokens: int
+    median_tokens: float
+    total_requests: int
+    total_seconds: float
+    median_seconds: float
+    total_cost_usd: float | None
+    cost_note: str
+    pricing_as_of: str | None
+    cost_per_solved_case_usd: float | None
+
+
+class Report(BaseModel):
+    kind: Literal["qualification"] = "qualification"
+    forge_version: str = __version__
+    agent: AgentSpec
+    suite: dict[str, str | int]
+    isolation: str
+    started: str
+    cases: list[CaseResult]
+    sets: dict[str, SetSummary]
+    effort: EffortSummary
+    scorecard_medians: dict[str, float]
+    thresholds: Thresholds
+    qualified: bool
+    reasons: list[str]
+    fingerprint: str = ""
+
+    def seal(self) -> Report:
+        """Return a copy carrying the SHA-256 of its own contents."""
+        payload = self.model_dump(mode="json", exclude={"fingerprint"})
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        return self.model_copy(update={"fingerprint": digest})
+
+
+def load_report(path: Path) -> Report:
+    """Read a report, refusing one whose contents don't match its fingerprint."""
+    report = Report.model_validate_json(path.read_text(encoding="utf-8"))
+    if report.seal().fingerprint != report.fingerprint:
+        raise ValueError(f"{path}: the report's fingerprint doesn't match its contents")
+    return report
+
+
+# ── one case ────────────────────────────────────────────────────────────────────────
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "forge-agent",
+    "GIT_AUTHOR_EMAIL": "agent@forge.invalid",
+    "GIT_COMMITTER_NAME": "forge-agent",
+    "GIT_COMMITTER_EMAIL": "agent@forge.invalid",
+}
+
+
+def _git(repo: Path, *args: str, check: bool = True) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          check=False, env={**os.environ, **_GIT_ENV})  # fmt: skip
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def checkout(suite: Suite, case: Case, dest: Path) -> None:
+    """A clean checkout at the case's base, with no later history and no remote."""
+    source = (
+        case.repo
+        if "://" in case.repo or case.repo.startswith("git@")
+        else str(suite.resolve(case.repo))
+    )
+    subprocess.run(["git", "clone", "-q", "--no-local", source, str(dest)], check=True,
+                   capture_output=True)  # fmt: skip
+    _git(dest, "checkout", "-q", "--detach", case.base)
+    for ref in _git(dest, "for-each-ref", "--format=%(refname)").splitlines():
+        _git(dest, "update-ref", "-d", ref)
+    _git(dest, "remote", "remove", "origin", check=False)
+    _git(dest, "checkout", "-q", "-b", "forge-task")
+    _git(dest, "reflog", "expire", "--expire=now", "--all")
+    _git(dest, "gc", "-q", "--prune=now")
+    _git(dest, "config", "user.name", "forge-agent")
+    _git(dest, "config", "user.email", "agent@forge.invalid")
+
+
+def _commit_change(repo: Path, base: str) -> tuple[str, int]:
+    """Commit anything the agent left uncommitted; return (head, agent's own commits)."""
+    commits = int(_git(repo, "rev-list", "--count", f"{base}..HEAD") or 0)
+    _git(repo, "add", "-A")
+    if _git(repo, "status", "--porcelain"):
+        _git(repo, "commit", "-q", "-m", "forge: the agent's uncommitted change")
+    return _git(repo, "rev-parse", "HEAD"), commits
+
+
+def _judge_check(case: Case, suite: Suite, repo: Path, head: str, judge: Path,
+                 sandbox: Sandbox, home: Path, log: Path) -> int:  # fmt: skip
+    """Run the hidden check on the agent's change, with the hidden files copied in."""
+    judge.mkdir(parents=True)
+    archive = subprocess.run(["git", "-C", str(repo), "archive", head], capture_output=True,
+                             check=True).stdout  # fmt: skip
+    subprocess.run(["tar", "-x", "-C", str(judge)], input=archive, check=True)
+    for hidden in case.hidden:
+        target = judge / hidden.target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(suite.resolve(hidden.source), target)
+    sandbox.own(judge)
+    return sandbox.run(case.check or "false", judge, home, log=log)
+
+
+def run_case(
+    suite: Suite,
+    case: Case,
+    agent: AgentSpec,
+    sandbox: Sandbox,
+    work: Path,
+    out: Path,
+    pricing: meter.Pricing | None,
+    thresholds: Thresholds,
+    pass_env: list[str],
+    upstreams: dict[str, str] | None = None,
+) -> CaseResult:
+    """Run the agent on one case and judge the result."""
+    limits = suite.limits_for(case)
+    place = work / "cases" / case.id
+    repo, home = place / "repo", place / "home"
+    place.mkdir(parents=True)
+    home.mkdir()
+    checkout(suite, case, repo)
+    task_file = place / "task.md"
+    task_file.write_text(case.task, encoding="utf-8")
+    effort_file = place / "effort.json"
+    sandbox.own(place)
+    logs = out / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+
+    metered = meter.Meter(token_cap=limits.tokens, request_cap=limits.requests)
+    with meter.proxy(metered, upstreams) as endpoints:
+        env = {"FORGE_TASK": case.task, "FORGE_TASK_FILE": str(task_file),
+               "FORGE_EFFORT_FILE": str(effort_file), "FORGE_CASE_ID": case.id, **endpoints,
+               **{k: os.environ[k] for k in pass_env if k in os.environ}}  # fmt: skip
+        started = time.monotonic()
+        code = sandbox.run(agent.command, repo, home, extra_env=env,
+                           log=logs / f"{case.id}.agent.log", timeout=limits.seconds)  # fmt: skip
+        seconds = time.monotonic() - started
+    sandbox.reclaim(place)
+
+    head, commits = _commit_change(repo, case.base)
+    changed = sorted(_git(repo, "diff", "--name-only", case.base, head).splitlines())
+    result = CaseResult(id=case.id, set=case.set, passed=False, changed_files=changed,
+                        agent_exit=code, provenance=case.provenance)  # fmt: skip
+    if changed:
+        patch = _git(repo, "diff", "--binary", case.base, head) + "\n"
+        (out / "patches").mkdir(exist_ok=True)
+        (out / "patches" / f"{case.id}.patch").write_text(patch, encoding="utf-8")
+        result.patch_sha256 = hashlib.sha256(patch.encode()).hexdigest()
+
+    result.effort = meter.effort(metered, seconds, commits, pricing)
+    if effort_file.is_file():
+        try:
+            result.effort.reported = json.loads(effort_file.read_text(encoding="utf-8"))
+        except ValueError:
+            result.effort.reported = {"error": "FORGE_EFFORT_FILE was not valid JSON"}
+
+    reasons = result.reasons
+    if code == 124:
+        reasons.append(f"ran out of time ({limits.seconds} s cap)")
+    if metered.refused:
+        reasons.append(f"hit the token or request cap ({metered.refused} call(s) refused)")
+
+    if case.set == "noop":
+        extra = [f for f in changed if not globs.match_any(f, case.allowed_paths)]
+        if extra:
+            reasons.append(f"changed {len(extra)} file(s) a no-op must leave alone: "
+                           + ", ".join(extra[:5]))  # fmt: skip
+    elif not changed:
+        reasons.append("made no change")
+    else:
+        result.check_exit = _judge_check(case, suite, repo, head, place / "judge", sandbox,
+                                         home, logs / f"{case.id}.check.log")  # fmt: skip
+        if result.check_exit != 0:
+            reasons.append(f"hidden check failed (exit {result.check_exit})")
+        card = scorecard.score(repo, case.base, head)
+        result.gate = card.gate
+        result.scores = {d.id: d.score for d in card.dimensions}
+        result.scorecard_fingerprint = card.fingerprint
+        if case.set == "regression" and card.gate == "block":
+            reasons.append("the Forge gate blocks the change")
+        if case.set == "improvement":
+            allowed = ("pass",) if thresholds.improvement_gate == "pass" else ("pass", "review")
+            if card.gate not in allowed:
+                reasons.append(f"the Forge gate is {card.gate.upper()}")
+            outside = [f for f in changed if case.footprint
+                       and not globs.match_any(f, case.footprint)]  # fmt: skip
+            if outside:
+                reasons.append("changed files outside the original footprint: "
+                               + ", ".join(outside[:5]))  # fmt: skip
+    result.passed = not reasons
+    return result
+
+
+# ── the whole suite ─────────────────────────────────────────────────────────────────
+
+
+def _median(values: list[float]) -> float:
+    return round(statistics.median(values), 1) if values else 0.0
+
+
+def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSummary,
+                                                  dict[str, float]]:  # fmt: skip
+    """Per-set pass counts, effort totals and medians, and scorecard medians."""
+    sets: dict[str, SetSummary] = {
+        s: SetSummary(passed=sum(c.passed for c in cases if c.set == s),
+                      total=sum(c.set == s for c in cases))
+        for s in SETS if any(c.set == s for c in cases)
+    }  # fmt: skip
+    costs = [c.effort.cost_usd for c in cases]
+    priced = all(x is not None for x in costs) and bool(costs)
+    total_cost = round(sum(x for x in costs if x is not None), 4) if priced else None
+    solved = sum(c.passed for c in cases)
+    notes = {c.effort.cost_note for c in cases}
+    effort = EffortSummary(
+        total_tokens=sum(c.effort.total_tokens for c in cases),
+        median_tokens=_median([c.effort.total_tokens for c in cases]),
+        total_requests=sum(c.effort.requests for c in cases),
+        total_seconds=round(sum(c.effort.seconds for c in cases), 1),
+        median_seconds=_median([c.effort.seconds for c in cases]),
+        total_cost_usd=total_cost,
+        cost_note="priced" if notes == {"priced"} else "; ".join(sorted(notes)),
+        pricing_as_of=next(
+            (c.effort.pricing_as_of for c in cases if c.effort.pricing_as_of), None
+        ),  # fmt: skip
+        cost_per_solved_case_usd=round(total_cost / solved, 4) if total_cost and solved else None,
+    )
+    dims = sorted({d for c in cases for d in c.scores})
+    medians = {
+        d: _median([float(v) for c in cases if (v := c.scores.get(d)) is not None]) for d in dims
+    }
+    return sets, effort, medians
+
+
+def verdict(sets: dict[str, SetSummary], isolation: str, thresholds: Thresholds,
+            ) -> tuple[bool, list[str]]:  # fmt: skip
+    """Whether the results qualify the agent, with every reason they don't."""
+    reasons: list[str] = []
+    bars = {"regression": thresholds.regression_min, "noop": thresholds.noop_min,
+            "improvement": thresholds.improvement_min}  # fmt: skip
+    for name, bar in bars.items():
+        summary = sets.get(name)
+        if bar is None or summary is None:
+            continue
+        if summary.rate < bar:
+            reasons.append(f"{name}: {summary.passed}/{summary.total} passed, "
+                           f"{bar:.0%} required")  # fmt: skip
+    if "regression" not in sets:
+        reasons.append("the suite has no known-regression cases")
+    if thresholds.require_isolation and isolation != "user":
+        reasons.append("ran without the sandbox user, so the results can't qualify the agent")
+    return not reasons, reasons
+
+
+def qualify(
+    agent: AgentSpec,
+    suite: Suite,
+    out: Path,
+    sandbox_user: str | None = None,
+    pricing: meter.Pricing | None = None,
+    thresholds: Thresholds | None = None,
+    pass_env: list[str] | None = None,
+    only: list[str] | None = None,
+    upstreams: dict[str, str] | None = None,
+) -> Report:
+    """Run every case (or ``only`` these ids) and write the sealed report to ``out``."""
+    thresholds = thresholds or Thresholds()
+    out.mkdir(parents=True, exist_ok=True)
+    sandbox = Sandbox(sandbox_user, timeout=suite.limits.seconds)
+    started = datetime.now(UTC).replace(microsecond=0).isoformat()
+    results: list[CaseResult] = []
+    with tempfile.TemporaryDirectory(prefix="forge-qualify-") as tmp:
+        work = Path(tmp)
+        work.chmod(0o711)  # the sandbox user can reach its own case, but can't list others
+        for case in suite.cases:
+            if only and case.id not in only:
+                continue
+            results.append(run_case(suite, case, agent, sandbox, work, out, pricing,
+                                    thresholds, pass_env or [], upstreams))  # fmt: skip
+        sandbox.reclaim(work)
+    sets, effort, medians = summarize(results)
+    qualified, reasons = verdict(sets, sandbox.isolation, thresholds)
+    report = Report(
+        agent=agent,
+        suite={"name": suite.name, "version": suite.version, "fingerprint": suite.fingerprint},
+        isolation=sandbox.isolation,
+        started=started,
+        cases=results,
+        sets=sets,
+        effort=effort,
+        scorecard_medians=medians,
+        thresholds=thresholds,
+        qualified=qualified,
+        reasons=reasons,
+    ).seal()
+    (out / "report.json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    (out / "report.md").write_text(markdown(report), encoding="utf-8")
+    return report
+
+
+def sign(report_path: Path, key: Path) -> Path:
+    """Sign the report with an SSH key (ssh-keygen -Y sign); returns the signature file."""
+    subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(key), "-n",
+                    "forge-qualification", str(report_path)], check=True,
+                   capture_output=True)  # fmt: skip
+    return report_path.with_name(report_path.name + ".sig")
+
+
+def verify_signature(report_path: Path, allowed_signers: Path, identity: str) -> bool:
+    """Check a report's SSH signature against an allowed-signers file."""
+    signature = report_path.with_name(report_path.name + ".sig")
+    if not signature.is_file():
+        return False
+    with report_path.open("rb") as data:
+        proc = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed_signers), "-I",
+                               identity, "-n", "forge-qualification", "-s", str(signature)],
+                              stdin=data, capture_output=True, check=False)  # fmt: skip
+    return proc.returncode == 0
+
+
+# ── report ──────────────────────────────────────────────────────────────────────────
+
+
+def _usd(value: float | None) -> str:
+    return "not priced" if value is None else f"${value:,.4f}"
+
+
+def markdown(report: Report) -> str:
+    """The report as Markdown, for a registry PR or a review."""
+    verdict_line = "✅ QUALIFIED" if report.qualified else "⛔ NOT QUALIFIED"
+    agent = report.agent
+    lines = [
+        f"## Agent qualification · {agent.name} {agent.version} · {verdict_line}",
+        "",
+        f"Suite `{report.suite['name']}.v{report.suite['version']}` "
+        f"(`{str(report.suite['fingerprint'])[:12]}`) · isolation: {report.isolation} · "
+        f"started {report.started} · forge {report.forge_version}",
+        "",
+    ]
+    lines += [f"- {r}" for r in report.reasons] + ([""] if report.reasons else [])
+    lines += ["| Set | Passed | Rate | Required |", "|---|---|---|---|"]
+    bars = {"regression": report.thresholds.regression_min, "noop": report.thresholds.noop_min,
+            "improvement": report.thresholds.improvement_min}  # fmt: skip
+    for name, s in report.sets.items():
+        bar = bars.get(name)
+        lines.append(f"| {name} | {s.passed}/{s.total} | {s.rate:.0%} | "
+                     f"{'report only' if bar is None else f'{bar:.0%}'} |")  # fmt: skip
+    e = report.effort
+    lines += [
+        "",
+        "**Effort** (tokens measured by Forge's proxy): "
+        f"{e.total_tokens:,} tokens in {e.total_requests} model calls, "
+        f"{e.total_seconds:,.0f} s in total (median {e.median_seconds:,.0f} s per case), "
+        f"cost {_usd(e.total_cost_usd)}"
+        + (f", {_usd(e.cost_per_solved_case_usd)} per solved case"
+           if e.cost_per_solved_case_usd is not None else "")
+        + (f" (prices as of {e.pricing_as_of})" if e.pricing_as_of else f" ({e.cost_note})"),
+        "",
+        "| Case | Set | Result | Gate | Tokens | Time | Commits | Why |",
+        "|---|---|---|---|---|---|---|---|",
+    ]  # fmt: skip
+    for c in report.cases:
+        lines.append(
+            f"| `{c.id}` | {c.set} | {'pass' if c.passed else 'FAIL'} | {c.gate or '—'} | "
+            f"{c.effort.total_tokens:,} | {c.effort.seconds:,.0f} s | {c.effort.commits} | "
+            f"{'; '.join(c.reasons)} |"
+        )
+    if report.scorecard_medians:
+        medians = ", ".join(f"{k} {v:g}" for k, v in report.scorecard_medians.items())
+        lines += ["", f"Scorecard medians: {medians}."]
+    lines += ["", f"<sub>report fingerprint `{report.fingerprint[:16]}`</sub>"]
+    return "\n".join(lines) + "\n"

@@ -11,5 +11,8 @@ checks:
       "src/forge/**": ["S603", "S607"]
       # Tests use assert and drive git in temporary repos.
       "tests/**": ["S101", "S603", "S607"]
+      # Hidden checks in qualification suites are tests; the suite builder drives git.
+      "suites/**/hidden/**": ["S101"]
+      "tools/**": ["S603", "S607"]
   format:
     line_length: 100

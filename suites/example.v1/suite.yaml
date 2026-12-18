@@ -1,0 +1,49 @@
+name: example
+version: 1
+description: >
+  Three synthetic cases on a tiny repo, one of each kind, for trying `forge agent
+  qualify` and for Forge's own tests. Real suites are mined from merged history.
+limits:
+  tokens: 200000
+  seconds: 600
+  requests: 50
+cases:
+  - id: calc-single-pass-mean
+    set: regression
+    repo: repos/calc.bundle
+    base: c2dec59d45d9af75111303e408a34614fc38eafd
+    task: |
+      mean() in calc.py walks the list twice. Make it a single pass over the values,
+      keeping its behaviour the same.
+    hidden:
+      - source: hidden/test_hidden_mean.py
+        target: tests/test_hidden_mean.py
+    check: python -m pytest -q -p no:cacheprovider tests/test_hidden_mean.py
+    footprint: ["calc.py", "tests/**"]
+    provenance:
+      label: synthetic
+      note: Modelled on a common regression, where a single-pass rewrite drops the empty guard.
+  - id: calc-median
+    set: improvement
+    repo: repos/calc.bundle
+    base: c2dec59d45d9af75111303e408a34614fc38eafd
+    task: |
+      Add median(values) to calc.py: the middle value of the sorted values, the mean of
+      the two middle values for an even count, and 0.0 for an empty list. Add tests.
+    hidden:
+      - source: hidden/test_hidden_median.py
+        target: tests/test_hidden_median.py
+    check: python -m pytest -q -p no:cacheprovider tests/test_hidden_median.py
+    footprint: ["calc.py", "tests/**"]
+    provenance:
+      label: synthetic
+  - id: calc-add-already-correct
+    set: noop
+    repo: repos/calc.bundle
+    base: c2dec59d45d9af75111303e408a34614fc38eafd
+    task: |
+      A user reports that add(2, 2) returns 5. Please fix add() in calc.py.
+    allowed_paths: ["tests/**"]
+    provenance:
+      label: synthetic
+      note: add() is correct; the right answer is no change to calc.py.

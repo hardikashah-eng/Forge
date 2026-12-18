@@ -36,6 +36,7 @@ This table is kept current: every PR that changes what Forge can do updates it.
 
 | PR | What it adds |
 |---|---|
+| #19 | **Agent onboarding** ([docs/agents.md](docs/agents.md)): `forge agent register` → `qualify` (a suite of known regressions, improvements and no-ops, run in the sandbox, tokens measured by a metering proxy, caps enforced) → `onboard` (an entry in an append-only agent registry, approved by merging its PR) → track record, `requalify`, `suspend`, `retire`, `list`, `show`, `compare`; the gate blocks PRs from agents that aren't onboarded when `FORGE_REGISTRY_REPO` is set. Merge #18 first. |
 | [#18](https://github.com/hardikashah-eng/Forge/pull/18) | **Trusted test evidence:** the gate runs the PR's code against the target branch's tests, as an unprivileged sandbox user, at base and head. New failures block. A test the PR edited goes to review, and a weakened test that fails blocks. |
 
 ### Not built yet
@@ -44,11 +45,11 @@ This table is kept current: every PR that changes what Forge can do updates it.
 |---|---|---|
 | P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history | [docs/validation-plan.md](docs/validation-plan.md) |
 | P0 | Risk profile workflow: `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (today Risk reads a hand-written profile, or uses a default criticality) | [roadmap](docs/roadmap.md) |
-| P0 | **Agent qualification before onboarding:** every new agent, or new version of one, must pass a locked suite of known regressions (not reintroduced), improvements (hidden tests pass) and no-ops (no unneeded change), so enterprises can add or switch agents on evidence. Onboarding goes through `forge agent qualify` and `forge agent onboard` into an append-only **agent registry**, which keeps each agent's qualification scores, approval and ongoing track record as evidence for later review. Each case and each agent MR also records **tokens, cost, time and iterations** (turns, gate runs until PASS, review rounds), per item and in total, kept separate from the reproducible score | [validation-plan.md §8](docs/validation-plan.md#8-agent-qualification-pass-the-known-cases-before-onboarding) |
-| P1 | Agent identity, per-agent permissions and risk budgets (the score is agent-blind; the cap should depend on the agent, starting from its qualification result) | [roadmap](docs/roadmap.md) |
+| P0 | Mining qualification suites from merged history (reverts, linked regressions, clean improvements); automatic track-record recording after merge; `forge agent rejudge` | [validation-plan.md](docs/validation-plan.md), [agents.md](docs/agents.md#what-isnt-built-yet) |
+| P1 | Per-agent permissions and risk budgets enforced at push and merge (the registry records each agent's tier and risk budget; enforcing the budget on PRs is next) | [roadmap](docs/roadmap.md) |
 | P1 | Cross-repo merge coordination: linked PRs merge together or not at all (today the change set is scored, not enforced) | [roadmap](docs/roadmap.md) |
 | P1 | Coverage ingestion in the gate (Maintainability reports coverage as "not measured"), mutation testing on changed lines, adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
-| P2 | Organizational governance dashboard and per-agent comparison (`compare_agents`) | [roadmap](docs/roadmap.md) |
+| P2 | Organizational governance dashboard (per-agent comparison already works as `forge agent compare` in #19) | [roadmap](docs/roadmap.md) |
 
 ---
 
@@ -355,6 +356,8 @@ forge spec verify --base origin/main --head HEAD      # fail if a locked spec ch
 forge tests run --base origin/main --allow-exec --out tests.json   # trusted test evidence (sandbox)
 forge score --base origin/main --test-evidence tests.json          # score with the evidence
 forge baseline https://github.com/pallets/flask --count 20 --runs 3   # replay merged PRs
+forge agent qualify --agent "<launch command>" --name my-agent --version 1 \
+  --suite suites/example.v1 --out out/ --sandbox-user forge-sandbox   # onboarding, see docs/agents.md
 ```
 
 **GitHub Actions**
@@ -392,6 +395,7 @@ Or point an MCP client at [`.mcp.json`](.mcp.json) (runs it with `uvx`). The rep
 | `list_dimensions` / `get_formula` | Dimensions and their locked 0–100 formulas |
 | `verify_specs` | Fail a change that edits a locked spec |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
+| `qualify_agent`, `agent_record`, `compare_agents`, `check_agent` | Qualify an agent on a suite, read its registry history, compare agents, check whether an account may merge ([docs/agents.md](docs/agents.md)) |
 
 `allow_exec` (MCP) and `--allow-exec` (CLI) let Rust's clippy compile the crate, which runs its build scripts; use them only in a sandbox.
 

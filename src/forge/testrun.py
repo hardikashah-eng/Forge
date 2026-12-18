@@ -253,27 +253,55 @@ class Sandbox:
         if self.user:
             subprocess.run(["sudo", "-n", "chown", "-R", self.user, str(path)], check=True)
 
+    def reclaim(self, path: Path) -> None:
+        """Take a directory back from the sandbox user once its processes are gone."""
+        if self.user:
+            self.kill_all()
+            subprocess.run(["sudo", "-n", "chown", "-R", str(os.getuid()), str(path)],
+                           check=False)  # fmt: skip
+
     def kill_all(self) -> None:
         """Kill every process of the sandbox user."""
         if self.user:
             subprocess.run(["sudo", "-n", "pkill", "-KILL", "-u", self.user], check=False)
 
-    def run(self, command: str, cwd: Path, home: Path) -> int:
-        """Run one shell command; returns its exit code (124 on timeout)."""
-        env = self._env(home)
+    def run(
+        self,
+        command: str,
+        cwd: Path,
+        home: Path,
+        extra_env: dict[str, str] | None = None,
+        log: Path | None = None,
+        timeout: int | None = None,
+    ) -> int:
+        """Run one shell command; returns its exit code (124 on timeout).
+
+        ``extra_env`` adds variables (a task, an API endpoint); ``log`` keeps the output.
+        """
+        env = {**self._env(home), **(extra_env or {})}
         if self.user:
             assignments = [f"{k}={v}" for k, v in sorted(env.items())]
             args = ["sudo", "-n", "-u", self.user, "env", "-i", *assignments, "bash", "-c", command]
             env = {"PATH": os.environ.get("PATH", "")}
         else:
             args = ["bash", "-c", command]
+        out = log.open("ab") if log else None
         try:
-            proc = subprocess.run(args, cwd=cwd, env=env, timeout=self.timeout, check=False,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+            proc = subprocess.run(
+                args,
+                cwd=cwd,
+                env=env,
+                timeout=timeout or self.timeout,
+                check=False,
+                stdout=out or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if out else subprocess.DEVNULL,
+            )
             return proc.returncode
         except subprocess.TimeoutExpired:
             return 124
         finally:
+            if out:
+                out.close()
             self.kill_all()  # nothing the PR started survives to touch the report
 
 
