@@ -1,0 +1,8 @@
+{
+  "name": "forge",
+  "version": "0.2.0",
+  "description": "Deterministic PR scorecards for agent-written code: compliance, test integrity and test bypass across Python, Go, Rust, TypeScript and C++, plus risk, maintainability and more. Same score for every agent.",
+  "author": { "name": "Hardik Shah" },
+  "homepage": "https://github.com/hardikashah-eng/forge",
+  "license": "Apache-2.0"
+}

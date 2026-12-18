@@ -40,6 +40,7 @@ class Context:
     standards_sources: dict[str, dict[str, str]]
     changed: list[str]
     deleted: list[str]
+    allow_exec: bool = False  # may run code from the trees (sandbox jobs only)
     _hunks: dict[str, tuple[set[int], set[int]]] = field(default_factory=dict)
 
     def language_of(self, path: str) -> str | None:
@@ -122,6 +123,7 @@ def open_context(
     policy_ref: str | None = None,
     review_below: int | None = None,
     use_merge_base: bool = True,
+    allow_exec: bool = False,
 ) -> Iterator[Context]:
     """Export base, head and policy trees and load the trusted policy and standards.
 
@@ -169,4 +171,5 @@ def open_context(
             standards_sources=sources,
             changed=gitutil.changed_files(repo, compare_sha, head_sha),
             deleted=gitutil.deleted_files(repo, compare_sha, head_sha),
+            allow_exec=allow_exec,
         )

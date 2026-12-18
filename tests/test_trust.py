@@ -62,7 +62,7 @@ def test_pr_code_is_never_imported_by_the_tools(tmp_path: Path) -> None:
 def test_unscored_language_is_not_a_silent_pass(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     base = _commit(repo, {"README.md": "x\n"}, "base")
-    head = _commit(repo, {"cmd/main.go": "package main\n\nfunc main() {}\n"}, "head")
+    head = _commit(repo, {"src/Main.java": "class Main {}\n"}, "head")
 
     verdict = compliance.check(repo, base, head)
 

@@ -70,6 +70,9 @@ def score(
     policy_ref: str | None = None,
     only: list[str] | None = None,
     use_merge_base: bool = True,
+    allow_exec: bool = False,
 ) -> Scorecard:
-    with open_context(repo, base, head, policy_ref, use_merge_base=use_merge_base) as ctx:
+    with open_context(
+        repo, base, head, policy_ref, use_merge_base=use_merge_base, allow_exec=allow_exec
+    ) as ctx:
         return score_in(ctx, only)

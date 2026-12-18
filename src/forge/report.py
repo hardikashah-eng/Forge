@@ -75,11 +75,17 @@ def markdown(verdict: Verdict) -> str:
         if r.checks_not_supported:
             lines += ["", f"<sub>{r.language}: not run by this version: "
                       f"{', '.join(r.checks_not_supported)}</sub>"]  # fmt: skip
+        if r.rules_not_enforced:
+            lines += ["", f"<sub>{r.language}: standards rules Forge can't enforce yet "
+                      f"(review by hand): {', '.join(r.rules_not_enforced)}</sub>"]  # fmt: skip
+    if verdict.test_bypass:
+        declared = "; ".join(verdict.test_changes_declared)
+        title = "### Tests switched off or bypassed"
+        lines += ["", title + (f" (declared: {declared})" if declared else ""), ""]
+        lines += _rows(verdict.test_bypass)
     lines += [
         "",
-        "<sub>Forge 0.1 scores the Compliance dimension; the other scorecard dimensions "
-        "(risk, breaks, maintainability, …) arrive in later versions. "
-        "This comment updates on every push.</sub>",
+        "<sub>This comment updates on every push.</sub>",
         "",
         f"<sub>base `{verdict.base[:12]}` · head `{verdict.head[:12]}` · "
         f"policy `{verdict.policy_revision[:12]}` · forge {verdict.forge_version} · "

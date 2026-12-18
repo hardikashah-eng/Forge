@@ -1,44 +1,59 @@
 # Forge default standards for Go. Repos override this in .forge/standards/go.yaml.
 language: go
-version: 0.1.0
+version: 0.2.0
 files: ["**/*.go"]
 
-toolchain:
-  go: "1.23"
-  staticcheck: "2024.1"
+toolchain:                      # pinned; a pin matches that version or any x.y.z under it
+  go: "1.24"
 
 checks:
-  build:     { cmd: "go build ./...", required: true }
-  typecheck: { tool: go-vet }
-  lint:      { tool: staticcheck }
+  typecheck: { tool: go-build }   # go build -o /dev/null (CGO_ENABLED=0; nothing runs)
+  lint:      { tool: go-vet }     # go vet -json; codes are analyzer names
   format:    { tool: gofmt }
-  tests:     { cmd: "go test -race ./...", required: true }
+  tests:     { cmd: "go test -race ./...", required: true }   # needs the test sandbox
+
+tests:                          # files checked for removed, skipped or weakened tests
+  paths: ["**/*_test.go"]
+
+tiers:
+  evidence: [dependency-missing]          # a module Forge couldn't download
+  defect: [compile-error, printf, copylocks, lostcancel, unreachable, nilfunc, shift]
+  hygiene: [composites, structtag, unusedresult]
 
 rules:
-  - id: go.errors-checked
-    title: Check every error
-    description: Never ignore a returned error.
-    rationale: Ignored errors turn failures into silent data corruption.
-    severity: error
-    check: { golangci: [errcheck] }
-    status: active
-
   - id: go.no-panic-in-library
     title: No panic in library code
     description: Return errors; panic only in main or for true invariants.
     rationale: A panic in a library takes down every caller.
     severity: error
-    check: { ast_grep: "panic($$$)" }
+    check: { banned_calls: [panic] }
     paths: ["internal/**", "pkg/**"]
+    exclude: ["**/*_test.go"]
     status: active
 
-  - id: go.context-first
-    title: Context is the first parameter
-    description: Functions that take a context.Context take it first.
-    rationale: Consistent cancellation and deadlines across the codebase.
-    severity: warning
-    check: { golangci: [revive:context-as-argument] }
+  - id: go.no-copied-locks
+    title: Never copy a lock
+    description: Pass sync.Mutex and friends by pointer.
+    rationale: A copied mutex guards nothing.
+    severity: error
+    check: { go_vet: [copylocks] }
     status: active
+
+  - id: go.cancel-contexts
+    title: Call every context cancel function
+    description: Defer the cancel returned by context.WithCancel/WithTimeout.
+    rationale: Leaked contexts leak goroutines and timers.
+    severity: error
+    check: { go_vet: [lostcancel] }
+    status: active
+
+  - id: go.no-unsafe
+    title: No package unsafe
+    description: Don't import unsafe outside reviewed low-level packages.
+    rationale: unsafe switches off Go's memory safety.
+    severity: block
+    check: { banned_imports: [unsafe] }
+    status: disabled
 
   - id: go.race-free
     title: Tests pass with the race detector

@@ -1,19 +1,28 @@
 # Forge default standards for C++. Repos override this in .forge/standards/cpp.yaml.
 # Every rule says why it exists; review the rationale, not just the rule.
 language: cpp
-version: 0.1.0
-files: ["**/*.cc", "**/*.cpp", "**/*.cxx", "**/*.h", "**/*.hpp"]
+version: 0.2.0
+files: ["**/*.cc", "**/*.cpp", "**/*.cxx", "**/*.h", "**/*.hh", "**/*.hpp", "**/*.hxx"]
 
-toolchain:
-  compiler: clang-17
+toolchain:                      # pinned; a pin matches that version or any x.y.z under it
+  clang: "18"
+  clang-tidy: "18"
+  clang-format: "18"
   std: c++17                      # highest standard allowed; lower it per repo (e.g. c++14)
 
 checks:
-  build:     { cmd: "cmake --build build", required: true }
-  typecheck: { tool: clang, flags: ["-std=c++17", "-Wall", "-Wextra", "-Werror"] }
-  lint:      { tool: clang-tidy, config: .clang-tidy }
-  format:    { tool: clang-format }
-  tests:     { cmd: "ctest --output-on-failure", required: true }
+  typecheck: { tool: clang, flags: ["-Wall", "-Wextra"], include_dirs: [] }   # -fsyntax-only
+  lint:      { tool: clang-tidy, select: [] }   # bugprone, performance + rules below
+  format:    { tool: clang-format }             # the repo's .clang-format, else LLVM
+  tests:     { cmd: "ctest --output-on-failure", required: true }   # needs the test sandbox
+
+tests:
+  paths: ["test/**", "tests/**", "**/*_test.cc", "**/*_test.cpp", "**/*_unittest.cc", "**/test_*.cpp"]
+
+tiers:
+  evidence: [dependency-missing]
+  defect: [compile-error, bugprone-, clang-analyzer-]
+  hygiene: [performance-, modernize-, cppcoreguidelines-, google-, readability-]
 
 rules:
   - id: cpp.no-raw-new-delete
@@ -55,6 +64,14 @@ rules:
     severity: error
     check: { clang_tidy: [google-build-using-namespace] }
     paths: ["**/*.h", "**/*.hpp"]
+    status: active
+
+  - id: cpp.no-raw-malloc
+    title: No malloc/free
+    description: Use containers or smart pointers.
+    rationale: Manual allocation is the main source of leaks and use-after-free.
+    severity: error
+    check: { banned_calls: [malloc, calloc, realloc, free] }
     status: active
 
   - id: cpp.no-threads

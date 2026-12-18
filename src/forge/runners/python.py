@@ -65,7 +65,14 @@ def _ruff_config_args(spec: CheckSpec) -> list[str]:
 class PythonRunner:
     language = "python"
 
-    def run(self, root: Path, files: list[str], standards: Standards, work: Path) -> RunResult:
+    def run(
+        self,
+        root: Path,
+        files: list[str],
+        standards: Standards,
+        work: Path,
+        allow_exec: bool = False,
+    ) -> RunResult:
         result = RunResult()
         for name in sorted(standards.checks):
             if name not in _SUPPORTED_CHECKS:

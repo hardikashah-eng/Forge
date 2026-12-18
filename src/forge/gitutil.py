@@ -57,3 +57,8 @@ def export_tree(repo: Path, rev: str, dest: Path) -> Path:
         tar.extractall(dest, filter="data")
     archive.unlink()
     return dest
+
+
+def run_git(repo: Path, *args: str) -> str:
+    """Run a git command in ``repo`` and return its stdout (raises GitError on failure)."""
+    return _git(repo, *args)
