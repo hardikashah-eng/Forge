@@ -327,3 +327,9 @@ forge-mcp      # stdio server with check_compliance and list_standards
 ```
 
 **Changing the rules for your repo**: add `.forge/standards/python.yaml` and `.forge/policy.yaml` and merge them through review. This repo's own [`.forge/`](.forge) is an example.
+
+---
+
+## License
+
+Forge is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
