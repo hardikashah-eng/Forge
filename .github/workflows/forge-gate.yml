@@ -7,8 +7,11 @@
 #
 #   forge-request.yml (pull_request, no permissions) completes
 #     -> this workflow (default branch)
-#          score  job: read-only token; fetches the PR head as data and scores it.
-#                      Forge never executes or imports PR code here.
+#          find   job: looks up the PR by head SHA through the API.
+#          tests  job: runs the target branch's tests against the PR's code as an
+#                      unprivileged user (forge tests run --sandbox-user).
+#          score  job: read-only token; fetches the PR head as data and scores it with
+#                      the test evidence. Forge never executes or imports PR code here.
 #          report job: never touches PR code; posts the scorecard and sets the
 #                      "Forge compliance gate" commit status on the PR head.
 #
@@ -32,14 +35,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  score:
-    name: Forge score
+  find:
+    name: Find the pull request
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       pull-requests: read
     outputs:
-      pr: ${{ steps.pr.outputs.number }}
+      number: ${{ steps.pr.outputs.number }}
+      base: ${{ steps.pr.outputs.base }}
       sha: ${{ steps.pr.outputs.sha }}
     steps:
       - name: Find the open pull request for this commit
@@ -64,19 +67,88 @@ jobs:
             echo "sha=${HEAD_SHA}"
           } >> "$GITHUB_OUTPUT"
 
+  # Runs the PR's code: the target branch's tests and test config against the PR's code,
+  # as an unprivileged user with an empty environment. Read-only token, no secrets; the
+  # evidence is written by Forge to a directory that user can't touch.
+  tests:
+    name: Forge trusted tests
+    needs: find
+    if: needs.find.outputs.number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
       - name: Check out the trusted target branch
-        if: steps.pr.outputs.number != ''
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.pr.outputs.base }}
+          ref: ${{ needs.find.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the PR head as data
+        env:
+          PR: ${{ needs.find.outputs.number }}
+          HEAD_SHA: ${{ needs.find.outputs.sha }}
+        run: |
+          git fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}" \
+            "+refs/pull/${PR}/head:refs/forge/pr-head"
+          test "$(git rev-parse refs/forge/pr-head)" = "$HEAD_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Forge from the target branch
+        run: python -m pip install --quiet .
+
+      - name: Create the sandbox user
+        run: |
+          sudo useradd --create-home --shell /bin/bash forge-sandbox
+          # toolchains installed for the runner user must be readable by the sandbox user
+          chmod o+x "$HOME"
+          chmod -R o+rX "$HOME/.rustup" "$HOME/.cargo/bin" 2>/dev/null || true
+
+      - name: Run the tests at base and head
+        env:
+          BASE_REF: ${{ needs.find.outputs.base }}
+        run: |
+          mkdir -p out && chmod 700 out
+          forge tests run --allow-exec --sandbox-user forge-sandbox \
+            --base "origin/${BASE_REF}" --head refs/forge/pr-head --out out/tests.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-tests
+          path: out/tests.json
+          retention-days: 30
+
+  score:
+    name: Forge score
+    needs: [find, tests]
+    if: always() && needs.find.outputs.number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the trusted target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.find.outputs.base }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Fetch the PR head as data only
-        if: steps.pr.outputs.number != ''
         env:
-          PR: ${{ steps.pr.outputs.number }}
-          HEAD_SHA: ${{ steps.pr.outputs.sha }}
+          PR: ${{ needs.find.outputs.number }}
+          HEAD_SHA: ${{ needs.find.outputs.sha }}
         run: |
           git fetch --no-tags origin "+refs/pull/${PR}/head:refs/forge/pr-head"
           actual="$(git rev-parse refs/forge/pr-head)"
@@ -86,7 +158,6 @@ jobs:
           fi
 
       - uses: actions/setup-python@v5
-        if: steps.pr.outputs.number != ''
         with:
           python-version: "3.12"
 
@@ -94,28 +165,29 @@ jobs:
       # not run here: it would execute the PR's build scripts. It's reported as needing
       # a sandbox run instead.
       - uses: actions/setup-go@v5
-        if: steps.pr.outputs.number != ''
         with:
           go-version: "1.24"
           cache: false
       - uses: actions/setup-node@v4
-        if: steps.pr.outputs.number != ''
         with:
           node-version: "22"
       - name: Install clang tools and rustfmt
-        if: steps.pr.outputs.number != ''
         run: |
           sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-format-18
           rustup component add rustfmt
 
       - name: Install Forge from the target branch
-        if: steps.pr.outputs.number != ''
         run: python -m pip install --quiet .
 
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # no evidence: the policy decides (require_test_evidence)
+        with:
+          name: forge-tests
+          path: evidence
+
       - name: Score every dimension
-        if: steps.pr.outputs.number != ''
         env:
-          BASE_REF: ${{ steps.pr.outputs.base }}
+          BASE_REF: ${{ needs.find.outputs.base }}
         run: |
           mkdir -p out
           set +e
@@ -127,6 +199,7 @@ jobs:
             --head refs/forge/pr-head \
             --policy-ref "origin/${BASE_REF}" \
             --fail-on never \
+            $( [ -f evidence/tests.json ] && echo --test-evidence evidence/tests.json ) \
             --json \
             --markdown-out out/scorecard.md > out/scorecard.json
           score_status=$?
@@ -147,7 +220,7 @@ jobs:
           exit "$score_status"
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.pr.outputs.number != ''
+        if: always()
         with:
           name: forge-scorecard
           path: out/
@@ -156,8 +229,8 @@ jobs:
 
   report:
     name: Forge compliance gate
-    needs: score
-    if: always() && needs.score.outputs.pr != ''
+    needs: [find, score]
+    if: always() && needs.find.outputs.number != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -186,8 +259,8 @@ jobs:
         env:
           FORGE_GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ needs.score.outputs.pr }}
-          SHA: ${{ needs.score.outputs.sha }}
+          PR: ${{ needs.find.outputs.number }}
+          SHA: ${{ needs.find.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           forge post \

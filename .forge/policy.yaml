@@ -7,6 +7,12 @@ gate:
   on_check_error: block           # fail closed when a required check can't run
   on_test_integrity: review       # removed, skipped or weakened tests need a human
   on_dependency_gap: pass         # report imports the type checker couldn't see
+  on_test_bypass: block           # tests switched off in CI/config without a declaration
+  on_sandbox_required: review     # checks that would run PR code outside a sandbox
+  on_test_failure: block          # a test that passes at the merge base fails at the head
+  on_untrusted_test_evidence: review   # tests that ran without the sandbox user
+  on_missing_test_evidence: review     # the gate's test job produced nothing
+  require_test_evidence: true     # the gate always runs the tests (forge tests run)
 caps:                             # most points each tier can cost one language
   cosmetic: 5
   hygiene: 15

@@ -53,9 +53,30 @@ Agents will optimize for whatever they are scored on. Each known shortcut needs 
 | Splitting a risky change into small PRs | Change-set aggregation by ticket, agent session or branch, plus cumulative risk per ticket | ⬜ Days 76–90 |
 | Unnecessary abstraction or fluff | Scope and reusability analysis on the syntax tree (incidental lines, dead additions, clones) | ⬜ Days 31–45 |
 | Editing the scoring rules | Policy and standards read from the target branch; CODEOWNERS on `.forge/` | ✅ |
-| Claiming tests passed without running them | Test results come only from CI artifacts produced by the trusted workflow, never from the PR or the agent | ⬜ Days 1–15 |
+| Claiming tests passed without running them | Test results come only from the gate's own test job (`forge tests run`), defined on the default branch, never from the PR's CI or the agent | ✅ |
+| Weakening a test, or adding a runner hook, so a broken change passes | The test job runs the PR's code with the **target branch's** test files and runner config; PR-only runner config (`conftest.py`, `jest.config.*`, …) is left out | ✅ |
+| Tampering with the results from inside the test run | Everything runs as an unprivileged sandbox user with an empty environment; all its processes are killed before Forge reads the report, and the evidence is written where that user can't write | ✅ |
+| Product code that detects the test harness and behaves differently | Not detectable by running tests: the code runs inside the test process. Reviewers see it in the diff | ⚠️ residual risk |
 | Skipping required checks | Fail closed: a check that can't run, an unpinned tool or unscored code blocks or goes to review | ✅ |
 | Editing the gate workflow | `workflow_run`: the gate always runs from the default branch | ✅ (plus branch protection, a setting) |
+
+### Trusted test evidence
+
+```text
+find  ─▶ tests (sandbox user, contents:read) ─▶ score (read-only, never runs PR code) ─▶ report (status + comment)
+```
+
+`forge tests run` runs at the merge base and at the head, so only failures the PR introduces are charged:
+
+| Finding | Points | Gate |
+|---|---|---|
+| A test fails at the head but passes, or doesn't exist, at the base | 25 | Block (`on_test_failure`) |
+| A test that ran at the base didn't run at the head | 20 | Review (`on_test_integrity`) |
+| The tests couldn't run, or produced no results | — | Block (`on_check_error`) |
+| The tests ran without the sandbox user, e.g. a local `run_tests` from an agent | — | Review (`on_untrusted_test_evidence`) |
+| No evidence when the policy requires it (`require_test_evidence`) | — | Review (`on_missing_test_evidence`) |
+
+The evidence carries a fingerprint over its contents. The fingerprint catches accidental edits, but it isn't a signature: what makes the evidence trustworthy is that only the gate's own job, defined on the default branch, produces it.
 
 ## D. Validating the risk model
 

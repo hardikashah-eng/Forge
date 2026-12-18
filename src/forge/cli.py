@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 from urllib.error import URLError
 
-from forge import compliance, github, report, scorecard, spec
+from forge import compliance, github, report, scorecard, spec, testrun
+from forge.context import open_context
 from forge.gitutil import GitError
 
 _EXIT_ON = {"block": {"block"}, "review": {"review", "block"}, "never": set()}
@@ -46,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
     )
+    chk.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
     chk.add_argument("--json", action="store_true", help="print the full verdict as JSON")
     chk.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
     chk.add_argument(
@@ -71,6 +73,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
     )
+    sc.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
     sc.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
     sc.add_argument("--json", action="store_true", help="print the scorecard as JSON")
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
@@ -94,6 +97,24 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--repo", type=Path, default=Path("."))
     verify.add_argument("--base", required=True)
     verify.add_argument("--head", default="HEAD")
+
+    tr = sub.add_parser("tests", help="Trusted test evidence")
+    tr_sub = tr.add_subparsers(dest="tests_command", required=True)
+    run_p = tr_sub.add_parser(
+        "run",
+        help="Run the tests at base and head with the target branch's tests and config",
+        description="Runs code from the PR. Use it in a sandbox job with no secrets, "
+        "ideally with --sandbox-user.",
+    )
+    run_p.add_argument("--repo", type=Path, default=Path("."))
+    run_p.add_argument("--base", required=True, help="target branch, e.g. origin/main")
+    run_p.add_argument("--head", default="HEAD")
+    run_p.add_argument("--policy-ref", help="trusted revision for .forge/ (default: --base)")
+    run_p.add_argument("--out", type=Path, required=True, help="where to write the evidence")
+    run_p.add_argument("--allow-exec", action="store_true", help="required: tests run PR code")
+    run_p.add_argument("--sandbox-user", help="run everything as this unprivileged user")
+    run_p.add_argument("--language", action="append", help="only these languages")
+    run_p.add_argument("--timeout", type=int, default=1800, help="seconds per command")
 
     post = sub.add_parser(
         "post",
@@ -189,6 +210,7 @@ def _score(args: argparse.Namespace) -> int:
             only=args.only,
             use_merge_base=not args.no_merge_base,
             allow_exec=args.allow_exec,
+            test_evidence=_evidence(args),
         )
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
@@ -239,6 +261,39 @@ def _comment(args: argparse.Namespace, text: str, pr: int | None = None) -> None
     print(f"forge: scorecard posted to {url}", file=sys.stderr)
 
 
+def _evidence(args: argparse.Namespace) -> testrun.Evidence | None:
+    path = getattr(args, "test_evidence", None)
+    return testrun.load(path) if path else None
+
+
+def _tests_run(args: argparse.Namespace) -> int:
+    if not args.allow_exec:
+        print("forge: tests run the PR's code; pass --allow-exec (in a sandbox job)",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    with open_context(args.repo, args.base, args.head, args.policy_ref) as ctx:
+        changed = {ctx.language_of(p) for p in ctx.changed + ctx.deleted}
+        languages = {
+            lang: ctx.standards[lang]
+            for lang in sorted(x for x in changed if x is not None)
+            if not args.language or lang in args.language
+        }
+        evidence = testrun.collect(
+            ctx.base_tree,
+            ctx.head_tree,
+            languages,
+            (ctx.compare_sha, ctx.head_sha, ctx.policy_sha),
+            sandbox_user=args.sandbox_user,
+            timeout=args.timeout,
+        )
+    args.out.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    for run in evidence.runs:
+        counts = {o: sum(1 for r in run.results if r.outcome == o) for o in ("passed", "failed")}
+        state = "ran" if run.ran else f"did not run: {run.error}"
+        print(f"forge: {run.language} {run.tree}: {state}; {counts}", file=sys.stderr)
+    return 0
+
+
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -264,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "post":
         return _post(args)
+    if args.command == "tests":
+        return _tests_run(args)
     if args.command == "baseline":
         return _baseline(args)
     if args.command == "spec":
@@ -283,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             review_below=args.review_below,
             use_merge_base=not args.no_merge_base,
             allow_exec=args.allow_exec,
+            test_evidence=_evidence(args),
         )
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)

@@ -19,6 +19,7 @@ from forge import policy as policy_mod
 from forge import standards as std_mod
 from forge.policy import Policy
 from forge.standards import Standards
+from forge.testrun import Evidence
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -41,6 +42,7 @@ class Context:
     changed: list[str]
     deleted: list[str]
     allow_exec: bool = False  # may run code from the trees (sandbox jobs only)
+    test_evidence: Evidence | None = None  # from `forge tests run`, if the gate supplied it
     _hunks: dict[str, tuple[set[int], set[int]]] = field(default_factory=dict)
 
     def language_of(self, path: str) -> str | None:
@@ -124,6 +126,7 @@ def open_context(
     review_below: int | None = None,
     use_merge_base: bool = True,
     allow_exec: bool = False,
+    test_evidence: Evidence | None = None,
 ) -> Iterator[Context]:
     """Export base, head and policy trees and load the trusted policy and standards.
 
@@ -172,4 +175,5 @@ def open_context(
             changed=gitutil.changed_files(repo, compare_sha, head_sha),
             deleted=gitutil.deleted_files(repo, compare_sha, head_sha),
             allow_exec=allow_exec,
+            test_evidence=test_evidence,
         )

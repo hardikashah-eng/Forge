@@ -36,6 +36,7 @@ from forge.policy import GateLevel, Policy
 from forge.runners import get_runner
 from forge.runners.common import version_matches
 from forge.standards import Standards
+from forge.testrun import Evidence
 
 Gate = GateLevel
 LanguageStatus = Literal["scored", "incomplete", "not-supported"]
@@ -101,6 +102,9 @@ class LanguageResult(BaseModel):
     toolchain_mismatch: list[str] = Field(default_factory=list)
     checks_need_sandbox: list[str] = Field(default_factory=list)
     rules_not_enforced: list[str] = Field(default_factory=list)
+    tests: dict[str, int] | None = None  # passed/failed/skipped at head, from test evidence
+    test_isolation: str | None = None
+    test_evidence_problems: list[str] = Field(default_factory=list)
 
 
 class Verdict(BaseModel):
@@ -138,7 +142,7 @@ def _classify(finding: Finding, standards: Standards) -> Finding:
         tier = "cosmetic"
     elif finding.kind == "type":
         tier = standards.tiers.classify(finding.code, default="defect")
-    elif finding.kind == "integrity":
+    elif finding.kind in ("integrity", "test"):
         tier = "defect"
     else:
         tier = standards.tiers.classify(finding.code, default="hygiene")
@@ -150,6 +154,8 @@ def _penalty_key(finding: Finding) -> str:
         return "dependency_gap"
     if finding.kind == "rule":
         return f"rule_{finding.severity}"
+    if finding.kind == "test":
+        return "test_failure"
     if finding.kind == "integrity":
         if finding.tool == "forge-bypass":
             return "test_bypass"
@@ -182,6 +188,7 @@ def check(
     review_below: int | None = None,
     use_merge_base: bool = True,
     allow_exec: bool = False,
+    test_evidence: Evidence | None = None,
 ) -> Verdict:
     """Score Compliance for the change from ``base`` to ``head``.
 
@@ -189,7 +196,7 @@ def check(
     It defaults to ``base`` as given (the target branch tip), not the merge base.
     """
     with open_context(
-        repo, base, head, policy_ref, review_below, use_merge_base, allow_exec
+        repo, base, head, policy_ref, review_below, use_merge_base, allow_exec, test_evidence
     ) as ctx:
         return check_in(ctx)
 
@@ -223,6 +230,7 @@ def check_in(ctx: Context) -> Verdict:
             (ctx.base_tree, ctx.head_tree),
             ctx.work / f"compliance-{language}",
             ctx.allow_exec,
+            _evidence_for(ctx),
         )
         for language, files in sorted(by_language.items())
     ]
@@ -259,6 +267,7 @@ def _score_language(
     trees: tuple[Path, Path],
     work: Path,
     allow_exec: bool = False,
+    evidence: Evidence | None = None,
 ) -> LanguageResult:
     base_tree, head_tree = trees
     runner = get_runner(language)
@@ -307,6 +316,10 @@ def _score_language(
         [f for f in deleted if is_test(f)],
     )
     new += [_classify(f, standards) for f in integrity]
+    if evidence is not None:
+        new += [_classify(f, standards) for f in _test_findings(language, evidence, out)]
+    elif policy.gate.require_test_evidence:
+        out.test_evidence_problems.append("no trusted test evidence was supplied")
 
     out.evidence_gaps = [f for f in head_findings if f.tier == "evidence"]
     new = [f for f in new if f.tier != "evidence"]
@@ -346,6 +359,57 @@ def _score_language(
     if out.check_errors or out.toolchain_mismatch:
         out.status = "incomplete"
     return out
+
+
+def _evidence_for(ctx: Context) -> Evidence | None:
+    """The gate's test evidence, if it is for exactly this base and head."""
+    ev = ctx.test_evidence
+    if ev is None or (ev.head, ev.base) != (ctx.head_sha, ctx.compare_sha):
+        return None
+    return ev
+
+
+def _test_findings(language: str, evidence: Evidence, out: LanguageResult) -> list[Finding]:
+    """New test failures, and trusted tests that stopped running, from test evidence."""
+    base, head = evidence.runs_for(language)
+    if head is None:
+        out.test_evidence_problems.append("the test evidence has no run for this language")
+        return []
+    out.test_isolation = head.isolation
+    if not head.ran:
+        out.check_errors.append(f"tests: {head.error or 'did not run'}")
+        return []
+    counts = {"passed": 0, "failed": 0, "skipped": 0}
+    for r in head.results:
+        counts[r.outcome] += 1
+    out.tests = counts
+    base_failed = {r.name for r in base.results if r.outcome == "failed"} if base else set()
+    if base is None or not base.ran:
+        out.test_evidence_problems.append(
+            "tests didn't run at the merge base, so every failure is charged"
+        )
+    base_ran = {r.name for r in base.results if r.outcome != "skipped"} if base else set()
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    for r in head.results:
+        if r.outcome != "failed" or r.name in base_failed or r.name in seen:
+            continue
+        seen.add(r.name)
+        new = r.name not in base_ran
+        findings.append(
+            Finding(kind="test", tool=head.tool or "tests", code="test-failed", path="", line=0,
+                    message=f"{'new ' if new else ''}test {r.name} fails"
+                    + ("" if new else " (it passes at the merge base)"),
+                    snippet=r.name)
+        )  # fmt: skip
+    head_names = {r.name for r in head.results}
+    for name in sorted(base_ran - head_names):
+        findings.append(
+            Finding(kind="integrity", tool="forge-tests", code="test-not-run", path="", line=0,
+                    message=f"test {name} ran at the merge base but not at the head",
+                    snippet=name)
+        )  # fmt: skip
+    return findings
 
 
 def _verdict(
@@ -399,6 +463,15 @@ def _verdict(
                 f"{lang}: {len(r.evidence_gaps)} import(s) the type checker can't see"
             )
             raise_gate(rules.on_dependency_gap, f"{lang}: dependencies missing for the type check")
+        failing = [s for s in r.new if s.finding.kind == "test"]
+        if failing:
+            raise_gate(rules.on_test_failure, f"{lang}: {len(failing)} test(s) fail")
+        if r.test_isolation == "none":
+            incomplete.append(f"{lang}: tests ran without isolation, so the results are untrusted")
+            raise_gate(rules.on_untrusted_test_evidence, f"{lang}: test evidence is not isolated")
+        incomplete += [f"{lang}: {p}" for p in r.test_evidence_problems]
+        if any("no trusted test evidence" in p for p in r.test_evidence_problems):
+            raise_gate(rules.on_missing_test_evidence, f"{lang}: no trusted test evidence")
         if r.checks_need_sandbox:
             names = ", ".join(r.checks_need_sandbox)
             incomplete.append(f"{lang}: {names} need a sandbox run (--allow-exec)")

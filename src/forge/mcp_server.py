@@ -26,9 +26,11 @@ from forge import (
     report,
     rulecheck,
     scorecard,
+    testrun,
 )
 from forge import spec as spec_mod
 from forge import standards as std_mod
+from forge.context import open_context
 from forge.dimensions import registry
 from forge.runners import get_runner
 
@@ -81,6 +83,7 @@ def check_compliance(
     head: str = "HEAD",
     policy_ref: str | None = None,
     allow_exec: bool = False,
+    test_evidence_path: str | None = None,
 ) -> dict[str, Any]:
     """Score new lint, type, format, rule and test-integrity failures between two revisions,
     for every changed language, plus any change that switches tests off (test bypass).
@@ -91,7 +94,12 @@ def check_compliance(
     incomplete evidence, fingerprint) and the Markdown report.
     """
     verdict = compliance.check(
-        Path(repo_path), base, head, policy_ref=policy_ref, allow_exec=allow_exec
+        Path(repo_path),
+        base,
+        head,
+        policy_ref=policy_ref,
+        allow_exec=allow_exec,
+        test_evidence=_load_evidence(test_evidence_path),
     )
     return {"verdict": verdict.model_dump(mode="json"), "markdown": report.markdown(verdict)}
 
@@ -141,6 +149,7 @@ def score_pr(
     policy_ref: str | None = None,
     only: list[str] | None = None,
     allow_exec: bool = False,
+    test_evidence_path: str | None = None,
 ) -> dict[str, Any]:
     """Score every scorecard dimension for a change and apply the gates.
 
@@ -149,7 +158,13 @@ def score_pr(
     every agent that asks.
     """
     card = scorecard.score(
-        Path(repo_path), base, head, policy_ref=policy_ref, only=only, allow_exec=allow_exec
+        Path(repo_path),
+        base,
+        head,
+        policy_ref=policy_ref,
+        only=only,
+        allow_exec=allow_exec,
+        test_evidence=_load_evidence(test_evidence_path),
     )
     return {"scorecard": card.model_dump(mode="json"), "markdown": report.scorecard_markdown(card)}
 
@@ -185,6 +200,54 @@ def explain_score(
     if include_formula and result.spec_path:
         out["formula"] = spec_mod.read_bytes(result.spec_path).decode("utf-8")
     return out
+
+
+def _load_evidence(path: str | None) -> testrun.Evidence | None:
+    return testrun.load(Path(path)) if path else None
+
+
+@server.tool()
+def run_tests(
+    repo_path: str,
+    base: str,
+    head: str = "HEAD",
+    out_path: str | None = None,
+    languages: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run the tests the way the gate does: the PR's code against the target branch's
+    tests and test-runner config, at the merge base and at the head.
+
+    This runs the repo's code on this machine, without the gate's sandbox user, so the
+    gate treats these results as untrusted; use them to find failures early. Returns a
+    summary per language and, with ``out_path``, writes the evidence file that
+    check_compliance and score_pr accept as ``test_evidence_path``.
+    """
+    with open_context(Path(repo_path), base, head) as ctx:
+        changed = {ctx.language_of(p) for p in ctx.changed + ctx.deleted}
+        picked = {
+            lang: ctx.standards[lang]
+            for lang in sorted(x for x in changed if x is not None)
+            if not languages or lang in languages
+        }
+        evidence = testrun.collect(
+            ctx.base_tree, ctx.head_tree, picked, (ctx.compare_sha, ctx.head_sha, ctx.policy_sha)
+        )
+    if out_path:
+        Path(out_path).write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    summary = [
+        {
+            "language": r.language,
+            "tree": r.tree,
+            "ran": r.ran,
+            "error": r.error,
+            "failed": sorted(t.name for t in r.results if t.outcome == "failed"),
+            "passed": sum(1 for t in r.results if t.outcome == "passed"),
+            "restored_from_target": r.restored,
+            "ignored_pr_config": r.ignored,
+        }
+        for r in evidence.runs
+    ]
+    return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": out_path}
 
 
 @server.tool()

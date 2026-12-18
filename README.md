@@ -324,6 +324,8 @@ The gate runs from the **default branch** so a PR can't change it. GitHub blocks
    - **score**: read-only token. Fetches the PR head as data and scores it; PR code is never executed.
    - **report**: never touches PR code. Posts the scorecard and sets the **Forge compliance gate** commit status.
 
+The gate also runs the tests in a separate **tests** job. It runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user with no secrets, at both base and head. A test that newly fails blocks the PR, and a weakened test can't hide a broken change. See [trusted test evidence](docs/trust-model.md#trusted-test-evidence).
+
 Copy both files, then make **Forge compliance gate** a required status check and require code-owner review for `.github/` and `.forge/`. If a PR deletes or renames the request workflow, the gate never reports, so the PR can't merge.
 
 The scorecard is posted on the PR as one comment that updates on every push, and written to the job summary.

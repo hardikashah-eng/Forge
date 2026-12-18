@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     "get_formula",
     "verify_specs",
     "list_standards",
+    "run_tests",
 }
 
 
