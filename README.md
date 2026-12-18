@@ -351,3 +351,9 @@ Or point an MCP client at [`.mcp.json`](.mcp.json) (runs it with `uvx`). The rep
 `allow_exec` (MCP) and `--allow-exec` (CLI) let Rust's clippy compile the crate, which runs its build scripts; use them only in a sandbox.
 
 **Changing the rules for your repo**: add `.forge/standards/python.yaml` and `.forge/policy.yaml` and merge them through review. This repo's own [`.forge/`](.forge) is an example.
+
+---
+
+## License
+
+Forge is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
