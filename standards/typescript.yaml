@@ -1,0 +1,48 @@
+# Forge default standards for TypeScript. Repos override this in .forge/standards/typescript.yaml.
+language: typescript
+version: 0.1.0
+files: ["**/*.ts", "**/*.tsx"]
+
+toolchain:
+  node: "22"
+  typescript: "5.6"
+
+checks:
+  build:     { cmd: "npm run build", required: true }
+  typecheck: { tool: tsc, flags: ["--noEmit", "--strict"] }
+  lint:      { tool: eslint, config: eslint.config.js }
+  format:    { tool: prettier }
+  tests:     { cmd: "npm test", required: true }
+
+rules:
+  - id: ts.no-explicit-any
+    title: No explicit any
+    description: Use unknown or a real type instead of any.
+    rationale: any switches off the type checker for everything it touches.
+    severity: error
+    check: { eslint: ["@typescript-eslint/no-explicit-any"] }
+    status: active
+
+  - id: ts.no-floating-promises
+    title: Handle every promise
+    description: Await, return or explicitly void every promise.
+    rationale: Unhandled rejections fail silently or crash later.
+    severity: error
+    check: { eslint: ["@typescript-eslint/no-floating-promises"] }
+    status: active
+
+  - id: ts.no-non-null-assertion
+    title: No non-null assertions
+    description: "Narrow types with checks instead of `!`."
+    rationale: "`!` hides exactly the null bugs strict mode exists to catch."
+    severity: warning
+    check: { eslint: ["@typescript-eslint/no-non-null-assertion"] }
+    status: active
+
+  - id: ts.strict-mode
+    title: Strict compiler settings
+    description: 'tsconfig keeps "strict": true.'
+    rationale: Turning strict off quietly lowers checking for the whole project.
+    severity: block
+    check: { cmd: "node -e \"process.exit(require('./tsconfig.json').compilerOptions.strict===true?0:1)\"" }
+    status: active

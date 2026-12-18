@@ -1,0 +1,49 @@
+# Forge default standards for Go. Repos override this in .forge/standards/go.yaml.
+language: go
+version: 0.1.0
+files: ["**/*.go"]
+
+toolchain:
+  go: "1.23"
+  staticcheck: "2024.1"
+
+checks:
+  build:     { cmd: "go build ./...", required: true }
+  typecheck: { tool: go-vet }
+  lint:      { tool: staticcheck }
+  format:    { tool: gofmt }
+  tests:     { cmd: "go test -race ./...", required: true }
+
+rules:
+  - id: go.errors-checked
+    title: Check every error
+    description: Never ignore a returned error.
+    rationale: Ignored errors turn failures into silent data corruption.
+    severity: error
+    check: { golangci: [errcheck] }
+    status: active
+
+  - id: go.no-panic-in-library
+    title: No panic in library code
+    description: Return errors; panic only in main or for true invariants.
+    rationale: A panic in a library takes down every caller.
+    severity: error
+    check: { ast_grep: "panic($$$)" }
+    paths: ["internal/**", "pkg/**"]
+    status: active
+
+  - id: go.context-first
+    title: Context is the first parameter
+    description: Functions that take a context.Context take it first.
+    rationale: Consistent cancellation and deadlines across the codebase.
+    severity: warning
+    check: { golangci: [revive:context-as-argument] }
+    status: active
+
+  - id: go.race-free
+    title: Tests pass with the race detector
+    description: Tests run with -race.
+    rationale: Data races are undefined behavior and rarely show up without it.
+    severity: block
+    check: { cmd: "go test -race ./..." }
+    status: active

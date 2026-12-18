@@ -1,0 +1,68 @@
+# Forge default standards for C++. Repos override this in .forge/standards/cpp.yaml.
+# Every rule says why it exists; review the rationale, not just the rule.
+language: cpp
+version: 0.1.0
+files: ["**/*.cc", "**/*.cpp", "**/*.cxx", "**/*.h", "**/*.hpp"]
+
+toolchain:
+  compiler: clang-17
+  std: c++17                      # highest standard allowed; lower it per repo (e.g. c++14)
+
+checks:
+  build:     { cmd: "cmake --build build", required: true }
+  typecheck: { tool: clang, flags: ["-std=c++17", "-Wall", "-Wextra", "-Werror"] }
+  lint:      { tool: clang-tidy, config: .clang-tidy }
+  format:    { tool: clang-format }
+  tests:     { cmd: "ctest --output-on-failure", required: true }
+
+rules:
+  - id: cpp.no-raw-new-delete
+    title: No raw new/delete
+    description: Own memory with std::unique_ptr, std::make_unique or containers.
+    rationale: Raw ownership causes leaks and double frees.
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-owning-memory] }
+    status: active
+
+  - id: cpp.no-c-style-casts
+    title: No C-style casts
+    description: Use static_cast, const_cast or reinterpret_cast so the intent is visible.
+    rationale: C-style casts silently pick the most dangerous conversion.
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-pro-type-cstyle-cast] }
+    status: active
+
+  - id: cpp.use-nullptr
+    title: Use nullptr
+    description: Use nullptr, never NULL or 0, for null pointers.
+    rationale: Avoids overload ambiguity between integers and pointers.
+    severity: warning
+    check: { clang_tidy: [modernize-use-nullptr] }
+    status: active
+
+  - id: cpp.use-override
+    title: Mark overrides
+    description: Mark overriding virtual functions with override.
+    rationale: The compiler then catches signature drift in base classes.
+    severity: warning
+    check: { clang_tidy: [modernize-use-override] }
+    status: active
+
+  - id: cpp.no-using-namespace-in-headers
+    title: No using-directives in headers
+    description: Don't put `using namespace` in header files.
+    rationale: It leaks names into every file that includes the header.
+    severity: error
+    check: { clang_tidy: [google-build-using-namespace] }
+    paths: ["**/*.h", "**/*.hpp"]
+    status: active
+
+  - id: cpp.no-threads
+    title: No raw threads
+    description: Don't create threads directly; use the platform task scheduler.
+    rationale: Example of a project rule; enable it where scheduling must be deterministic.
+    severity: block
+    check:
+      banned_includes: ["<thread>", "<future>", "<pthread.h>"]
+      banned_symbols: ["std::thread", "std::jthread", "std::async", "pthread_create"]
+    status: disabled
