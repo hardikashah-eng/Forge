@@ -90,9 +90,20 @@ Changes that stop tests from running, or from failing the build, without touchin
 
 Each costs `test_bypass` (40). An undeclared bypass is gated by `on_test_bypass` (block by default). A PR can declare it with a `Forge-Test-Change: <reason>` git trailer; then it is still scored, and gated at review.
 
+## Test evidence
+
+When the gate supplies test evidence (`forge tests run`, in a sandbox job), tests are judged as follows.
+
+- **What runs.** The PR's code runs with the target branch's version of every test that exists there, plus its test-runner configuration. Tests the PR adds also run.
+- **Failures.** A test that fails at the head but not at the merge base costs `test_failure` (25, defect).
+- **Tests that don't run.** A trusted test that exists at both base and head but wasn't run costs `test_integrity` (20).
+- **No results.** If the tests could not run at all, or produced no results, that is a check that couldn't run (`on_check_error`).
+- **Untrusted evidence.** Evidence produced without isolation is incomplete evidence (`on_untrusted_test_evidence`).
+- **Missing evidence.** No evidence at all is incomplete evidence only when the policy requires it (`require_test_evidence`).
+
 ## Gates
 
-- **Block:** a broken `block` rule; a check that can't run (`on_check_error`); a tool at a version other than its pin (`on_toolchain_mismatch`); an undeclared test bypass (`on_test_bypass`).
+- **Block:** a new test failure (`on_test_failure`); a broken `block` rule; a check that can't run (`on_check_error`); a tool at a version other than its pin (`on_toolchain_mismatch`); an undeclared test bypass (`on_test_bypass`).
 - **Review:** a score below `review_below` (80 by default); any test-integrity finding (`on_test_integrity`); a declared test bypass; checks that need a sandbox run (`on_sandbox_required`); changed code in a language Forge can't score (`on_unscored_language`).
 - Missing dependencies are listed as incomplete evidence (`on_dependency_gap`, pass by default).
 
