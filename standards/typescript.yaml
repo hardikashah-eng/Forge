@@ -41,7 +41,7 @@ rules:
 
   - id: ts.strict-mode
     title: Strict compiler settings
-    description: tsconfig keeps "strict": true.
+    description: 'tsconfig keeps "strict": true.'
     rationale: Turning strict off quietly lowers checking for the whole project.
     severity: block
     check: { cmd: "node -e \"process.exit(require('./tsconfig.json').compilerOptions.strict===true?0:1)\"" }
