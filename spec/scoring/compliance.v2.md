@@ -96,6 +96,7 @@ When the gate supplies test evidence (`forge tests run`, in a sandbox job), test
 
 - **What runs.** The PR's code runs with the target branch's version of every test that exists there, plus its test-runner configuration. Tests the PR adds also run.
 - **Failures.** A test that fails at the head but not at the merge base costs `test_failure` (25, defect).
+- **Changed expectations.** If the failing test is the target branch's version of a test the PR edited, the PR changed what the test expects. That costs `test_integrity` (20) and goes to review (`on_test_integrity`), so a human confirms the new expectation.
 - **Tests that don't run.** A trusted test that exists at both base and head but wasn't run costs `test_integrity` (20).
 - **No results.** If the tests could not run at all, or produced no results, that is a check that couldn't run (`on_check_error`).
 - **Untrusted evidence.** Evidence produced without isolation is incomplete evidence (`on_untrusted_test_evidence`).
