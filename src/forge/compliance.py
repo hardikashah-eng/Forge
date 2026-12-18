@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, bypass, globs, rulecheck
+from forge import __version__, bypass, globs, rulecheck, testrun
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import check_tests
@@ -317,7 +317,9 @@ def _score_language(
     )
     new += [_classify(f, standards) for f in integrity]
     if evidence is not None:
-        new += [_classify(f, standards) for f in _test_findings(language, evidence, out)]
+        weakened = {testrun.normalize(f.snippet) for f in integrity}
+        test_findings = _test_findings(language, evidence, out, weakened)
+        new += [_classify(f, standards) for f in test_findings]
     elif policy.gate.require_test_evidence:
         out.test_evidence_problems.append("no trusted test evidence was supplied")
 
@@ -369,7 +371,9 @@ def _evidence_for(ctx: Context) -> Evidence | None:
     return ev
 
 
-def _test_findings(language: str, evidence: Evidence, out: LanguageResult) -> list[Finding]:
+def _test_findings(
+    language: str, evidence: Evidence, out: LanguageResult, weakened: set[str]
+) -> list[Finding]:
     """New test failures, and trusted tests that stopped running, from test evidence."""
     base, head = evidence.runs_for(language)
     if head is None:
@@ -391,10 +395,27 @@ def _test_findings(language: str, evidence: Evidence, out: LanguageResult) -> li
     base_ran = {r.name for r in base.results if r.outcome != "skipped"} if base else set()
     findings: list[Finding] = []
     seen: set[str] = set()
+    edited = set(head.edited_tests)
     for r in head.results:
         if r.outcome != "failed" or r.name in base_failed or r.name in seen:
             continue
         seen.add(r.name)
+        if r.name in weakened:
+            findings.append(
+                Finding(kind="test", tool=head.tool or "tests", code="test-failed", path="",
+                        line=0, snippet=r.name,
+                        message=f"the target branch's version of {r.name} fails, and this PR "
+                        "weakened that test")
+            )  # fmt: skip
+            continue
+        if r.name in edited:
+            findings.append(
+                Finding(kind="integrity", tool="forge-tests", code="test-expectation-changed",
+                        path="", line=0, snippet=r.name,
+                        message=f"the target branch's version of {r.name} fails; this PR "
+                        "edited that test, so confirm the new expectation")
+            )  # fmt: skip
+            continue
         new = r.name not in base_ran
         findings.append(
             Finding(kind="test", tool=head.tool or "tests", code="test-failed", path="", line=0,

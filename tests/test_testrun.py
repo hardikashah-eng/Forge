@@ -137,3 +137,17 @@ def test_sandbox_user_isolation(tmp_path: Path) -> None:
     assert head_run.isolation == "user"
     assert head_run.ran, head_run.error
     assert "failed" in {r.outcome for r in head_run.results}
+
+
+def test_an_edited_test_that_fails_is_a_changed_expectation(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    base = _commit(repo, {"lib.py": LIB, "tests/test_lib.py": TEST}, "base")
+    doubled = "def add(a: int, b: int) -> int:\n    return 2 * (a + b)\n"
+    new_test = TEST.replace("== 4", "== 8")
+    head = _commit(repo, {"lib.py": doubled, "tests/test_lib.py": new_test}, "head")
+    evidence = _evidence(repo, base, head)
+    verdict = compliance.check(repo, base, head, test_evidence=evidence)
+    codes = {s.finding.code for r in verdict.languages for s in r.new}
+    assert "test-expectation-changed" in codes
+    assert "test-failed" not in codes
+    assert verdict.gate == "review"

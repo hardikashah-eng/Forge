@@ -97,6 +97,7 @@ class Run(BaseModel):
     error: str | None = None
     results: list[TestOutcome] = Field(default_factory=list)
     trusted_tests: list[str] = Field(default_factory=list)  # test names from the base
+    edited_tests: list[str] = Field(default_factory=list)  # in trusted files the PR edited
     restored: list[str] = Field(default_factory=list)  # files taken from the target branch
     ignored: list[str] = Field(default_factory=list)  # PR-only runner config left out
     seconds: float = 0
@@ -176,6 +177,17 @@ def prepare(
     for rel in ignored:
         (dest / rel).unlink()
     return sorted(restored), ignored
+
+
+def tests_in(base_tree: Path, files: list[str]) -> list[str]:
+    """Names of the tests defined in these base-tree files."""
+    names: set[str] = set()
+    for rel in files:
+        path = base_tree / rel
+        module = codemodel.parse(rel, path.read_text(errors="replace")) if path.is_file() else None
+        if module is not None:
+            names |= {normalize(t.name) for t in module.tests}
+    return sorted(names)
 
 
 def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
@@ -408,8 +420,10 @@ def collect(
                                  sandbox, work))  # fmt: skip
             head_copy = work / f"{language}-head-tree"
             restored, ignored = prepare(base_tree, head_tree, head_copy, standards)
-            runs.append(run_tree(language, "head", head_copy, trusted, restored, ignored,
-                                 standards, sandbox, work))  # fmt: skip
+            head_run = run_tree(language, "head", head_copy, trusted, restored, ignored,
+                                standards, sandbox, work)  # fmt: skip
+            head_run.edited_tests = tests_in(base_tree, restored)
+            runs.append(head_run)
         if sandbox_user:  # give the scratch space back so it can be removed
             subprocess.run(["sudo", "-n", "chown", "-R", f"{os.getuid()}", tmp], check=False)
     evidence = Evidence(base=base_sha, head=head_sha, policy_revision=policy_sha, runs=runs)

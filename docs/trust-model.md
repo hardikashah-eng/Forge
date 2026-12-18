@@ -71,6 +71,8 @@ find  ─▶ tests (sandbox user, contents:read) ─▶ score (read-only, never 
 | Finding | Points | Gate |
 |---|---|---|
 | A test fails at the head but passes, or doesn't exist, at the base | 25 | Block (`on_test_failure`) |
+| The target branch's version of a test the PR **edited** fails (the PR changed the expectation) | 20 | Review (`on_test_integrity`) |
+| …and the PR **weakened** that test (fewer, trivial or skipped assertions) | 25 | Block: a weaker test is hiding a broken change |
 | A test that ran at the base didn't run at the head | 20 | Review (`on_test_integrity`) |
 | The tests couldn't run, or produced no results | — | Block (`on_check_error`) |
 | The tests ran without the sandbox user, e.g. a local `run_tests` from an agent | — | Review (`on_untrusted_test_evidence`) |
