@@ -15,6 +15,7 @@ from forge.dimensions import (
     DimensionResult,
     Item,
     Signal,
+    _langs,
     norm,
     round_half_up,
 )
@@ -42,8 +43,8 @@ class Risk(Dimension):
     id = "risk"
     title = "Risk"
     order = 10
-    spec_file = "scoring/risk.v1.md"
-    spec_sha256 = "5609f4ebb4dd8f76feff49083e822d5cb884996cc0936c48aa8f2e41b46c6525"
+    spec_file = "scoring/risk.v2.md"
+    spec_sha256 = "8e9f9dadbac0773542c13a4119e282cd80123c79f83c86a919f48b48f44bfe51"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
@@ -52,7 +53,8 @@ class Risk(Dimension):
                      ".js", ".java", ".proto", ".sql")  # fmt: skip
         files = [
             p for p in ctx.changed + ctx.deleted
-            if not ctx.is_test(p) and (p.endswith(code_like) or globs.match_any(p, build_paths))
+            if not ctx.is_test(p) and not _langs.is_test_file(ctx, p)
+            and (p.endswith(code_like) or globs.match_any(p, build_paths))
         ]  # fmt: skip
         if not files:
             return result
@@ -60,6 +62,8 @@ class Risk(Dimension):
         history = _History(ctx, re.compile(str(spec.params["bugfix_pattern"]), re.IGNORECASE))
         refs, test_refs = self._references(ctx)
         concurrency = set(spec.params["concurrency_modules"])
+        other_concurrency = {k: list(v) for k, v in spec.params["concurrency_imports"].items()}
+        other_refs: tuple[dict[str, dict[str, set[str]]], dict[str, set[str]]] | None = None
 
         units: list[_Unit] = []
         for path in sorted(files):
@@ -76,6 +80,11 @@ class Risk(Dimension):
                 units += self._python_units(
                     ctx, path, c, file_raw, build, added, removed, refs, test_refs, concurrency
                 )
+            elif _langs.language(path):
+                if other_refs is None:
+                    other_refs = _langs.references(ctx, ctx.head_tree)
+                units += self._other_units(ctx, path, c, file_raw, build, added, removed,
+                                           other_refs, other_concurrency)  # fmt: skip
             else:
                 name = path.rsplit("/", 1)[-1].split(".")[0]
                 units.append(
@@ -171,6 +180,53 @@ class Risk(Dimension):
                 _Unit(path, module or path, 1, len(added) + len(removed), c,
                       {**file_raw, "fan_in": float(len(refs.get(module.rsplit(".", 1)[-1], set()))),
                        "test_gap": 0.0 if module.rsplit(".", 1)[-1] in test_refs else 1.0,
+                       "change_type": max(build, 1.0 if uses_concurrency else 0.0)})
+            )  # fmt: skip
+        return units
+
+    def _other_units(
+        self, ctx: Context, path: str, c: Fraction, file_raw: dict[str, float], build: float,
+        added: set[int], removed: set[int],
+        refs: tuple[dict[str, dict[str, set[str]]], dict[str, set[str]]],
+        concurrency: dict[str, list[str]],
+    ) -> list[_Unit]:  # fmt: skip
+        """Go, Rust, TypeScript and C++: one unit per touched function, as for Python."""
+        lang = _langs.language(path) or ""
+        names, test_names = refs[0].get(lang, {}), refs[1].get(lang, set())
+        head = _langs.module(ctx, "head", path)
+        base = _langs.module(ctx, "base", path)
+        markers = concurrency.get(lang, [])
+        uses_concurrency = any(
+            imp == m or imp.startswith((m + "/", m + "::")) or imp.strip("<>\"") == m.strip("<>")
+            for mod in (head, base) if mod is not None
+            for imp in mod.imports for m in markers
+        )  # fmt: skip
+        base_fns = {f.qualname: f for f in _langs.production_functions(base)} if base else {}
+        head_fns = {f.qualname: f for f in _langs.production_functions(head)} if head else {}
+        units: list[_Unit] = []
+        for qualname in sorted(set(base_fns) | set(head_fns)):
+            new, old = head_fns.get(qualname), base_fns.get(qualname)
+            touched = (new is not None and new.touches(added)) or (
+                old is not None and old.touches(removed)
+            )
+            fn = new or old
+            if not touched or fn is None:
+                continue
+            lines = sum(1 for n in added if new and new.start <= n <= new.end)
+            lines += sum(1 for n in removed if old and old.start <= n <= old.end)
+            signature = 0.5 if new and old and new.params != old.params else 0.0
+            change = max(build, 1.0 if uses_concurrency else 0.0, signature)
+            units.append(
+                _Unit(path, qualname, fn.start, lines, c,
+                      {**file_raw, "fan_in": float(len(names.get(fn.name, set()) - {path})),
+                       "test_gap": 0.0 if fn.name in test_names else 1.0, "change_type": change})
+            )  # fmt: skip
+        if not units and (added or removed):  # declarations, imports, top-level code
+            stem = path.rsplit("/", 1)[-1].split(".")[0]
+            units.append(
+                _Unit(path, path, 1, len(added) + len(removed), c,
+                      {**file_raw, "fan_in": float(len(names.get(stem, set()) - {path})),
+                       "test_gap": 0.0 if stem in test_names else 1.0,
                        "change_type": max(build, 1.0 if uses_concurrency else 0.0)})
             )  # fmt: skip
         return units

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from forge import __version__
+from forge import __version__, codemodel
 from forge.context import Context, open_context
 from forge.dimensions import DimensionResult, registry, worst
 from forge.policy import GateLevel
@@ -50,6 +50,7 @@ def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:
         "policy": ctx.policy.model_dump(mode="json"),
         "dimensions": [r.model_dump(mode="json") for r in results],
         "gate": gate,
+        "parsers": codemodel.grammar_versions(),  # parsing is part of what was measured
     }
     fingerprint = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

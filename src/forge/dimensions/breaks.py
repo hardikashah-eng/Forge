@@ -9,7 +9,7 @@ import yaml
 
 from forge import globs, pyast
 from forge.context import Context
-from forge.dimensions import Dimension, DimensionResult, Item, Signal, round_half_up
+from forge.dimensions import Dimension, DimensionResult, Item, Signal, _langs, round_half_up
 from forge.spec import Spec
 
 
@@ -47,8 +47,8 @@ class Breaks(Dimension):
     id = "breaks"
     title = "Breaks"
     order = 20
-    spec_file = "scoring/breaks.v1.md"
-    spec_sha256 = "48ce5d22d796b9497b585f600cb2c4e25400c0496282d9674140dcd34896686a"
+    spec_file = "scoring/breaks.v2.md"
+    spec_sha256 = "33aa54227589d80f2c2af3cd49f4eaf00663f500f14c1a218384e1c31bda1dc7"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
@@ -56,7 +56,8 @@ class Breaks(Dimension):
             p for p in ctx.changed_in("python") + ctx.deleted_in("python") if not ctx.is_test(p)
         ]
         files = [p for p in files if ctx.exists_in_base(p)]
-        if not files:
+        other = [p for p in _langs.changed(ctx, include_deleted=True) if ctx.exists_in_base(p)]
+        if not files and not other:
             return result
         points = {k: int(v) for k, v in spec.params["points"].items()}
         default_c = float(spec.params["default_criticality"])
@@ -97,6 +98,8 @@ class Breaks(Dimension):
                 result.items.append(
                     Item(signal=kind, path=path, line=getattr(node, "lineno", 0), message=message)
                 )
+        if other:
+            weighted += self._other_languages(ctx, other, points, default_c, counts, result)
         result.signals = [
             Signal(id=k, label=k.replace("_", " "), raw=float(n), good=0, bad=0, weight=0,
                    points=float(n * points[k]))
@@ -117,6 +120,49 @@ class Breaks(Dimension):
             result.gate = "review"
             result.reasons.append(f"{soft} public API change(s) with no callers in this repo")
         return result
+
+    def _other_languages(
+        self, ctx: Context, files: list[str], points: dict[str, int], default_c: float,
+        counts: dict[str, int], result: DimensionResult,
+    ) -> Fraction:  # fmt: skip
+        """Go, Rust, TypeScript, C++: public functions and methods removed, or changed so
+        existing calls break (a parameter removed or a new required one), with callers
+        elsewhere in the same language counting as used."""
+        refs, _ = _langs.references(ctx, ctx.head_tree, skip=set(ctx.changed))
+        weighted = Fraction(0)
+        for path in sorted(files):
+            lang = _langs.language(path)
+            base = _langs.module(ctx, "base", path)
+            if base is None or lang is None:
+                continue
+            head = _langs.module(ctx, "head", path)
+            old_api = base.public()
+            new_api = head.public() if head else {}
+            c = criticality(ctx, path, default_c)
+            for name, func in sorted(old_api.items()):
+                if base.in_test(func):
+                    continue
+                used = refs[lang].get(func.name, set()) - {path}
+                where = f" (used in {sorted(used)[0]})" if used else ""
+                after = new_api.get(name)
+                if after is None:
+                    kind = "removed_used" if used else "removed_unused"
+                    message = f"public {name} was removed{where}"
+                else:
+                    removed = [p for p in func.params if p not in after.params]
+                    added_required = [p for p in after.required if p not in func.params]
+                    if not removed and not added_required:
+                        continue
+                    kind = "signature_used" if used else "signature_unused"
+                    change = ", ".join(
+                        [f"removed parameter {p}" for p in removed]
+                        + [f"new required parameter {p}" for p in added_required]
+                    )
+                    message = f"{name}: {change}{where}"
+                counts[kind] += 1
+                weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
+                result.items.append(Item(signal=kind, path=path, line=func.start, message=message))
+        return weighted
 
     def _references(self, ctx: Context) -> dict[str, set[str]]:
         refs: dict[str, set[str]] = {}

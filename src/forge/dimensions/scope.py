@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ast
 
-from forge import globs, pyast
+from forge import codemodel, globs, pyast
 from forge.context import Context
-from forge.dimensions import Dimension, DimensionResult, Item, combine, signal
+from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
 
 
@@ -23,8 +23,8 @@ class Scope(Dimension):
     id = "scope"
     title = "Scope"
     order = 80
-    spec_file = "scoring/scope.v1.md"
-    spec_sha256 = "fcb5c77c28590e96d715268f08a0f01995a8a2f819d0723b137c98fcb916aca8"
+    spec_file = "scoring/scope.v2.md"
+    spec_sha256 = "8b894318251cde8c2a09ebb15ba91e61996be48700cf82807ea776026a3cbd41"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
@@ -51,6 +51,8 @@ class Scope(Dimension):
                 continue
             if path.endswith(".py"):
                 incidental += self._formatting_only(ctx, path, added, removed, result)
+            elif _langs.language(path):
+                incidental += self._same_tokens(ctx, path, added, removed, result)
 
         if declared:
             spread = len({a for a in areas if not any(globs.match(a + "/x", g) for g in declared)})
@@ -109,6 +111,45 @@ class Scope(Dimension):
             )  # fmt: skip
         return count
 
+    def _same_tokens(
+        self, ctx: Context, path: str, added: set[int], removed: set[int], result: DimensionResult
+    ) -> int:
+        """Go, Rust, TypeScript, C++: a change that leaves the code's tokens identical (only
+        whitespace, comments or layout moved) changes no behavior."""
+        base_text, head_text = ctx.read("base", path), ctx.read("head", path)
+        if base_text is None or head_text is None:
+            return 0
+
+        def toks(text: str, lo: int = 0, hi: int = 1 << 30) -> list[str]:
+            return [t for t, line in codemodel.tokens(path, text, False) if lo <= line <= hi]
+
+        if toks(base_text) == toks(head_text):
+            result.items.append(
+                Item(signal="fluff", path=path,
+                     message="formatting or comments only: no change in behavior")
+            )  # fmt: skip
+            return len(added) + len(removed)
+        base_mod = _langs.module(ctx, "base", path)
+        head_mod = _langs.module(ctx, "head", path)
+        if base_mod is None or head_mod is None:
+            return 0
+        base_funcs = {f.qualname: f for f in base_mod.functions}
+        count = 0
+        for func in head_mod.functions:
+            prior = base_funcs.get(func.qualname)
+            if prior is None or not func.touches(added):
+                continue
+            if toks(head_text, func.start, func.end) != toks(base_text, prior.start, prior.end):
+                continue
+            lines = sum(1 for n in added if func.start <= n <= func.end)
+            lines += sum(1 for n in removed if prior.start <= n <= prior.end)
+            count += lines
+            result.items.append(
+                Item(signal="fluff", path=path, line=func.start,
+                     message=f"{func.qualname}: {lines} lines reformatted, behavior unchanged")
+            )  # fmt: skip
+        return count
+
     def _size_ratio(
         self, ctx: Context, spec: Spec, changed_lines: int, suffixes: tuple[str, ...]
     ) -> tuple[float | None, str]:
@@ -151,7 +192,8 @@ class Scope(Dimension):
                 if fn.name.startswith("__") and fn.name.endswith("__"):
                     continue
                 new_fns.append((path, fn))
-        if not new_fns:
+        other = self._new_functions_other(ctx)
+        if not new_fns and not other:
             return None, "no new functions"
         references: dict[str, int] = {}
         for file in sorted(ctx.head_tree.rglob("*.py")):
@@ -176,4 +218,45 @@ class Scope(Dimension):
                     Item(signal="dead", path=path, line=fn.start,
                          message=f"new {fn.qualname} is not used anywhere")
                 )  # fmt: skip
-        return dead / len(new_fns), f"{dead} of {len(new_fns)} new functions unused"
+        if other:
+            refs, _ = _langs.references(ctx, ctx.head_tree)
+            for path, lang, func in other:
+                own = refs[lang].get(func.name, set())
+                if not own - {path} and not self._used_in_own_file(ctx, path, func):
+                    dead += 1
+                    result.items.append(
+                        Item(signal="dead", path=path, line=func.start,
+                             message=f"new {func.qualname} is not used anywhere")
+                    )  # fmt: skip
+        total = len(new_fns) + len(other)
+        return dead / total, f"{dead} of {total} new functions unused"
+
+    def _new_functions_other(self, ctx: Context) -> list[tuple[str, str, codemodel.Function]]:
+        """New functions in Go, Rust, TypeScript and C++ files, minus entry points and
+        functions a framework calls by convention."""
+        entry = {"main", "init", "new", "default", "drop", "fmt", "constructor", "render"}
+        out = []
+        for path in _langs.changed(ctx):
+            head = _langs.module(ctx, "head", path)
+            lang = _langs.language(path)
+            if head is None or lang is None:
+                continue
+            base = _langs.module(ctx, "base", path)
+            old = {f.qualname for f in base.functions} if base else set()
+            for func in _langs.production_functions(head):
+                if func.qualname in old or func.decorated or func.name.lower() in entry:
+                    continue
+                if func.name.startswith(("Test", "Benchmark", "Example", "Fuzz")) and (
+                    lang == "go"
+                ):
+                    continue
+                out.append((path, lang, func))
+        return out
+
+    def _used_in_own_file(self, ctx: Context, path: str, func: codemodel.Function) -> bool:
+        """Called somewhere in its own file, outside its own body."""
+        text = ctx.read("head", path) or ""
+        return any(
+            name == func.name and not func.start <= line <= func.end
+            for name, line in codemodel.tokens(path, text, False)
+        )
