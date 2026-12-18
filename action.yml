@@ -1,7 +1,11 @@
+# Use this action from a pull_request_target workflow, pinned to a release commit
+# (hardikashah-eng/forge@<sha>), with the TARGET branch checked out and the PR head
+# fetched as data. See .github/workflows/forge-gate.yml for the full pattern.
 name: Forge compliance
 description: >-
-  Score the lint, type and format failures a pull request introduces, per language,
-  against the repo's reviewed standards, and fail the check when the gate is reached.
+  Score the lint, type, format and test-integrity failures a pull request introduces,
+  per language, against the target branch's reviewed standards, and fail the check when
+  the gate is reached.
 branding:
   icon: shield
   color: orange
@@ -12,6 +16,9 @@ inputs:
   head:
     description: Head revision (defaults to the pull request head).
     default: ${{ github.event.pull_request.head.sha }}
+  policy-ref:
+    description: Trusted revision whose .forge/ policy applies (defaults to base).
+    default: ""
   fail-on:
     description: Fail the job at this gate level (block, review or never).
     default: block
@@ -47,11 +54,16 @@ runs:
         FORGE_BASE: ${{ inputs.base }}
         FORGE_HEAD: ${{ inputs.head }}
         FORGE_FAIL_ON: ${{ inputs.fail-on }}
+        FORGE_POLICY_REF: ${{ inputs.policy-ref }}
         FORGE_REVIEW_BELOW: ${{ inputs.review-below }}
         FORGE_COMMENT: ${{ inputs.comment }}
         FORGE_PR: ${{ github.event.pull_request.number }}
         FORGE_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
+        policy_args=()
+        if [ -n "$FORGE_POLICY_REF" ]; then
+          policy_args=(--policy-ref "$FORGE_POLICY_REF")
+        fi
         comment_args=()
         if [ "$FORGE_COMMENT" = "true" ] && [ -n "$FORGE_PR" ]; then
           comment_args=(--comment-pr "$FORGE_PR")
@@ -59,7 +71,7 @@ runs:
         set +e
         forge check --base "$FORGE_BASE" --head "$FORGE_HEAD" \
           --fail-on "$FORGE_FAIL_ON" --review-below "$FORGE_REVIEW_BELOW" \
-          "${comment_args[@]}" --json > forge-verdict.json
+          "${policy_args[@]}" "${comment_args[@]}" --json > forge-verdict.json
         status=$?
         set -e
         python - <<'PY'

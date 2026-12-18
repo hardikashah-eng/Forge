@@ -1,0 +1,60 @@
+# The Forge gate runs from the TARGET branch, never from the pull request.
+#
+# pull_request_target uses this workflow file, the Forge code and the .forge/ policy as
+# they are on the target branch, so a PR (or the agent that wrote it) can't edit the
+# gate to approve itself. The PR head is fetched as data only: Forge exports it with
+# `git archive` and runs pinned linters and type checkers on it, which never execute or
+# import its code. No secrets are used; the token can only read code and comment.
+#
+# Make "Forge compliance gate" a required status check on main, and protect .github/,
+# .forge/, standards/ and src/forge/ with CODEOWNERS.
+name: Forge gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write # post the scorecard on the PR
+
+concurrency:
+  group: forge-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  forge-gate:
+    name: Forge compliance gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the trusted target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+
+      - name: Fetch the PR head as data only
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/forge/pr-head"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Forge from the target branch
+        run: python -m pip install --quiet .
+
+      - name: Score and enforce
+        env:
+          FORGE_GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          forge check \
+            --base "origin/${BASE_REF}" \
+            --head refs/forge/pr-head \
+            --policy-ref "origin/${BASE_REF}" \
+            --fail-on block \
+            --comment-pr "${PR}" \
+            --markdown-out "$GITHUB_STEP_SUMMARY"

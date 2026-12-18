@@ -35,6 +35,32 @@ class CheckSpec(BaseModel):
     per_file_ignores: dict[str, list[str]] = Field(default_factory=dict)
 
 
+Tier = Literal["defect", "hygiene", "cosmetic", "evidence"]
+
+
+class Tiers(BaseModel):
+    """How much a finding matters, by code prefix. The longest matching prefix wins."""
+
+    cosmetic: list[str] = Field(default_factory=list)
+    hygiene: list[str] = Field(default_factory=list)
+    defect: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+
+    def classify(self, code: str, default: Tier) -> Tier:
+        best: tuple[int, Tier] = (-1, default)
+        for tier in ("cosmetic", "hygiene", "defect", "evidence"):
+            for prefix in getattr(self, tier):
+                if code.startswith(prefix) and len(prefix) > best[0]:
+                    best = (len(prefix), tier)
+        return best[1]
+
+
+class TestsSpec(BaseModel):
+    """Which files are tests, for test-integrity checks."""
+
+    paths: list[str] = Field(default_factory=list)
+
+
 class Rule(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -73,6 +99,8 @@ class Standards(BaseModel):
     toolchain: dict[str, str] = Field(default_factory=dict)
     checks: dict[str, CheckSpec] = Field(default_factory=dict)
     penalties: dict[str, int] = Field(default_factory=dict)
+    tiers: Tiers = Field(default_factory=Tiers)
+    tests: TestsSpec = Field(default_factory=TestsSpec)
     rules: list[Rule] = Field(default_factory=list)
 
     def active_rules(self) -> list[Rule]:
@@ -111,7 +139,7 @@ def _sha(data: bytes) -> str:
 
 def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
-    for key in ("toolchain", "penalties"):
+    for key in ("toolchain", "penalties", "tiers", "tests"):
         if key in override:
             merged[key] = {**base.get(key, {}), **override[key]}
     if "checks" in override:

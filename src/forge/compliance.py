@@ -1,7 +1,22 @@
-"""The Compliance dimension: new lint, type and format failures cost points, per language.
+"""The Compliance dimension: new lint, type, format and test-integrity failures cost points.
 
-Score per language = max(0, 100 - sum of penalties for findings the PR introduces).
-The PR's Compliance score is the lowest language score. See docs/compliance.md.
+Per language::
+
+    score = max(0, 100 - min(cosmetic, cap) - min(hygiene, cap) - defects)
+
+and the PR's Compliance score is the lowest language score. Findings are weighed by tier
+(defect, hygiene, cosmetic) so style noise can't drown out real problems, and anything
+Forge could not verify (unscored language, wrong tool version, a check that failed to
+run) is reported as incomplete evidence and gated by policy, never silently passed.
+
+Trust rules:
+
+- Standards and policy come from the **policy revision** (the tip of the target branch),
+  never from the PR, so a PR can't relax the rules it is judged by.
+- Findings are compared against the **merge base**, so only what the PR adds is charged.
+- Check tools never import code from the PR's tree (see ``runners.python._tool``).
+
+See docs/trust-model.md.
 """
 
 from __future__ import annotations
@@ -15,17 +30,21 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from forge import __version__, gitutil
+from forge import policy as policy_mod
 from forge import standards as std_mod
-from forge.findings import Finding, split_new
+from forge.findings import Finding, Tier, split_new
+from forge.integrity import python_test_integrity
+from forge.policy import GateLevel, Policy
 from forge.runners import get_runner
 from forge.standards import Standards
 
-Gate = Literal["pass", "review", "block"]
-LanguageStatus = Literal["scored", "n/a", "not-supported"]
+Gate = GateLevel
+LanguageStatus = Literal["scored", "incomplete", "not-supported"]
 
 DEFAULT_PENALTIES: dict[str, int] = {
     "build_failure": 100,
     "test_failure": 25,
+    "test_integrity": 20,
     "flaky_test": 5,
     "type_error": 10,
     "rule_block": 40,
@@ -35,9 +54,14 @@ DEFAULT_PENALTIES: dict[str, int] = {
     "lint_warning": 1,
     "rule_info": 0,
     "format_violation": 1,
+    "dependency_gap": 0,
 }
 DEFAULT_REVIEW_BELOW = 80
 _GATE_ORDER: dict[Gate, int] = {"pass": 0, "review": 1, "block": 2}
+_CODE_SUFFIXES = (
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx",
+    ".java", ".kt", ".swift", ".cs", ".rb", ".php", ".scala", ".m", ".mm", ".cu", ".sh",
+)  # fmt: skip
 
 
 class ScoredFinding(BaseModel):
@@ -46,17 +70,28 @@ class ScoredFinding(BaseModel):
     penalty: int
 
 
+class TierTotals(BaseModel):
+    defect: int = 0
+    hygiene: int = 0
+    cosmetic: int = 0
+    hygiene_capped: bool = False
+    cosmetic_capped: bool = False
+
+
 class LanguageResult(BaseModel):
     language: str
     status: LanguageStatus
     score: int | None = None
     files: list[str] = Field(default_factory=list)
     new: list[ScoredFinding] = Field(default_factory=list)
+    evidence_gaps: list[Finding] = Field(default_factory=list)
     preexisting: int = 0
+    tiers: TierTotals = Field(default_factory=TierTotals)
     penalty_total: int = 0
     blocking_rules: list[str] = Field(default_factory=list)
     checks_run: list[str] = Field(default_factory=list)
     checks_not_supported: list[str] = Field(default_factory=list)
+    check_errors: list[str] = Field(default_factory=list)
     problems: list[str] = Field(default_factory=list)
     tool_versions: dict[str, str] = Field(default_factory=dict)
     toolchain_mismatch: list[str] = Field(default_factory=list)
@@ -67,32 +102,51 @@ class Verdict(BaseModel):
     forge_version: str = __version__
     base: str
     head: str
+    policy_revision: str
     score: int | None
     gate: Gate
     reasons: list[str]
+    incomplete_evidence: list[str]
     languages: list[LanguageResult]
     standards_sources: dict[str, str]
     fingerprint: str
 
 
 def _classify(finding: Finding, standards: Standards) -> Finding:
-    """Attach the standards rule a lint or type finding belongs to, if any."""
+    """Attach the standards rule (if any) and the tier a finding belongs to."""
     for rule in standards.active_rules():
         if finding.code in rule.codes_for(finding.tool) and rule.applies_to(finding.path):
+            rule_tier: Tier = "hygiene" if rule.severity in ("warning", "info") else "defect"
             return finding.model_copy(
-                update={"kind": "rule", "rule_id": rule.id, "severity": rule.severity}
+                update={
+                    "kind": "rule",
+                    "rule_id": rule.id,
+                    "severity": rule.severity,
+                    "tier": rule_tier,
+                }
             )
-    return finding
+    tier: Tier
+    if finding.kind == "format":
+        tier = "cosmetic"
+    elif finding.kind == "type":
+        tier = standards.tiers.classify(finding.code, default="defect")
+    elif finding.kind == "integrity":
+        tier = "defect"
+    else:
+        tier = standards.tiers.classify(finding.code, default="hygiene")
+    return finding.model_copy(update={"tier": tier})
 
 
 def _penalty_key(finding: Finding) -> str:
+    if finding.tier == "evidence":
+        return "dependency_gap"
     if finding.kind == "rule":
         return f"rule_{finding.severity}"
-    if finding.kind == "type":
-        return "type_error"
-    if finding.kind == "format":
-        return "format_violation"
-    return "lint_error"
+    return {
+        "type": "type_error",
+        "format": "format_violation",
+        "integrity": "test_integrity",
+    }.get(finding.kind, "lint_error")
 
 
 def _language_of(path: str, loaded: dict[str, Standards]) -> str | None:
@@ -102,72 +156,105 @@ def _language_of(path: str, loaded: dict[str, Standards]) -> str | None:
     return None
 
 
+def _looks_like_code(path: str) -> bool:
+    return path.endswith(_CODE_SUFFIXES)
+
+
 def check(
     repo: Path,
     base: str,
     head: str = "HEAD",
-    review_below: int = DEFAULT_REVIEW_BELOW,
+    policy_ref: str | None = None,
+    review_below: int | None = None,
     use_merge_base: bool = True,
 ) -> Verdict:
-    """Score the Compliance dimension for the change from ``base`` to ``head``."""
+    """Score Compliance for the change from ``base`` to ``head``.
+
+    ``policy_ref`` is the trusted revision whose ``.forge/`` standards and policy apply.
+    It defaults to ``base`` as given (the target branch tip), not the merge base.
+    """
     repo = repo.resolve()
     head_sha = gitutil.resolve(repo, head)
-    base_sha = gitutil.resolve(repo, base)
-    if use_merge_base:
-        base_sha = gitutil.merge_base(repo, base_sha, head_sha)
+    target_sha = gitutil.resolve(repo, base)
+    policy_sha = gitutil.resolve(repo, policy_ref) if policy_ref else target_sha
+    compare_sha = gitutil.merge_base(repo, target_sha, head_sha) if use_merge_base else target_sha
 
     with tempfile.TemporaryDirectory(prefix="forge-") as tmp:
         tmp_path = Path(tmp)
         head_tree = gitutil.export_tree(repo, head_sha, tmp_path / "head")
-        base_tree = gitutil.export_tree(repo, base_sha, tmp_path / "base")
+        base_tree = gitutil.export_tree(repo, compare_sha, tmp_path / "base")
+        policy_tree = (
+            base_tree
+            if policy_sha == compare_sha
+            else gitutil.export_tree(repo, policy_sha, tmp_path / "policy")
+        )
 
-        # Standards come from the base revision, so a PR can't relax the rules it is judged by.
+        loaded_policy = policy_mod.load(policy_tree)
+        policy = loaded_policy.policy
+        if review_below is not None:
+            gate_rules = policy.gate.model_copy(update={"review_below": review_below})
+            policy = policy.model_copy(update={"gate": gate_rules})
+
         loaded: dict[str, Standards] = {}
         sources: dict[str, dict[str, str]] = {}
         for language in std_mod.available_languages():
-            result = std_mod.load(language, base_tree)
+            result = std_mod.load(language, policy_tree)
             loaded[language] = result.standards
             sources[language] = result.sources
 
         by_language: dict[str, list[str]] = {}
-        for path in gitutil.changed_files(repo, base_sha, head_sha):
+        deleted_by_language: dict[str, list[str]] = {}
+        unscored: list[str] = []
+        for path in gitutil.changed_files(repo, compare_sha, head_sha):
             file_language = _language_of(path, loaded)
             if file_language is not None:
                 by_language.setdefault(file_language, []).append(path)
+            elif _looks_like_code(path):
+                unscored.append(path)
+        for path in gitutil.deleted_files(repo, compare_sha, head_sha):
+            file_language = _language_of(path, loaded)
+            if file_language is not None:
+                deleted_by_language.setdefault(file_language, []).append(path)
+                by_language.setdefault(file_language, [])
 
         results = [
             _score_language(
                 language,
                 files,
+                deleted_by_language.get(language, []),
                 loaded[language],
+                policy,
                 repo,
-                base_sha,
-                base_tree,
-                head_tree,
+                compare_sha,
+                (base_tree, head_tree),
                 tmp_path / f"work-{language}",
             )
             for language, files in sorted(by_language.items())
         ]
 
     used_sources = {k: v for r in results for k, v in sources[r.language].items()}
-    return _verdict(base_sha, head_sha, results, used_sources, review_below)
+    if loaded_policy.source:
+        used_sources[".forge/policy.yaml"] = loaded_policy.source
+    return _verdict(compare_sha, head_sha, policy_sha, results, unscored, used_sources, policy)
 
 
 def _score_language(
     language: str,
     files: list[str],
+    deleted: list[str],
     standards: Standards,
+    policy: Policy,
     repo: Path,
     base_sha: str,
-    base_tree: Path,
-    head_tree: Path,
+    trees: tuple[Path, Path],
     work: Path,
 ) -> LanguageResult:
+    base_tree, head_tree = trees
     runner = get_runner(language)
     out = LanguageResult(language=language, status="scored", files=files)
     if runner is None:
         out.status = "not-supported"
-        out.problems.append(f"no {language} runner in Forge {__version__} yet; not scored")
+        out.problems.append(f"Forge {__version__} has no {language} runner yet")
         return out
 
     base_files = [f for f in files if gitutil.exists_at(repo, base_sha, f)]
@@ -180,70 +267,122 @@ def _score_language(
     for tool, version in sorted(head_run.tool_versions.items()):
         pinned = standards.toolchain.get(tool)
         if pinned is not None and pinned != version:
-            out.toolchain_mismatch.append(f"{tool} {version} (standards pin {pinned})")
+            out.toolchain_mismatch.append(f"{tool} {version} ran, standards pin {pinned}")
 
     failed = {**base_run.checks_failed_to_run, **head_run.checks_failed_to_run}
-    if failed:
-        out.status = "n/a"
-        out.problems += [f"{name} could not run: {why}" for name, why in sorted(failed.items())]
-        return out
+    out.check_errors = [f"{name}: {why}" for name, why in sorted(failed.items())]
 
     head_findings = [_classify(f, standards) for f in head_run.findings]
     base_findings = [_classify(f, standards) for f in base_run.findings]
     new, existing = split_new(base_findings, head_findings)
+    if language == "python" and standards.tests.paths:
+        integrity = python_test_integrity(
+            base_tree, head_tree, files, deleted, standards.tests.paths
+        )
+        new += [_classify(f, standards) for f in integrity]
+
+    out.evidence_gaps = [f for f in head_findings if f.tier == "evidence"]
+    new = [f for f in new if f.tier != "evidence"]
 
     penalties = {**DEFAULT_PENALTIES, **standards.penalties}
+    raw = {"defect": 0, "hygiene": 0, "cosmetic": 0}
     for finding in new:
         key = _penalty_key(finding)
         points = penalties.get(key, 0)
         out.new.append(ScoredFinding(finding=finding, penalty_key=key, penalty=points))
+        raw[finding.tier or "hygiene"] += points
         if key == "rule_block" and finding.rule_id:
             out.blocking_rules.append(finding.rule_id)
+
+    caps = policy.caps
+    out.tiers = TierTotals(
+        defect=raw["defect"],
+        hygiene=min(raw["hygiene"], caps.hygiene),
+        cosmetic=min(raw["cosmetic"], caps.cosmetic),
+        hygiene_capped=raw["hygiene"] > caps.hygiene,
+        cosmetic_capped=raw["cosmetic"] > caps.cosmetic,
+    )
     out.preexisting = len(existing)
-    out.penalty_total = sum(s.penalty for s in out.new)
+    out.penalty_total = out.tiers.defect + out.tiers.hygiene + out.tiers.cosmetic
     out.score = max(0, 100 - out.penalty_total)
+    if out.check_errors or out.toolchain_mismatch:
+        out.status = "incomplete"
     return out
 
 
 def _verdict(
     base_sha: str,
     head_sha: str,
+    policy_sha: str,
     results: list[LanguageResult],
+    unscored: list[str],
     sources: dict[str, str],
-    review_below: int,
+    policy: Policy,
 ) -> Verdict:
     gate: Gate = "pass"
     reasons: list[str] = []
+    incomplete: list[str] = []
+    rules = policy.gate
 
     def raise_gate(level: Gate, reason: str) -> None:
         nonlocal gate
         if _GATE_ORDER[level] > _GATE_ORDER[gate]:
             gate = level
-        reasons.append(reason)
+        if level != "pass":
+            reasons.append(reason)
+
+    for r in results:
+        lang = r.language
+        if r.blocking_rules:
+            names = ", ".join(sorted(set(r.blocking_rules)))
+            raise_gate("block", f"{lang}: blocking rule broken ({names})")
+        integrity = [s for s in r.new if s.finding.kind == "integrity"]
+        if integrity:
+            raise_gate(
+                rules.on_test_integrity,
+                f"{lang}: {len(integrity)} test(s) removed, skipped or weakened",
+            )
+        if r.score is not None and r.score < rules.review_below:
+            raise_gate("review", f"{lang}: compliance {r.score} is below {rules.review_below}")
+        if r.status == "not-supported":
+            incomplete.append(f"{lang}: {len(r.files)} changed file(s) not scored")
+            raise_gate(rules.on_unscored_language, f"{lang}: changed files were not scored")
+        incomplete += [f"{lang}: check could not run ({p})" for p in r.check_errors]
+        if r.check_errors:
+            raise_gate(rules.on_check_error, f"{lang}: a required check could not run")
+        incomplete += [f"{lang}: {m}" for m in r.toolchain_mismatch]
+        if r.toolchain_mismatch:
+            raise_gate(
+                rules.on_toolchain_mismatch, f"{lang}: tools differ from the pinned versions"
+            )
+        if r.evidence_gaps:
+            incomplete.append(
+                f"{lang}: {len(r.evidence_gaps)} import(s) the type checker can't see"
+            )
+            raise_gate(rules.on_dependency_gap, f"{lang}: dependencies missing for the type check")
+    if unscored:
+        incomplete.append(f"{len(unscored)} changed code file(s) in languages without standards")
+        raise_gate(rules.on_unscored_language, "changed code in a language Forge does not score")
 
     scores = [r.score for r in results if r.score is not None]
     score = min(scores) if scores else None
-    for r in results:
-        if r.blocking_rules:
-            rules = ", ".join(sorted(set(r.blocking_rules)))
-            raise_gate("block", f"{r.language}: blocking rule broken ({rules})")
-        if r.status == "n/a":
-            raise_gate("review", f"{r.language}: a required check could not run")
-        if r.score is not None and r.score < review_below:
-            raise_gate("review", f"{r.language}: compliance {r.score} is below {review_below}")
     if not reasons:
-        reasons.append(
-            "no new lint, type or format failures"
-            if results
-            else "no code files changed, so there is nothing to score"
-        )
+        if results:
+            reasons.append("no new defects, and nothing Forge could not verify")
+        elif unscored:
+            reasons.append("only unscored languages changed")
+        else:
+            reasons.append("no code files changed, so there is nothing to score")
 
     payload = {
         "forge_version": __version__,
         "base": base_sha,
         "head": head_sha,
+        "policy_revision": policy_sha,
+        "policy": policy.model_dump(mode="json"),
         "standards": sources,
         "results": [r.model_dump(mode="json") for r in results],
+        "unscored": unscored,
         "score": score,
         "gate": gate,
     }
@@ -253,9 +392,11 @@ def _verdict(
     return Verdict(
         base=base_sha,
         head=head_sha,
+        policy_revision=policy_sha,
         score=score,
         gate=gate,
         reasons=reasons,
+        incomplete_evidence=incomplete,
         languages=results,
         standards_sources=sources,
         fingerprint=fingerprint,

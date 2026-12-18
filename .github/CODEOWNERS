@@ -1,0 +1,8 @@
+# Changes to the gate, its policy and the scorer need the owner's review.
+# Enable "Require review from Code Owners" on main for this to be enforced.
+/.github/            @hardikashah-eng
+/.forge/             @hardikashah-eng
+/standards/          @hardikashah-eng
+/action.yml          @hardikashah-eng
+/src/forge/          @hardikashah-eng
+/pyproject.toml      @hardikashah-eng

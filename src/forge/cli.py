@@ -26,7 +26,14 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="compare against --base itself instead of its merge base with --head",
     )
-    chk.add_argument("--review-below", type=int, default=compliance.DEFAULT_REVIEW_BELOW)
+    chk.add_argument(
+        "--policy-ref",
+        help="trusted revision whose .forge/ standards and policy apply "
+        "(default: --base as given, i.e. the target branch tip)",
+    )
+    chk.add_argument(
+        "--review-below", type=int, help="override the policy's review threshold (default 80)"
+    )
     chk.add_argument(
         "--fail-on",
         choices=sorted(_EXIT_ON),
@@ -46,7 +53,26 @@ def _parser() -> argparse.ArgumentParser:
         default=os.environ.get("GITHUB_REPOSITORY"),
         help="owner/repo for --comment-pr (default: $GITHUB_REPOSITORY)",
     )
+    base = sub.add_parser(
+        "baseline", help="Score a project's recent merged PRs N times and check reproducibility"
+    )
+    base.add_argument("urls", nargs="+", help="git URLs of projects to baseline")
+    base.add_argument("--count", type=int, default=20, help="merged PRs per project")
+    base.add_argument("--runs", type=int, default=3, help="times to score each PR")
+    base.add_argument("--out", type=Path, default=Path("baseline"), help="output directory")
     return parser
+
+
+def _baseline(args: argparse.Namespace) -> int:
+    from forge import baseline
+
+    results, report_path = baseline.run(args.urls, args.count, args.runs, args.out)
+    unstable = [r for r in results if not r.reproducible]
+    print(f"forge: scored {len(results)} PRs x{args.runs}; report at {report_path}")
+    if unstable:
+        print(f"forge: {len(unstable)} PR(s) were not reproducible", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _comment(args: argparse.Namespace, text: str) -> None:
@@ -64,11 +90,14 @@ def _comment(args: argparse.Namespace, text: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "baseline":
+        return _baseline(args)
     try:
         verdict = compliance.check(
             args.repo,
             args.base,
             args.head,
+            policy_ref=args.policy_ref,
             review_below=args.review_below,
             use_merge_base=not args.no_merge_base,
         )

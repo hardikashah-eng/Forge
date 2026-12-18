@@ -1,0 +1,74 @@
+# Trust model, anti-gaming and validation
+
+Forge is a governance tool, so it has to be harder to fool than the agents it judges. This page lists what Forge guarantees today, what it doesn't yet, and how the scoring model will be validated against real outcomes.
+
+Status key: ✅ in place · 🟡 partly in place · ⬜ planned (the [roadmap](roadmap.md) says when).
+
+---
+
+## A. A trustworthy enforcement engine
+
+| Requirement | Status | How |
+|---|---|---|
+| Unscored code is never a silent pass | ✅ | Changed code in a language without a runner, or without standards, is listed as **incomplete evidence**. Gate: `on_unscored_language` (default **review**). |
+| Tool-version mismatch can't pass | ✅ | Each tool's version is compared with the standards pin. A mismatch makes the result incomplete. Gate: `on_toolchain_mismatch` (default **block**). |
+| A check that can't run fails closed | ✅ | Gate: `on_check_error` (default **block**). |
+| Isolation from untrusted PR contents | 🟡 | Forge only does static analysis on the PR. The PR tree is exported with `git archive` (with tar's `data` filter, so no links escape). Tools run as `python -E -P -m <tool>`, with a minimal environment and Forge's own config only (`ruff --isolated`, an empty mypy config, so no plugins). A PR that ships its own `mypy/` or `ruff/` package can't replace the tool, and a test proves it. ⬜ Running a PR's **tests** will need a separate sandbox job with no tokens and no network, which reports results to the trusted job as data. |
+| Policy from the latest trusted target branch | ✅ | Standards and `.forge/policy.yaml` are read from `--policy-ref`. This defaults to the target branch tip as given (`origin/main`), not the merge base. Findings are still compared against the merge base, so only what the PR adds is charged. A test covers a policy tightened on `main` after the PR branched. |
+| Agents can't edit the gate to approve themselves | 🟡 | `forge-gate.yml` runs on `pull_request_target`. The workflow file, the Forge code and the policy all come from the target branch, and the PR head is fetched as data only. CODEOWNERS covers `.github/`, `.forge/`, `standards/`, `src/forge/`. ⬜ Turn on branch protection: make **Forge compliance gate** a required check and require code-owner review. That's a repo setting, not code. |
+| Reproducible verdicts | ✅ | Tools are pinned. Every verdict carries a SHA-256 fingerprint over the base, head and policy revisions, the policy, the standards hashes, the tool versions and all findings. Identical inputs give identical fingerprints, checked by tests and by `forge baseline`. |
+
+## B. Calibrated scoring: cosmetic vs incomplete evidence vs real risk
+
+Every finding has a **tier**, set per language in the standards (`tiers:`, longest code prefix wins):
+
+| Tier | Python examples | Effect |
+|---|---|---|
+| **Defect** | type errors, `B` (bugbear), `S` (security), `F` (pyflakes errors), syntax errors, test integrity, `error`/`block` rules | Full penalty, never capped. These drive the gate. |
+| **Hygiene** | unused imports and variables, noisy security heuristics (`S603`, `S607`), `warning`/`info` rules | Capped at **15 points** per language. |
+| **Cosmetic** | formatting, line length, import order, pyupgrade | Capped at **5 points** per language. |
+| **Evidence** | `import-not-found`, `import-untyped` (dependency missing from the scoring environment) | No points. Listed as incomplete evidence; gate `on_dependency_gap` (default pass). |
+
+Hygiene and cosmetic together can cost at most 20 points. Style noise alone can therefore never push a PR below the review threshold of 80, while a single type error still can. Asserts in test files are allowed by default.
+
+The PR comment lists defects in full and folds hygiene and cosmetic findings into a collapsed section.
+
+## C. Anti-gaming
+
+Agents will optimize for whatever they are scored on. Each known shortcut needs a capability that closes it:
+
+| Shortcut | Capability | Status |
+|---|---|---|
+| Deleting failing tests | Test integrity: tests removed compared with the base (moves are matched by name) | ✅ Python |
+| Skipping tests | Test integrity: `skip`/`xfail` added | ✅ Python |
+| Weakening assertions | Test integrity: fewer assertions in a test | ✅ Python (see the calibration note in the baseline) |
+| Adding meaningless tests | Mutation testing on the changed lines: a test that kills no mutants is not evidence | ⬜ Days 31–45 |
+| Splitting a risky change into small PRs | Change-set aggregation by ticket, agent session or branch, plus cumulative risk per ticket | ⬜ Days 76–90 |
+| Unnecessary abstraction or fluff | Scope and reusability analysis on the syntax tree (incidental lines, dead additions, clones) | ⬜ Days 31–45 |
+| Editing the scoring rules | Policy and standards read from the target branch; CODEOWNERS on `.forge/` | ✅ |
+| Claiming tests passed without running them | Test results come only from CI artifacts produced by the trusted workflow, never from the PR or the agent | ⬜ Days 1–15 |
+| Skipping required checks | Fail closed: a check that can't run, an unpinned tool or unscored code blocks or goes to review | ✅ |
+| Editing the gate workflow | `pull_request_target`: the gate always runs from the target branch | ✅ (plus branch protection, a setting) |
+
+## D. Validating the risk model
+
+The weights in [scoring.md](scoring.md) are assumptions until history backs them up. The goal is to show that a low score really predicts more problems than a high one, and does so better than trivial baselines.
+
+**Labels.** For each historical merged PR, the outcome is whether it was later reverted, needed a follow-up fix within 30 days (SZZ on bug-fix commits), or was linked to an incident or bug issue.
+
+**Method.**
+
+1. Replay at least 1,000 merged PRs from the user's repos and 3–5 public projects with long PR and defect history. `forge baseline` does the replay and checks that every PR's fingerprint is identical across runs.
+2. Compare Forge's score with simple baselines: lines changed, files changed and file churn. Forge has to beat them on AUC and on precision at the top 10% riskiest PRs.
+3. Check monotonicity: the defect rate in each score decile should rise as the score falls. A score of 20 has to be measurably riskier than 80.
+4. Fit weights on part of the history, test them on later PRs (split by time, never at random), and freeze the result into a scorer version.
+
+**Success criteria (initial).**
+
+- 100% reproducibility for identical, fully pinned inputs.
+- At least 1,000 historical PRs evaluated.
+- Better than PR size and file churn at predicting reverts and follow-up fixes.
+- Policy violations and test tampering detected consistently.
+- Less unnecessary human review with no increase in missed defects.
+
+**Accepted PRs as a sanity check.** PRs that well-run projects merged are mostly fine. If Forge sends many of them to review, it is miscalibrated: each such PR is read, and the rule or tier responsible is adjusted. The first baseline is in [baseline/](baseline/).
