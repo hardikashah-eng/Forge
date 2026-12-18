@@ -286,7 +286,15 @@ Success measures: fewer reverts and HIL regressions on agent PRs, and fewer revi
 
 ## Getting started (v0.1: Compliance for Python)
 
-The first working piece is the **Compliance** dimension for Python: new lint (ruff), type (mypy `--strict`) and format failures cost points, failures already present at the base are free, and blocking standards rules fail the check. Standards are read from the **base** revision, so a PR can't relax the rules it is judged by. Other languages are listed as not scored yet.
+The first working piece is the **Compliance** dimension for Python:
+
+- New lint (ruff), type (mypy `--strict`) and format failures cost points. Failures already present at the base are free.
+- Removing, skipping or weakening tests is caught (test integrity).
+- Findings are weighed by tier: **defects** in full, **hygiene** and **cosmetic** findings capped, so style noise never outweighs a real bug.
+- It **fails closed**: changed code Forge can't score, a tool at the wrong version or a check that can't run is reported as incomplete evidence and goes to review or blocks; it never passes silently.
+- Standards and policy come from the **target branch tip**, never from the PR. Check tools never import code from the PR.
+
+See [docs/trust-model.md](docs/trust-model.md) for the guarantees and [docs/roadmap.md](docs/roadmap.md) for what comes next.
 
 **Command line**
 
@@ -295,22 +303,14 @@ pip install "git+https://github.com/hardikashah-eng/forge"
 forge check --base origin/main --head HEAD            # exit 1 when the gate is BLOCK
 forge check --base origin/main --fail-on review      # stricter: also fail on REVIEW
 forge check --base origin/main --json                # full verdict with fingerprint
+forge baseline https://github.com/pallets/flask --count 20 --runs 3   # replay merged PRs
 ```
 
 **GitHub Actions**
 
-```yaml
-jobs:
-  forge:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: hardikashah-eng/forge@main
-        with: { fail-on: block }
-```
+Run the gate from the **target branch** so a PR can't change it: use `pull_request_target`, check out the base branch, fetch the PR head as data, and score it. [`.github/workflows/forge-gate.yml`](.github/workflows/forge-gate.yml) is a complete example. Then make **Forge compliance gate** a required check and require code-owner review for `.github/` and `.forge/`.
 
-The scorecard is posted on the PR as a comment that updates on every push (give the job `pull-requests: write`; set `comment: false` to turn it off). It is also written to the job summary, and `gate` and `score` are available as step outputs.
+The scorecard is posted on the PR as one comment that updates on every push, and written to the job summary.
 
 **MCP server** (any coding agent)
 
@@ -319,4 +319,4 @@ pip install "forge-pr[mcp] @ git+https://github.com/hardikashah-eng/forge"
 forge-mcp      # stdio server with check_compliance and list_standards
 ```
 
-**Changing the rules for your repo**: add `.forge/standards/python.yaml` and merge it through review. See this repo's own [`.forge/standards/python.yaml`](.forge/standards/python.yaml) for an example (line length 100, per-path ignores).
+**Changing the rules for your repo**: add `.forge/standards/python.yaml` and `.forge/policy.yaml` and merge them through review. This repo's own [`.forge/`](.forge) is an example.

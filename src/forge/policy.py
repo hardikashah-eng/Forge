@@ -1,0 +1,77 @@
+"""Gate policy: how incomplete evidence and each kind of finding affect the verdict.
+
+The policy is read from ``.forge/policy.yaml`` on the trusted policy revision (the tip of
+the target branch), never from the PR being judged.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+GateLevel = Literal["pass", "review", "block"]
+
+
+class GatePolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review_below: int = 80
+    # Fail closed: anything Forge could not verify is never a silent pass.
+    on_unscored_language: GateLevel = "review"
+    on_toolchain_mismatch: GateLevel = "block"
+    on_check_error: GateLevel = "block"
+    on_test_integrity: GateLevel = "review"
+    on_dependency_gap: GateLevel = "pass"
+
+
+class Caps(BaseModel):
+    """Most points each low-impact tier can cost one language, so style noise can't drown
+    out real defects. Other defects are never capped."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cosmetic: int = 5
+    hygiene: int = 15
+    integrity: int = 40  # removed, skipped or weakened tests; the gate still applies
+
+
+class Repeats(BaseModel):
+    """The same finding code repeated across a PR mostly reflects one decision.
+
+    The first ``full`` occurrences of a code cost full points; each later one costs
+    ``then`` points. Every occurrence is still listed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    full: int = 3
+    then: int = 1
+
+
+class Policy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = 1
+    gate: GatePolicy = Field(default_factory=GatePolicy)
+    caps: Caps = Field(default_factory=Caps)
+    repeats: Repeats = Field(default_factory=Repeats)
+
+
+class LoadedPolicy(BaseModel):
+    policy: Policy
+    source: str | None  # sha256 of .forge/policy.yaml, or None when using defaults
+
+
+def load(root: Path) -> LoadedPolicy:
+    path = root / ".forge" / "policy.yaml"
+    if not path.is_file():
+        return LoadedPolicy(policy=Policy(), source=None)
+    raw = path.read_bytes()
+    return LoadedPolicy(
+        policy=Policy.model_validate(yaml.safe_load(raw) or {}),
+        source=hashlib.sha256(raw).hexdigest(),
+    )

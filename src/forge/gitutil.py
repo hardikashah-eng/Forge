@@ -34,6 +34,11 @@ def changed_files(repo: Path, base: str, head: str) -> list[str]:
     return sorted(line for line in out.splitlines() if line)
 
 
+def deleted_files(repo: Path, base: str, head: str) -> list[str]:
+    out = _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=D", base, head)
+    return sorted(line for line in out.splitlines() if line)
+
+
 def exists_at(repo: Path, rev: str, path: str) -> bool:
     proc = subprocess.run(
         ["git", "-C", str(repo), "cat-file", "-e", f"{rev}:{path}"],

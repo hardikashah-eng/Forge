@@ -7,7 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Kind = Literal["lint", "type", "format", "rule"]
+Kind = Literal["lint", "type", "format", "rule", "integrity"]
+Tier = Literal["defect", "hygiene", "cosmetic", "evidence"]
 
 
 class Finding(BaseModel, frozen=True):
@@ -20,6 +21,7 @@ class Finding(BaseModel, frozen=True):
     snippet: str  # the source line, whitespace-trimmed; lets moved code match
     rule_id: str | None = None
     severity: str | None = None  # standards severity, for kind == "rule"
+    tier: Tier | None = None  # set by the scorer: how much the finding should matter
 
     def key(self) -> tuple[str, str, str, str, str, str]:
         """Identity used to match a finding between base and head (line numbers excluded)."""

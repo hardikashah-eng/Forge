@@ -1,0 +1,16 @@
+# Forge's own gate policy. Read from the target branch, never from the PR being judged.
+version: 1
+gate:
+  review_below: 80
+  on_unscored_language: review    # changed code Forge can't score is never a silent pass
+  on_toolchain_mismatch: block    # a score from unpinned tools isn't reproducible
+  on_check_error: block           # fail closed when a required check can't run
+  on_test_integrity: review       # removed, skipped or weakened tests need a human
+  on_dependency_gap: pass         # report imports the type checker couldn't see
+caps:                             # most points each tier can cost one language
+  cosmetic: 5
+  hygiene: 15
+  integrity: 40                   # the review gate above still applies
+repeats:                          # the same finding code repeated is mostly one decision
+  full: 3                         # first 3 occurrences cost full points
+  then: 1                         # each later one costs 1 point (all are still listed)
