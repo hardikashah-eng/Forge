@@ -1,5 +1,7 @@
 # How the 0–100 scores are calculated
 
+> **The authoritative, locked formulas live in [`spec/scoring/`](../spec/scoring/).** Each dimension's code reads its anchors, weights and gates from that file and pins its hash, so the spec and the implementation can't drift apart, and no PR can change a published spec (see [`spec/README.md`](../spec/README.md)). This page is the original design overview.
+
 Each scorecard dimension has its own formula. Risk, Maintainability, Reusability, Complexity, Readability, Structure and Scope follow the recipe below. Breaks is a count (section 3), and Compliance subtracts penalties (section 10). Custom dimensions use either approach ([dimensions.md](dimensions.md)).
 
 The recipe:

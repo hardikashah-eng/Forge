@@ -7,6 +7,8 @@ noise never hides the findings that matter.
 from __future__ import annotations
 
 from forge.compliance import LanguageResult, ScoredFinding, Verdict
+from forge.dimensions import DimensionResult
+from forge.scorecard import Scorecard
 
 _GATE_LABEL = {"pass": "✅ PASS", "review": "⚠️ REVIEW", "block": "⛔ BLOCK"}
 _MAX_ROWS = 50
@@ -82,5 +84,96 @@ def markdown(verdict: Verdict) -> str:
         f"<sub>base `{verdict.base[:12]}` · head `{verdict.head[:12]}` · "
         f"policy `{verdict.policy_revision[:12]}` · forge {verdict.forge_version} · "
         f"fingerprint `{verdict.fingerprint[:16]}`</sub>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# ── full scorecard ──────────────────────────────────────────────────────────────────────
+
+_BETTER = {"higher_is_better": "higher", "lower_is_better": "lower"}
+
+
+def _fmt(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return str(int(value)) if float(value).is_integer() else f"{value:.3g}"
+
+
+def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
+    """Why a dimension scored what it did: every signal's measurement and contribution."""
+    score = "n/a" if d.score is None else str(d.score)
+    lines = [
+        f"{heading} {d.title}: {score} ({_BETTER[d.direction]} is better) · {_GATE_LABEL[d.gate]}",
+        "",
+    ]
+    lines += [f"- {r}" for r in d.reasons]
+    lines += [f"- incomplete: {i}" for i in d.incomplete]
+    if d.signals:
+        if d.id == "compliance":
+            lines += ["", "| Signal | Count | Points lost |", "|---|---|---|"]
+            for s in d.signals:
+                capped = " (capped)" if s.detail == "capped" else ""
+                lines.append(f"| {s.label} | {_fmt(s.raw)} | {_fmt(s.points)}{capped} |")
+        else:
+            verb = "earned" if d.direction == "higher_is_better" else "added"
+            lines += [
+                "",
+                f"| Signal | Measured | Good | Bad | Weight | Normalized | Points {verb} |",
+                "|---|---|---|---|---|---|---|",
+            ]
+            for s in d.signals:
+                measured = "not measured" if s.raw is None else _fmt(s.raw)
+                detail = f" ({s.detail})" if s.detail else ""
+                lines.append(
+                    f"| {s.label}{detail} | {measured} | {_fmt(s.good)} | {_fmt(s.bad)} "
+                    f"| {_fmt(s.weight)} | {_fmt(s.normalized)} | {s.points:.1f} |"
+                )
+    if d.items:
+        lines += ["", "| Signal | Where | What |", "|---|---|---|"]
+        for item in d.items[:_MAX_ROWS]:
+            where = f"`{item.path}:{item.line}`" if item.line else f"`{item.path}`"
+            lines.append(f"| {item.signal} | {where} | {item.message.replace('|', '\\|')} |")
+        if len(d.items) > _MAX_ROWS:
+            lines.append(f"| | | …and {len(d.items) - _MAX_ROWS} more |")
+    if d.spec_path:
+        lines += [
+            "",
+            f"<sub>Formula: `spec/{d.spec_path}` (v{d.spec_version}, "
+            f"sha256 `{d.spec_sha256[:12]}`), locked.</sub>",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def scorecard_markdown(card: Scorecard) -> str:
+    lines = [
+        f"## Forge scorecard · {_GATE_LABEL[card.gate]}",
+        "",
+        "| Dimension | Score | Better | Gate | Why |",
+        "|---|---|---|---|---|",
+    ]
+    for d in card.dimensions:
+        score = "n/a" if d.score is None else str(d.score)
+        why = "; ".join(d.reasons[:2]) or ("partial: " + d.incomplete[0] if d.incomplete else "")
+        lines.append(
+            f"| {d.title} | {score} | {_BETTER[d.direction]} | {_GATE_LABEL[d.gate]} "
+            f"| {why.replace('|', '\\|')} |"
+        )
+    for d in card.dimensions:
+        lines += [
+            "",
+            f"<details><summary>{d.title}: how this score was calculated</summary>",
+            "",
+            explain_markdown(d, heading="####"),
+            "</details>",
+        ]
+    lines += [
+        "",
+        "<sub>Scores depend only on the two revisions, the target branch's policy and the "
+        "locked specs, so every agent and every run gets the same result. "
+        "This comment updates on every push.</sub>",
+        "",
+        f"<sub>base `{card.base[:12]}` · head `{card.head[:12]}` · "
+        f"policy `{card.policy_revision[:12]}` · forge {card.forge_version} · "
+        f"fingerprint `{card.fingerprint[:16]}`</sub>",
     ]
     return "\n".join(lines) + "\n"

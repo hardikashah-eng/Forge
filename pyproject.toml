@@ -30,6 +30,7 @@ packages = ["src/forge"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "standards" = "forge/_standards"
+"spec" = "forge/_spec"
 
 [tool.ruff]
 line-length = 100

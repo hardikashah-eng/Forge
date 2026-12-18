@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.error import URLError
 
-from forge import compliance, github, report
+from forge import compliance, github, report, scorecard, spec
 from forge.gitutil import GitError
 
 _EXIT_ON = {"block": {"block"}, "review": {"review", "block"}, "never": set()}
@@ -53,6 +53,37 @@ def _parser() -> argparse.ArgumentParser:
         default=os.environ.get("GITHUB_REPOSITORY"),
         help="owner/repo for --comment-pr (default: $GITHUB_REPOSITORY)",
     )
+    sc = sub.add_parser("score", help="Score every scorecard dimension and apply the gates")
+    sc.add_argument("--repo", type=Path, default=Path("."))
+    sc.add_argument("--base", required=True, help="target branch, e.g. origin/main")
+    sc.add_argument("--head", default="HEAD")
+    sc.add_argument("--policy-ref", help="trusted revision for .forge/ (default: --base)")
+    sc.add_argument("--only", nargs="*", help="score only these dimensions")
+    sc.add_argument("--no-merge-base", action="store_true")
+    sc.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
+    sc.add_argument("--json", action="store_true", help="print the scorecard as JSON")
+    sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
+    sc.add_argument("--comment-pr", type=int, help="post or update the scorecard on this PR")
+    sc.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
+
+    ex = sub.add_parser("explain", help="Explain how one dimension's score was calculated")
+    ex.add_argument("dimension", help="dimension id, e.g. complexity")
+    ex.add_argument("--repo", type=Path, default=Path("."))
+    ex.add_argument("--base", required=True)
+    ex.add_argument("--head", default="HEAD")
+    ex.add_argument("--policy-ref")
+    ex.add_argument("--no-merge-base", action="store_true")
+    ex.add_argument("--formula", action="store_true", help="also print the locked spec")
+
+    sv = sub.add_parser("spec", help="Locked scoring specs")
+    sv_sub = sv.add_subparsers(dest="spec_command", required=True)
+    verify = sv_sub.add_parser(
+        "verify", help="Fail if --head edits or deletes a spec file that exists at --base"
+    )
+    verify.add_argument("--repo", type=Path, default=Path("."))
+    verify.add_argument("--base", required=True)
+    verify.add_argument("--head", default="HEAD")
+
     base = sub.add_parser(
         "baseline", help="Score a project's recent merged PRs N times and check reproducibility"
     )
@@ -75,6 +106,67 @@ def _baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _spec_verify(args: argparse.Namespace) -> int:
+    try:
+        violations = spec.verify_immutable(args.repo, args.base, args.head)
+    except spec.SpecError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
+    if violations:
+        print("forge: locked scoring specs were changed:", file=sys.stderr)
+        for v in violations:
+            print(f"  - {v}", file=sys.stderr)
+        print("Add a new version (e.g. <id>.v2.md) instead; see spec/README.md.", file=sys.stderr)
+        return 1
+    print("forge: locked scoring specs unchanged")
+    return 0
+
+
+def _score(args: argparse.Namespace) -> int:
+    try:
+        card = scorecard.score(
+            args.repo,
+            args.base,
+            args.head,
+            policy_ref=args.policy_ref,
+            only=args.only,
+            use_merge_base=not args.no_merge_base,
+        )
+    except GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
+    text = report.scorecard_markdown(card)
+    if args.markdown_out:
+        with args.markdown_out.open("a", encoding="utf-8") as fh:
+            fh.write(text)
+    if args.comment_pr is not None:
+        _comment(args, text)
+    print(card.model_dump_json(indent=2) if args.json else text)
+    return 1 if card.gate in _EXIT_ON[args.fail_on] else 0
+
+
+def _explain(args: argparse.Namespace) -> int:
+    if args.dimension not in scorecard.available():
+        print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}")
+        return 2
+    card = scorecard.score(
+        args.repo,
+        args.base,
+        args.head,
+        policy_ref=args.policy_ref,
+        only=[args.dimension],
+        use_merge_base=not args.no_merge_base,
+    )
+    result = card.dimension(args.dimension)
+    if result is None:
+        print(f"forge: {args.dimension} is disabled by policy")
+        return 0
+    print(report.explain_markdown(result, heading="##"))
+    if args.formula and result.spec_path:
+        print(spec.read_bytes(result.spec_path).decode("utf-8"))
+    return 0
+
+
 def _comment(args: argparse.Namespace, text: str) -> None:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token or not args.repository:
@@ -92,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "baseline":
         return _baseline(args)
+    if args.command == "spec":
+        return _spec_verify(args)
+    if args.command == "score":
+        return _score(args)
+    if args.command == "explain":
+        return _explain(args)
     try:
         verdict = compliance.check(
             args.repo,

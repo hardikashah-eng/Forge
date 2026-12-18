@@ -11,15 +11,16 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from forge import compliance, report
+from forge import compliance, report, scorecard
+from forge import spec as spec_mod
 from forge import standards as std_mod
 
 server: MCPServer = MCPServer(
     "forge",
     instructions=(
-        "Forge scores pull requests deterministically. Call check_compliance before opening "
-        "a PR to see the exact score CI will compute, then fix new lint, type and format "
-        "findings instead of adding fluff."
+        "Forge scores pull requests deterministically. Call score_pr before opening a PR "
+        "to see the exact scorecard CI will compute, and explain_score to see what drove "
+        "a dimension. Fix the findings instead of adding fluff; the formulas are locked."
     ),
 )
 
@@ -36,6 +37,49 @@ def check_compliance(
     """
     verdict = compliance.check(Path(repo_path), base, head, policy_ref=policy_ref)
     return {"verdict": verdict.model_dump(mode="json"), "markdown": report.markdown(verdict)}
+
+
+@server.tool()
+def score_pr(
+    repo_path: str,
+    base: str,
+    head: str = "HEAD",
+    policy_ref: str | None = None,
+    only: list[str] | None = None,
+) -> dict[str, Any]:
+    """Score every scorecard dimension for a change and apply the gates.
+
+    Returns the scorecard (each dimension's score, gate, signals and items, plus one
+    fingerprint) and the Markdown that Forge posts on the PR. The result is the same for
+    every agent that asks.
+    """
+    card = scorecard.score(Path(repo_path), base, head, policy_ref=policy_ref, only=only)
+    return {"scorecard": card.model_dump(mode="json"), "markdown": report.scorecard_markdown(card)}
+
+
+@server.tool()
+def explain_score(
+    repo_path: str,
+    dimension: str,
+    base: str,
+    head: str = "HEAD",
+    policy_ref: str | None = None,
+    include_formula: bool = False,
+) -> dict[str, Any]:
+    """Explain one dimension's score: each signal's measured value, its good and bad
+    anchors, weight, normalized value and the points it moved, plus the items behind it
+    and the locked spec that defines the formula."""
+    card = scorecard.score(Path(repo_path), base, head, policy_ref=policy_ref, only=[dimension])
+    result = card.dimension(dimension)
+    if result is None:
+        return {"error": f"{dimension} is unknown or disabled; have {scorecard.available()}"}
+    out: dict[str, Any] = {
+        "result": result.model_dump(mode="json"),
+        "markdown": report.explain_markdown(result, heading="##"),
+    }
+    if include_formula and result.spec_path:
+        out["formula"] = spec_mod.read_bytes(result.spec_path).decode("utf-8")
+    return out
 
 
 @server.tool()
