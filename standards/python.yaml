@@ -10,9 +10,25 @@ toolchain:                      # pinned; Forge records these in every verdict's
 
 checks:
   typecheck: { tool: mypy, flags: ["--strict"] }
-  lint:      { tool: ruff, select: ["E", "F", "B", "I", "UP", "S"] }
+  lint:
+    tool: ruff
+    select: ["E", "F", "B", "I", "UP", "S"]
+    per_file_ignores:               # asserts are how tests check things
+      "tests/**": ["S101"]
+      "**/test_*.py": ["S101"]
+      "**/*_test.py": ["S101"]
+      "**/conftest.py": ["S101"]
   format:    { tool: ruff-format }
   tests:     { cmd: "pytest -q", required: true }
+
+tests:                          # files checked for removed, skipped or weakened tests
+  paths: ["tests/**", "**/test_*.py", "**/*_test.py"]
+
+tiers:                          # how much a finding matters; the longest code prefix wins
+  cosmetic: [E1, E2, E3, E4, E5, W, I, UP]          # layout, import order, modern syntax
+  hygiene: [F401, F841, S101, S603, S607]           # tidy-ups and noisy security heuristics
+  defect: [B, S, E7, E9, F]                         # likely bugs and real security issues
+  evidence: [import-not-found, import-untyped]      # the type checker couldn't see a dependency
 
 rules:
   - id: py.no-bare-except

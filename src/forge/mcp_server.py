@@ -25,12 +25,16 @@ server: MCPServer = MCPServer(
 
 
 @server.tool()
-def check_compliance(repo_path: str, base: str, head: str = "HEAD") -> dict[str, Any]:
-    """Score new lint, type and format failures between two revisions, per language.
+def check_compliance(
+    repo_path: str, base: str, head: str = "HEAD", policy_ref: str | None = None
+) -> dict[str, Any]:
+    """Score new lint, type, format and test-integrity failures between two revisions.
 
-    Returns the verdict (score, gate, findings, fingerprint) and a Markdown report.
+    ``base`` is the target branch (its tip supplies the standards and policy unless
+    ``policy_ref`` names another trusted revision). Returns the verdict (score, gate,
+    findings by tier, incomplete evidence, fingerprint) and a Markdown report.
     """
-    verdict = compliance.check(Path(repo_path), base, head)
+    verdict = compliance.check(Path(repo_path), base, head, policy_ref=policy_ref)
     return {"verdict": verdict.model_dump(mode="json"), "markdown": report.markdown(verdict)}
 
 

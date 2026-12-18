@@ -27,18 +27,3 @@ jobs:
         run: mypy src tests
       - name: Test
         run: pytest -q
-
-  forge-compliance:
-    name: Forge compliance gate
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write # post the scorecard on the PR
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./
-        with:
-          fail-on: block

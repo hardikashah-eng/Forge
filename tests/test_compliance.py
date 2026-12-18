@@ -35,8 +35,11 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
-def _commit(repo: Path, files: dict[str, str], message: str) -> str:
+def _commit(repo: Path, files: dict[str, str | None], message: str) -> str:
     for rel, text in files.items():
+        if text is None:
+            (repo / rel).unlink()
+            continue
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

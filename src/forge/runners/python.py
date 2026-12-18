@@ -8,6 +8,7 @@ findings.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,8 +26,20 @@ _SUPPORTED_CHECKS = {"lint", "format", "typecheck"}
 
 
 def _tool(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run a pinned check tool on an exported tree without ever importing code from it.
+
+    ``-P`` keeps the working directory (the PR's tree) off ``sys.path``, so a PR that adds a
+    ``mypy/`` or ``ruff/`` package can't replace the tool. ``-E`` and the minimal
+    environment keep ``PYTHONPATH``, tokens and other secrets away from the tools.
+    """
+    env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     return subprocess.run(
-        [sys.executable, "-m", *args], cwd=cwd, capture_output=True, text=True, check=False
+        [sys.executable, "-E", "-P", "-m", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
     )
 
 
