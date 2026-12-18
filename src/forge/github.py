@@ -61,3 +61,33 @@ def upsert_pr_comment(
         return str(created["html_url"])
     updated = _request(token, "PATCH", f"{base}/comments/{existing}", body)
     return str(updated["html_url"])
+
+
+STATUS_CONTEXT = "Forge compliance gate"
+
+
+def status_for(gate: str | None, fail_on: set[str]) -> tuple[str, str]:
+    """The commit status (state, description) for a gate result.
+
+    ``None`` means scoring didn't produce a verdict, which is an error, never a pass.
+    """
+    if gate is None:
+        return "error", "Forge could not score this PR; see the run log"
+    label = {"pass": "PASS", "review": "REVIEW: needs human review", "block": "BLOCK"}[gate]
+    return ("failure" if gate in fail_on else "success"), f"Forge: {label}"
+
+
+def set_status(
+    token: str,
+    repository: str,
+    sha: str,
+    state: str,
+    description: str,
+    target_url: str | None = None,
+    context: str = STATUS_CONTEXT,
+) -> None:
+    """Set the gate's commit status on ``sha`` (the required check on protected branches)."""
+    body: dict[str, Any] = {"state": state, "description": description[:140], "context": context}
+    if target_url:
+        body["target_url"] = target_url
+    _request(token, "POST", f"{_API}/repos/{repository}/statuses/{sha}", body)

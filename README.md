@@ -315,7 +315,14 @@ forge baseline https://github.com/pallets/flask --count 20 --runs 3   # replay m
 
 **GitHub Actions**
 
-Run the gate from the **target branch** so a PR can't change it: use `pull_request_target`, check out the base branch, fetch the PR head as data, and score it. [`.github/workflows/forge-gate.yml`](.github/workflows/forge-gate.yml) is a complete example. Then make **Forge compliance gate** a required check and require code-owner review for `.github/` and `.forge/`.
+The gate runs from the **default branch** so a PR can't change it. GitHub blocks `pull_request_target` on public repos by default (since December 2, 2026), so Forge uses two workflows:
+
+1. [`forge-request.yml`](.github/workflows/forge-request.yml) runs on `pull_request` with no permissions. Its only job is to start the gate.
+2. [`forge-gate.yml`](.github/workflows/forge-gate.yml) runs on `workflow_run`, always from the default branch, in two jobs:
+   - **score**: read-only token. Fetches the PR head as data and scores it; PR code is never executed.
+   - **report**: never touches PR code. Posts the scorecard and sets the **Forge compliance gate** commit status.
+
+Copy both files, then make **Forge compliance gate** a required status check and require code-owner review for `.github/` and `.forge/`. If a PR deletes or renames the request workflow, the gate never reports, so the PR can't merge.
 
 The scorecard is posted on the PR as one comment that updates on every push, and written to the job summary.
 

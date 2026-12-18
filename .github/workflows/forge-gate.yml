@@ -1,65 +1,196 @@
-# The Forge gate runs from the TARGET branch, never from the pull request.
+# The Forge gate runs from the DEFAULT branch, never from the pull request.
 #
-# pull_request_target uses this workflow file, the Forge code and the .forge/ policy as
-# they are on the target branch, so a PR (or the agent that wrote it) can't edit the
-# gate to approve itself. The PR head is fetched as data only: Forge exports it with
-# `git archive` and runs pinned linters and type checkers on it, which never execute or
-# import its code. No secrets are used; the token can only read code and comment.
+# GitHub blocks pull_request_target on public repositories by default (since December 2,
+# 2026), so the gate uses workflow_run instead, which has the same property: this file,
+# the Forge code and the .forge/ policy are taken from the default branch, so a PR (or the
+# agent that wrote it) can't edit the gate to approve itself.
 #
-# Make "Forge compliance gate" a required status check on main, and protect .github/,
-# .forge/, standards/ and src/forge/ with CODEOWNERS.
+#   forge-request.yml (pull_request, no permissions) completes
+#     -> this workflow (default branch)
+#          score  job: read-only token; fetches the PR head as data and scores it.
+#                      Forge never executes or imports PR code here.
+#          report job: never touches PR code; posts the scorecard and sets the
+#                      "Forge compliance gate" commit status on the PR head.
+#
+# Nothing from the triggering run is trusted: its artifacts are ignored, and the PR is
+# looked up by head SHA through the API.
+#
+# Make "Forge compliance gate" a required status check on main. If a PR deletes or breaks
+# forge-request.yml, the gate never reports and the PR can't merge (fails closed).
+# Protect .github/, .forge/, standards/, spec/ and src/forge/ with CODEOWNERS.
 name: Forge gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["Forge request"]
+    types: [completed]
 
-permissions:
-  contents: read
-  pull-requests: write # post the scorecard on the PR
+permissions: {}
 
 concurrency:
-  group: forge-gate-${{ github.event.pull_request.number }}
+  group: forge-gate-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
-  forge-gate:
-    name: Forge compliance gate
+  score:
+    name: Forge score
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
+      sha: ${{ steps.pr.outputs.sha }}
     steps:
+      - name: Find the open pull request for this commit
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          gh api --paginate "repos/${REPO}/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | \"\(.number) \(.base.ref)\"" \
+            | head -n 1 > pr.txt
+          if [ ! -s pr.txt ]; then
+            echo "No open pull request has head ${HEAD_SHA}; nothing to score."
+            exit 0
+          fi
+          read -r number base < pr.txt
+          case "$number" in (*[!0-9]*|'') echo "bad PR number"; exit 1;; esac
+          {
+            echo "number=${number}"
+            echo "base=${base}"
+            echo "sha=${HEAD_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Check out the trusted target branch
+        if: steps.pr.outputs.number != ''
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ steps.pr.outputs.base }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch the PR head as data only
+        if: steps.pr.outputs.number != ''
         env:
-          PR: ${{ github.event.pull_request.number }}
-        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/forge/pr-head"
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          git fetch --no-tags origin "+refs/pull/${PR}/head:refs/forge/pr-head"
+          actual="$(git rev-parse refs/forge/pr-head)"
+          if [ "$actual" != "$HEAD_SHA" ]; then
+            echo "PR #${PR} moved to ${actual}; the run for that commit will score it."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.pr.outputs.number != ''
+        with:
+          python-version: "3.12"
+
+      # Pinned toolchains for the other languages (see standards/*.yaml). Rust's clippy is
+      # not run here: it would execute the PR's build scripts. It's reported as needing
+      # a sandbox run instead.
+      - uses: actions/setup-go@v5
+        if: steps.pr.outputs.number != ''
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-node@v4
+        if: steps.pr.outputs.number != ''
+        with:
+          node-version: "22"
+      - name: Install clang tools and rustfmt
+        if: steps.pr.outputs.number != ''
+        run: |
+          sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-format-18
+          rustup component add rustfmt
+
+      - name: Install Forge from the target branch
+        if: steps.pr.outputs.number != ''
+        run: python -m pip install --quiet .
+
+      - name: Score every dimension
+        if: steps.pr.outputs.number != ''
+        env:
+          BASE_REF: ${{ steps.pr.outputs.base }}
+        run: |
+          mkdir -p out
+          set +e
+          forge spec verify --base "origin/${BASE_REF}" --head refs/forge/pr-head \
+            > out/spec.txt 2>&1
+          spec_status=$?
+          forge score \
+            --base "origin/${BASE_REF}" \
+            --head refs/forge/pr-head \
+            --policy-ref "origin/${BASE_REF}" \
+            --fail-on never \
+            --json \
+            --markdown-out out/scorecard.md > out/scorecard.json
+          score_status=$?
+          set -e
+          cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$spec_status" -ne 0 ]; then
+            # a locked spec was edited: block regardless of the scores
+            python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("out/scorecard.json")
+          card = json.loads(p.read_text())
+          card["gate"] = "block"
+          p.write_text(json.dumps(card))
+          PY
+            { echo; echo "**Blocked:** this PR edits a locked scoring spec."; echo;
+              echo '```'; cat out/spec.txt; echo '```'; } >> out/scorecard.md
+          fi
+          exit "$score_status"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.pr.outputs.number != ''
+        with:
+          name: forge-scorecard
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    name: Forge compliance gate
+    needs: score
+    if: always() && needs.score.outputs.pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # the scorecard comment
+      statuses: write # the "Forge compliance gate" status
+    steps:
+      - name: Check out the trusted default branch (Forge only, no PR code)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install Forge from the target branch
+      - name: Install Forge
         run: python -m pip install --quiet .
 
-      - name: Locked scoring specs must not change
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: forge spec verify --base "origin/${BASE_REF}" --head refs/forge/pr-head
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # a missing scorecard becomes an error status below
+        with:
+          name: forge-scorecard
+          path: out
 
-      - name: Score every dimension and enforce
+      - name: Post the scorecard and set the gate status
         env:
           FORGE_GITHUB_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.score.outputs.pr }}
+          SHA: ${{ needs.score.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          forge score \
-            --base "origin/${BASE_REF}" \
-            --head refs/forge/pr-head \
-            --policy-ref "origin/${BASE_REF}" \
-            --fail-on block \
-            --comment-pr "${PR}" \
-            --markdown-out "$GITHUB_STEP_SUMMARY"
+          forge post \
+            --repository "$REPO" --pr "$PR" --sha "$SHA" \
+            --scorecard out/scorecard.json --markdown out/scorecard.md \
+            --target-url "$RUN_URL" --fail-on block
