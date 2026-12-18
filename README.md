@@ -6,6 +6,8 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
+Every PR gets an **8-dimension scorecard**: risk, breaks, maintainability, reusability, complexity, readability, structure and scope.
+
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
 > Status: design. This README is the architecture; code comes next.
@@ -84,7 +86,7 @@ flowchart LR
     subgraph P2["Phase 2 · Judge every PR"]
         direction LR
         B1["judge_pr<br/>load profile from main,<br/>score diff, check evidence"]
-        B2["Verdict with reasons<br/>risk, minimality, maintainability"]
+        B2["Scorecard with reasons<br/>8 dimensions, each gated"]
         B3["Enforce<br/>GitHub check / Bitbucket merge check:<br/>allow, review or block"]
         B4["detect_drift<br/>new hot spots, reverts →<br/>propose profile updates"]
         B1 --> B2 --> B3 --> B4
@@ -113,25 +115,64 @@ rules:                       # most specific match wins
     reason: "single point of failure"
   - path: "tools/**"
     score: 0.1
-agents:                      # risk budget per agent tier
-  trusted:   { max_score: 0.7 }
-  default:   { max_score: 0.4 }
-  untrusted: { max_score: 0.2 }
-caps:
-  block_above: 0.85          # needs a logged, expiring waiver
-  review_above: 0.4
+agents:                      # identity picks the cap, never the score
+  trusted:   { max_risk: 70 }
+  default:   { max_risk: 40 }
+  untrusted: { max_risk: 20 }
+gates:                       # per dimension, 0-100; overrides the draft defaults
+  risk:            { review_above: 40, block_above: 85 }   # block needs a logged, expiring waiver
+  breaks:          { block_above: 0, allow_declared: true }
+  maintainability: { review_below: 60 }
+  reusability:     { review_below: 50 }
+  complexity:      { review_if_increase_pct: 20 }
+  readability:     { review_below: 60 }
+  structure:       { block_on_new_cycles: true }
+  scope:           { review_if_fluff_pct: 15 }
 fluff:
-  max_incidental_ratio: 0.15 # formatting churn, unrelated refactors
   exclude: ["**/generated/**", "third_party/**"]
 scorer:
   version: "0.1.0"           # pinned; part of every verdict's fingerprint
 ```
 
-### Scores per PR
+### The PR scorecard
 
-- **Risk:** profile criticality × likelihood (history, blast radius, test gaps, change type).
-- **Minimality:** share of incidental lines (formatting, unrelated refactors, dead additions) and scope outside the task.
-- **Maintainability:** complexity change, coverage of changed lines, tests modified or deleted, breaking API changes, new dependencies.
+Every PR presents its own scorecard: eight dimensions, each scored 0–100 and posted on the PR.
+
+| Dimension | Better | Measured from (deterministic, no LLM) | Default gate (draft) |
+|---|---|---|---|
+| **Risk** | Lower | Profile criticality × likelihood (history, blast radius, test gaps, change type) | Review > 40, block > 85 |
+| **Breaks** | Zero | Changed or removed public APIs that have callers, deleted or weakened tests, schema and config contract changes | Block if > 0 unless declared in the PR |
+| **Maintainability** | Higher | Coverage of changed lines, tests and docs shipped with the change, new dependencies | Review below 60 |
+| **Reusability** | Higher | Duplicated code added, existing utilities reimplemented, new shared interfaces documented and tested | Review below 50 |
+| **Complexity** | Lower | Cyclomatic and cognitive complexity change in touched functions | Review if it rises > 20% |
+| **Readability** | Higher | Function length, nesting depth, naming and lint rules, comments on non-obvious logic | Review below 60 |
+| **Structure** | Higher (modular) | Layer violations, new dependency cycles, imports of other modules' internals, file cohesion | Block on new cycles |
+| **Scope** | Narrower | Modules touched vs the task, fluff ratio (incidental lines), size vs similar past PRs | Review if fluff > 15% |
+
+**How each 0–100 is calculated:** every dimension normalizes a few measured signals between a good and a bad anchor, weights them, and scales to 0–100, rounding once at the end. The full formulas, anchors, weights and a worked example are in [docs/scoring.md](docs/scoring.md). Anchors and weights live in the reviewed profile, so changing them changes the fingerprint.
+
+Rules for the scorecard:
+
+- **Each dimension gates on its own.** There is no blended average, so a strong score in one dimension can't hide a bad one.
+- **No double counting.** Complexity and readability are measured on their own; maintainability covers tests, docs and dependencies only.
+- **Breaks is a count, not a percentage.** Any unplanned break blocks; a break declared in the PR (with its migration) goes to review instead.
+- **Aggregation keeps each dimension separate.** Across a multi-repo change set, the worst Risk, Breaks and Structure win; Scope adds up.
+- **Every number traces back.** `explain_score` lists the files, functions and profile entries behind each dimension.
+
+Example PR comment:
+
+```text
+Forge scorecard  ·  scorer 0.1.0  ·  profile a1b2c3d  ·  fingerprint 9f4e…
+Risk            62  ▲ review   touches src/control/brake/** (criticality 1.0)
+Breaks           0  ✓
+Maintainability 71  ✓          changed-line coverage 84%
+Reusability     44  ▲ review   re-implements utils/clamp.cpp::clamp()
+Complexity      +8% ✓
+Readability     77  ✓
+Structure       90  ✓
+Scope           68  ✓          fluff 9%, 1 extra module, 1.9× typical size
+Verdict: REVIEW (code owner + safety owner)
+```
 
 ### Determinism contract
 
@@ -152,7 +193,7 @@ flowchart LR
     AG["Any coding agent<br/>Claude Code, Codex, Cursor, Copilot,<br/>in-house agents"]
     PRE["Pre-flight judge_pr<br/>agent scores its own diff<br/>and trims fluff before opening the PR"]
     J["judge_pr in CI<br/>pinned inputs, no LLM,<br/>same score + fingerprint"]
-    CMP["compare_agents<br/>per agent, per task type:<br/>risk, fluff, maintainability, reverts"]
+    CMP["compare_agents<br/>per agent, per task type:<br/>all 8 scorecard dimensions + reverts"]
     POL["Policy<br/>agent tier picks the cap;<br/>tiers move with track record"]
 
     AG --> PRE --> J --> CMP --> POL
@@ -211,11 +252,11 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 |---|---|
 | `scan_repo` | Mine history, dependencies, coverage and ownership |
 | `propose_profile` | Draft `risk-profile.yaml` with a reason for each score |
-| `judge_pr` | Score one PR against the reviewed profile |
+| `judge_pr` | Produce the 8-dimension scorecard for one PR against the reviewed profile |
 | `judge_change_set` | Score linked PRs across repos as one change |
 | `detect_drift` | Propose profile updates from new hot spots and reverts |
 | `explain_score` | Show which profile entries and signals drove a verdict |
-| `compare_agents` | Rank agents on risk, fluff and maintainability per task type |
+| `compare_agents` | Rank agents on every scorecard dimension per task type |
 
 **Skill:** walks you through reviewing the drafted profile, then sets up the PR check.
 
