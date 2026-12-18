@@ -16,6 +16,20 @@ from pydantic import BaseModel, ConfigDict, Field
 GateLevel = Literal["pass", "review", "block"]
 
 
+class ApprovalPolicy(BaseModel):
+    """What turns a REVIEW verdict into a passing status: a human approval of that exact
+    commit (and, with ``bind: verdict``, of that exact verdict)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    required: bool = True  # False: REVIEW passes the status on its own (not recommended)
+    min_approvals: int = 1
+    bind: Literal["commit", "verdict"] = "commit"
+    # Logins whose approval counts. Empty: anyone with write access (OWNER, MEMBER or
+    # COLLABORATOR), never the PR's author or a bot.
+    approvers: list[str] = Field(default_factory=list)
+
+
 class GatePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -37,6 +51,11 @@ class GatePolicy(BaseModel):
     on_untrusted_test_evidence: GateLevel = "review"
     on_missing_test_evidence: GateLevel = "review"
     require_test_evidence: bool = False
+    # REVIEW needs a human approval of the exact commit before the status turns green.
+    review_approval: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
+    # Risk is only enforced with a reviewed .forge/risk-profile.yaml on the target branch;
+    # without one every unit has the default criticality. True: no profile means review.
+    require_risk_profile: bool = False
 
 
 class Caps(BaseModel):

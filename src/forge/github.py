@@ -91,3 +91,53 @@ def set_status(
     if target_url:
         body["target_url"] = target_url
     _request(token, "POST", f"{_API}/repos/{repository}/statuses/{sha}", body)
+
+
+def _paged(token: str, url: str) -> list[Any]:
+    items: list[Any] = []
+    for page in range(1, 51):
+        batch = _request(token, "GET", f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}")
+        if not batch:
+            break
+        items += batch
+    return items
+
+
+def reviews(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
+    """Every review on a PR, oldest first."""
+    return _paged(token, f"{_API}/repos/{repository}/pulls/{pr}/reviews")
+
+
+def pr_author(token: str, repository: str, pr: int) -> str:
+    data = _request(token, "GET", f"{_API}/repos/{repository}/pulls/{pr}")
+    return str(data["user"]["login"])
+
+
+def statuses(token: str, repository: str, sha: str) -> list[dict[str, Any]]:
+    """Commit statuses on ``sha``, newest first."""
+    return _paged(token, f"{_API}/repos/{repository}/commits/{sha}/statuses")
+
+
+VERDICT_TAG = "verdict "
+
+
+def review_description(fingerprint: str, decision_reason: str, approved: bool) -> str:
+    """The status text for a REVIEW verdict; it names the verdict so an approval can be
+    checked against it later."""
+    head = f"Forge: REVIEW ({VERDICT_TAG}{fingerprint[:12]})"
+    return f"{head} {'approved: ' if approved else ''}{decision_reason}"[:140]
+
+
+def current_review_verdict(entries: list[dict[str, Any]]) -> str | None:
+    """The verdict fingerprint (12 characters) of the gate's newest status, if it is REVIEW
+    and was set by GitHub Actions; None otherwise."""
+    for entry in entries:
+        if entry.get("context") != STATUS_CONTEXT:
+            continue
+        creator = str((entry.get("creator") or {}).get("login", ""))
+        description = str(entry.get("description") or "")
+        if creator != "github-actions[bot]" or not description.startswith("Forge: REVIEW ("):
+            return None
+        start = description.index(VERDICT_TAG) + len(VERDICT_TAG)
+        return description[start : start + 12]
+    return None

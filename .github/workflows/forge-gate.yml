@@ -235,22 +235,35 @@ jobs:
           AUTHOR_TYPE: ${{ needs.find.outputs.author_type }}
           BASE_REF: ${{ needs.find.outputs.base }}
         run: |
-          # agents are bot accounts, or PRs whose commits declare Forge-Agent
+          # Every path writes out/agent.json; the report job blocks if it's missing, so a
+          # configured registry can never be skipped by failing.
+          fail() {
+            printf '{"login":"%s","agent":null,"allowed":false,"gate":"block","message":"%s"}\n' \
+              "$AUTHOR" "$1" > out/agent.json
+            exit 0
+          }
           version="$(git log --format='%(trailers:key=Forge-Agent-Version,valueonly)' \
             "origin/${BASE_REF}..refs/forge/pr-head" | grep -m1 . || true)"
           declared="$(git log --format='%(trailers:key=Forge-Agent,valueonly)' \
             "origin/${BASE_REF}..refs/forge/pr-head" | grep -m1 . || true)"
           if [ "$AUTHOR_TYPE" != "Bot" ] && [ -z "$declared" ]; then
-            echo "Author ${AUTHOR} is a person and no commit declares an agent; no check."
+            printf '{"login":"%s","agent":null,"allowed":true,"gate":"pass","message":"%s"}\n' \
+              "$AUTHOR" "the author is a person and no commit declares an agent" > out/agent.json
             exit 0
           fi
           url="https://github.com/${REGISTRY}.git"
           if [ -n "$REGISTRY_TOKEN" ]; then
             url="https://x-access-token:${REGISTRY_TOKEN}@github.com/${REGISTRY}.git"
           fi
-          git clone -q --depth 1 "$url" registry
+          git clone -q --depth 1 "$url" registry || fail "the agent registry ${REGISTRY} could not be reached"
+          forge registry verify --registry registry || fail "the agent registry failed verification"
           forge agent check --registry registry --login "$AUTHOR" \
-            ${version:+--version "$version"} --json > out/agent.json || true
+            ${version:+--version "$version"} --json > out/agent.json.tmp
+          status=$?
+          if [ "$status" -gt 1 ] || ! python -c 'import json,sys; json.load(open(sys.argv[1]))' out/agent.json.tmp; then
+            fail "the agent registry check failed"
+          fi
+          mv out/agent.json.tmp out/agent.json
           cat out/agent.json
 
       - uses: actions/upload-artifact@v4
@@ -296,9 +309,10 @@ jobs:
           PR: ${{ needs.find.outputs.number }}
           SHA: ${{ needs.find.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REGISTRY: ${{ vars.FORGE_REGISTRY_REPO }}
         run: |
           forge post \
             --repository "$REPO" --pr "$PR" --sha "$SHA" \
             --scorecard out/scorecard.json --markdown out/scorecard.md \
-            --target-url "$RUN_URL" --fail-on block \
-            $( [ -f out/agent.json ] && echo --agent-check out/agent.json )
+            --target-url "$RUN_URL" --fail-on block --policy .forge/policy.yaml \
+            $( [ -n "$REGISTRY" ] && echo --registry-required --agent-check out/agent.json )

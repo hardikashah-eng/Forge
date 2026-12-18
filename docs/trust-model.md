@@ -102,3 +102,47 @@ The weights in [scoring.md](scoring.md) are assumptions until history backs them
 - Less unnecessary human review with no increase in missed defects.
 
 **Accepted PRs as a sanity check.** PRs that well-run projects merged are mostly fine. If Forge sends many of them to review, it is miscalibrated: each such PR is read, and the rule or tier responsible is adjusted. The first baseline is in [baseline/](baseline/).
+
+## Human approval of REVIEW
+
+A REVIEW verdict is a request for a person, so it must not turn the required status green by
+itself. The gate sets **Forge compliance gate** to *pending* with the text
+`Forge: REVIEW (verdict <first 12 characters of the fingerprint>)`. It turns *success* only
+when `forge approve` (run by `forge-approval.yml`, from the default branch, after any review
+is submitted or dismissed) finds enough approvals that meet `.forge/policy.yaml`:
+
+```yaml
+gate:
+  review_approval:
+    required: true        # false: REVIEW passes the status as before
+    min_approvals: 1
+    bind: commit          # or "verdict": the approval must contain Forge-Approve: <fp12>
+    approvers: []         # empty: anyone with write access (OWNER, MEMBER, COLLABORATOR)
+  require_risk_profile: false  # true: no reviewed risk profile sends Risk to review
+```
+
+- Only approvals of the PR's current head commit count, so any new push needs a new
+  approval. The PR author and bots never count, and a later "changes requested" from a
+  permitted reviewer cancels approvals.
+- `forge approve` only acts on a REVIEW status that GitHub Actions set; it never turns a
+  BLOCK, a PASS, or a status someone else wrote into success.
+- With `bind: verdict`, an approval names the verdict it approves. If the target branch moves
+  and the verdict changes, the old approval no longer counts.
+- Approvals still need the gate to be a required status check in branch protection; Forge
+  can't set that for you.
+
+## Agent registry fails closed
+
+When `FORGE_REGISTRY_REPO` is set, the score job always writes `out/agent.json`: allowed for
+a person with no declared agent, otherwise the registry's answer. If the registry can't be
+cloned, fails `forge registry verify`, or the check errors, the file records a block. The
+report job passes `--registry-required`, so a missing or unreadable file blocks too. An
+onboarded agent's `risk_budget` is compared with the PR's Risk score, and a PR above it is
+blocked.
+
+## Risk without a reviewed profile
+
+Without `.forge/risk-profile.yaml`, every unit gets the spec's default criticality (0.2), so
+Risk can't exceed 20, below the review threshold of 40. Risk now lists this under
+"incomplete" on every scorecard. Set `gate.require_risk_profile: true` to send such PRs to
+review until a profile has been reviewed and merged.

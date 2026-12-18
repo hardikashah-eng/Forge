@@ -7,11 +7,14 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 from urllib.error import URLError
 
-from forge import cli_agents, compliance, github, report, scorecard, spec, testrun
+from forge import approval, cli_agents, compliance, github, report, scorecard, spec, testrun
 from forge.context import open_context
 from forge.gitutil import GitError
+from forge.policy import ApprovalPolicy
+from forge.policy import load as load_policy
 
 _EXIT_ON = {"block": {"block"}, "review": {"review", "block"}, "never": set()}
 
@@ -131,9 +134,23 @@ def _parser() -> argparse.ArgumentParser:
     post.add_argument("--markdown", type=Path, help="Markdown from `forge score`")
     post.add_argument("--target-url", help="link shown on the status, e.g. the run")
     post.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
+    post.add_argument("--policy", type=Path,
+                      help="trusted .forge/policy.yaml (review approval rules)")  # fmt: skip
+    post.add_argument("--registry-required", action="store_true",
+                      help="a registry is configured: a missing check result blocks")  # fmt: skip
     post.add_argument("--agent-check", type=Path,
                       help="JSON from `forge agent check`: an agent that isn't onboarded "
                       "raises the gate")  # fmt: skip
+
+    ap = sub.add_parser(
+        "approve",
+        help="After a PR review: turn a REVIEW status green if that commit is approved",
+    )
+    ap.add_argument("--repository", required=True)
+    ap.add_argument("--pr", type=int, required=True)
+    ap.add_argument("--sha", required=True)
+    ap.add_argument("--policy", type=Path, help="trusted .forge/policy.yaml")
+    ap.add_argument("--target-url")
 
     cs = sub.add_parser(
         "changeset", help="Score linked PRs across repos together and gate them as one change"
@@ -299,20 +316,73 @@ def _tests_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _agent_gate(path: Path | None, gate: str | None) -> tuple[str | None, str]:
-    """Raise the gate when the agent registry says the PR's author may not merge."""
-    if path is None or not path.is_file() or gate is None:
+_ORDER = {"pass": 0, "review": 1, "block": 2}
+
+
+def _agent_gate(
+    path: Path | None, gate: str | None, required: bool = False, risk: int | None = None
+) -> tuple[str | None, str]:
+    """Raise the gate when the agent registry says the PR's author may not merge, or when
+    the PR's Risk is over the agent's risk budget.
+
+    With ``required`` (a registry is configured), a missing or unreadable check result
+    blocks: the registry must be reached and verified, never skipped.
+    """
+    if gate is None:
+        return gate, ""
+    if path is None or not path.is_file():
+        if required:
+            return "block", ("> ⛔ **Agent registry:** a registry is configured, but its check "
+                             "produced no result (unreachable or failed).\n\n")  # fmt: skip
         return gate, ""
     try:
         check = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         return "block", "> ⛔ **Agent registry:** the registry check produced no result.\n\n"
-    if check.get("allowed"):
-        return gate, f"> ✅ **Agent registry:** {check.get('message', '')}\n\n"
-    order = {"pass": 0, "review": 1, "block": 2}
-    level = str(check.get("gate", "block"))
-    raised = level if order.get(level, 2) > order[gate] else gate
-    return raised, f"> ⛔ **Agent registry:** {check.get('message', '')}\n\n"
+    message = str(check.get("message", ""))
+    if not check.get("allowed"):
+        level = str(check.get("gate", "block"))
+        raised = level if _ORDER.get(level, 2) > _ORDER[gate] else gate
+        return raised, f"> ⛔ **Agent registry:** {message}\n\n"
+    budget = check.get("risk_budget")
+    if budget is not None and risk is not None and risk > int(budget):
+        return "block", (f"> ⛔ **Agent registry:** {message}, but this PR's Risk {risk} is over "
+                         f"its risk budget of {budget}.\n\n")  # fmt: skip
+    return gate, f"> ✅ **Agent registry:** {message}\n\n"
+
+
+def _approval_policy(path: Path | None) -> ApprovalPolicy:
+    """The review-approval rules from a trusted checkout's .forge/policy.yaml."""
+    if path is None or not path.is_file():
+        return ApprovalPolicy()
+    return load_policy(path.parent.parent).policy.gate.review_approval
+
+
+def _review_status(args: argparse.Namespace, token: str, fingerprint: str) -> tuple[str, str]:
+    """A REVIEW verdict stays pending until the exact commit (and verdict) is approved."""
+    policy = _approval_policy(args.policy)
+    found = github.reviews(token, args.repository, args.pr)
+    author = github.pr_author(token, args.repository, args.pr)
+    decision = approval.evaluate(found, args.sha, author, policy, fingerprint)
+    state = "success" if decision.approved else "pending"
+    return state, github.review_description(fingerprint, decision.reason, decision.approved)
+
+
+def _approve(args: argparse.Namespace) -> int:
+    """Re-check approvals after a review, against the verdict the gate last set."""
+    token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("forge: approve needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
+        return 2
+    verdict = github.current_review_verdict(github.statuses(token, args.repository, args.sha))
+    if verdict is None:
+        print("forge: the gate's current verdict for this commit isn't REVIEW; nothing to do",
+              file=sys.stderr)  # fmt: skip
+        return 0
+    state, description = _review_status(args, token, verdict)
+    github.set_status(token, args.repository, args.sha, state, description, args.target_url)
+    print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
+    return 0
 
 
 def _post(args: argparse.Namespace) -> int:
@@ -321,20 +391,26 @@ def _post(args: argparse.Namespace) -> int:
         print("forge: post needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
         return 2
     gate: str | None = None
+    card: dict[str, Any] = {}
     if args.scorecard and args.scorecard.is_file():
         try:
-            gate = str(json.loads(args.scorecard.read_text(encoding="utf-8"))["gate"])
+            card = json.loads(args.scorecard.read_text(encoding="utf-8"))
+            gate = str(card["gate"])
         except (ValueError, KeyError):
             gate = None
     if gate not in (None, "pass", "review", "block"):
         gate = None
-    gate, note = _agent_gate(args.agent_check, gate)
+    risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
+                None)  # fmt: skip
+    gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
     if args.markdown and args.markdown.is_file() and gate is not None:
         _comment(args, note + args.markdown.read_text(encoding="utf-8"), pr=args.pr)
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
+    if gate == "review" and "review" not in _EXIT_ON[args.fail_on]:
+        state, description = _review_status(args, token, str(card.get("fingerprint", "")))
     github.set_status(token, args.repository, args.sha, state, description, args.target_url)
     print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
-    return 0 if state == "success" else 1
+    return 0 if state in ("success", "pending") else 1  # pending: waiting for a person
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -344,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
         return handled
     if args.command == "post":
         return _post(args)
+    if args.command == "approve":
+        return _approve(args)
     if args.command == "tests":
         return _tests_run(args)
     if args.command == "baseline":
