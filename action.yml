@@ -1,0 +1,64 @@
+name: Forge compliance
+description: >-
+  Score the lint, type and format failures a pull request introduces, per language,
+  against the repo's reviewed standards, and fail the check when the gate is reached.
+branding:
+  icon: shield
+  color: orange
+inputs:
+  base:
+    description: Base revision (defaults to the pull request base).
+    default: ${{ github.event.pull_request.base.sha }}
+  head:
+    description: Head revision (defaults to the pull request head).
+    default: ${{ github.event.pull_request.head.sha }}
+  fail-on:
+    description: Fail the job at this gate level (block, review or never).
+    default: block
+  review-below:
+    description: Compliance scores below this go to review.
+    default: "80"
+outputs:
+  gate:
+    description: pass, review or block
+    value: ${{ steps.forge.outputs.gate }}
+  score:
+    description: Compliance score, 0-100
+    value: ${{ steps.forge.outputs.score }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install Forge
+      shell: bash
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH"
+    - name: Score compliance
+      id: forge
+      shell: bash
+      env:
+        FORGE_BASE: ${{ inputs.base }}
+        FORGE_HEAD: ${{ inputs.head }}
+        FORGE_FAIL_ON: ${{ inputs.fail-on }}
+        FORGE_REVIEW_BELOW: ${{ inputs.review-below }}
+      run: |
+        set +e
+        forge check --base "$FORGE_BASE" --head "$FORGE_HEAD" \
+          --fail-on "$FORGE_FAIL_ON" --review-below "$FORGE_REVIEW_BELOW" \
+          --json > forge-verdict.json
+        status=$?
+        set -e
+        python - <<'PY'
+        import json, os
+        from forge.compliance import Verdict
+        from forge.report import markdown
+        verdict = Verdict.model_validate(json.load(open("forge-verdict.json")))
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+            fh.write(markdown(verdict))
+        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+            fh.write(f"gate={verdict.gate}\n")
+            fh.write(f"score={'' if verdict.score is None else verdict.score}\n")
+        print(markdown(verdict))
+        PY
+        exit $status

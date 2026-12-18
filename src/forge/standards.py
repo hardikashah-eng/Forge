@@ -1,0 +1,147 @@
+"""Load per-language standards: Forge defaults merged with a repo's reviewed overrides.
+
+Defaults live in ``standards/<language>.yaml`` (shipped inside the package as
+``forge/_standards``). A repo overrides them in ``.forge/standards/<language>.yaml``:
+``toolchain``, ``checks`` and ``penalties`` are merged key by key, and a rule with the
+same ``id`` replaces the default rule entirely.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from importlib import resources
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from forge import globs
+
+Severity = Literal["block", "error", "warning", "info"]
+RuleStatus = Literal["active", "proposed", "disabled"]
+
+
+class CheckSpec(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    tool: str | None = None
+    cmd: str | None = None
+    flags: list[str] = Field(default_factory=list)
+    select: list[str] = Field(default_factory=list)
+    config: str | None = None
+    required: bool = False
+    line_length: int | None = None
+    per_file_ignores: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class Rule(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    title: str
+    description: str
+    rationale: str
+    severity: Severity
+    check: dict[str, Any]
+    paths: list[str] = Field(default_factory=lambda: ["**"])
+    exclude: list[str] = Field(default_factory=list)
+    status: RuleStatus = "active"
+    owner: str | None = None
+    reviewed: str | None = None
+
+    @field_validator("reviewed", mode="before")
+    @classmethod
+    def _date_to_str(cls, value: object) -> object:
+        return None if value is None else str(value)
+
+    def applies_to(self, path: str) -> bool:
+        return globs.match_any(path, self.paths) and not globs.match_any(path, self.exclude)
+
+    def codes_for(self, tool: str) -> list[str]:
+        codes = self.check.get(tool, [])
+        return [str(c) for c in codes] if isinstance(codes, list) else []
+
+
+class Standards(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    language: str
+    version: str = "0"
+    extends: str | None = None
+    files: list[str]
+    toolchain: dict[str, str] = Field(default_factory=dict)
+    checks: dict[str, CheckSpec] = Field(default_factory=dict)
+    penalties: dict[str, int] = Field(default_factory=dict)
+    rules: list[Rule] = Field(default_factory=list)
+
+    def active_rules(self) -> list[Rule]:
+        return [r for r in self.rules if r.status == "active"]
+
+    def covers(self, path: str) -> bool:
+        return globs.match_any(path, self.files)
+
+
+class LoadedStandards(BaseModel):
+    standards: Standards
+    sources: dict[str, str]  # source name -> sha256 of its bytes
+
+
+def available_languages() -> list[str]:
+    root = resources.files("forge").joinpath("_standards")
+    if not root.is_dir():  # running from a source checkout without installing
+        return sorted(p.stem for p in _source_defaults_dir().glob("*.yaml"))
+    return sorted(p.name.removesuffix(".yaml") for p in root.iterdir() if p.name.endswith(".yaml"))
+
+
+def _source_defaults_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "standards"
+
+
+def _default_bytes(language: str) -> bytes:
+    packaged = resources.files("forge").joinpath("_standards", f"{language}.yaml")
+    if packaged.is_file():
+        return packaged.read_bytes()
+    return (_source_defaults_dir() / f"{language}.yaml").read_bytes()
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key in ("toolchain", "penalties"):
+        if key in override:
+            merged[key] = {**base.get(key, {}), **override[key]}
+    if "checks" in override:
+        checks = {k: dict(v) for k, v in base.get("checks", {}).items()}
+        for name, spec in override["checks"].items():
+            checks[name] = {**checks.get(name, {}), **spec}
+        merged["checks"] = checks
+    if "rules" in override:
+        by_id = {r["id"]: r for r in base.get("rules", [])}
+        order = [r["id"] for r in base.get("rules", [])]
+        for rule in override["rules"]:
+            if rule["id"] not in by_id:
+                order.append(rule["id"])
+            by_id[rule["id"]] = rule
+        merged["rules"] = [by_id[i] for i in order]
+    for key in ("files", "version", "extends"):
+        if key in override:
+            merged[key] = override[key]
+    return merged
+
+
+def load(language: str, repo_root: Path | None = None) -> LoadedStandards:
+    """Load the default standards for ``language`` merged with the repo's override, if any."""
+    default_raw = _default_bytes(language)
+    data: dict[str, Any] = yaml.safe_load(default_raw)
+    sources = {f"forge:{language}": _sha(default_raw)}
+    if repo_root is not None:
+        override_path = repo_root / ".forge" / "standards" / f"{language}.yaml"
+        if override_path.is_file():
+            override_raw = override_path.read_bytes()
+            data = _merge(data, yaml.safe_load(override_raw) or {})
+            sources[f".forge/standards/{language}.yaml"] = _sha(override_raw)
+    return LoadedStandards(standards=Standards.model_validate(data), sources=sources)

@@ -1,0 +1,15 @@
+# Forge's own overrides of the default Python standards (standards/python.yaml).
+# Changes here are reviewed like code; they only take effect once merged to main.
+language: python
+extends: forge:python@0.1.0
+
+checks:
+  lint:
+    line_length: 100
+    per_file_ignores:
+      # Forge runs git and its pinned check tools with fixed argument lists.
+      "src/forge/**": ["S603", "S607"]
+      # Tests use assert and drive git in temporary repos.
+      "tests/**": ["S101", "S603", "S607"]
+  format:
+    line_length: 100
