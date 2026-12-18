@@ -43,6 +43,10 @@ def markdown(verdict: Verdict) -> str:
             lines += ["", f"<sub>{r.language}: " + "; ".join(notes) + "</sub>"]
     lines += [
         "",
+        "<sub>Forge 0.1 scores the Compliance dimension; the other scorecard dimensions "
+        "(risk, breaks, maintainability, …) arrive in later versions. "
+        "This comment updates on every push.</sub>",
+        "",
         f"<sub>base `{verdict.base[:12]}` · head `{verdict.head[:12]}` · "
         f"forge {verdict.forge_version} · fingerprint `{verdict.fingerprint[:16]}`</sub>",
     ]

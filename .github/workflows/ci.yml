@@ -32,6 +32,9 @@ jobs:
     name: Forge compliance gate
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # post the scorecard on the PR
     steps:
       - uses: actions/checkout@v4
         with:

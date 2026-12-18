@@ -18,6 +18,12 @@ inputs:
   review-below:
     description: Compliance scores below this go to review.
     default: "80"
+  comment:
+    description: Post the scorecard as a PR comment, updated on every push (true or false).
+    default: "true"
+  github-token:
+    description: Token used to comment on the PR (needs pull-requests write).
+    default: ${{ github.token }}
 outputs:
   gate:
     description: pass, review or block
@@ -42,11 +48,18 @@ runs:
         FORGE_HEAD: ${{ inputs.head }}
         FORGE_FAIL_ON: ${{ inputs.fail-on }}
         FORGE_REVIEW_BELOW: ${{ inputs.review-below }}
+        FORGE_COMMENT: ${{ inputs.comment }}
+        FORGE_PR: ${{ github.event.pull_request.number }}
+        FORGE_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
+        comment_args=()
+        if [ "$FORGE_COMMENT" = "true" ] && [ -n "$FORGE_PR" ]; then
+          comment_args=(--comment-pr "$FORGE_PR")
+        fi
         set +e
         forge check --base "$FORGE_BASE" --head "$FORGE_HEAD" \
           --fail-on "$FORGE_FAIL_ON" --review-below "$FORGE_REVIEW_BELOW" \
-          --json > forge-verdict.json
+          "${comment_args[@]}" --json > forge-verdict.json
         status=$?
         set -e
         python - <<'PY'

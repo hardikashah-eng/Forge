@@ -1,0 +1,58 @@
+"""Post the scorecard on the pull request as one comment that is updated on every push."""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from typing import Any
+
+MARKER = "<!-- forge-scorecard -->"
+_API = "https://api.github.com"
+
+
+def _request(token: str, method: str, url: str, body: dict[str, Any] | None = None) -> Any:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - fixed https host
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - fixed https host
+        raw = resp.read()
+    return json.loads(raw) if raw else None
+
+
+def with_marker(markdown: str) -> str:
+    return f"{MARKER}\n{markdown}"
+
+
+def find_comment(comments: list[dict[str, Any]]) -> int | None:
+    """Return the id of Forge's existing scorecard comment, if there is one."""
+    for comment in comments:
+        if MARKER in str(comment.get("body", "")):
+            return int(comment["id"])
+    return None
+
+
+def upsert_pr_comment(token: str, repository: str, pr_number: int, markdown: str) -> str:
+    """Create or update the scorecard comment on ``owner/repo`` PR ``pr_number``.
+
+    Returns the comment's URL.
+    """
+    base = f"{_API}/repos/{repository}/issues"
+    comments: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = _request(token, "GET", f"{base}/{pr_number}/comments?per_page=100&page={page}")
+        comments += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    body = {"body": with_marker(markdown)}
+    existing = find_comment(comments)
+    if existing is None:
+        created = _request(token, "POST", f"{base}/{pr_number}/comments", body)
+        return str(created["html_url"])
+    updated = _request(token, "PATCH", f"{base}/comments/{existing}", body)
+    return str(updated["html_url"])

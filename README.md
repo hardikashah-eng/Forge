@@ -259,7 +259,7 @@ jobs:
         with: { fail-on: block }
 ```
 
-The report is written to the job summary, and `gate` and `score` are available as step outputs.
+The scorecard is posted on the PR as a comment that updates on every push (give the job `pull-requests: write`; set `comment: false` to turn it off). It is also written to the job summary, and `gate` and `score` are available as step outputs.
 
 **MCP server** (any coding agent)
 
