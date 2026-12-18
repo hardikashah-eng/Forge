@@ -129,6 +129,7 @@ class Risk(Dimension):
                              f"r={float(u.r):.2f} ({u.lines} lines)")
             )  # fmt: skip
         result.extra["units"] = len(units)
+        result.extra["max_criticality"] = float(max(u.c for u in units))
         result.extra["profile"] = "found" if profile is not None else "default criticality"
         return result
 
