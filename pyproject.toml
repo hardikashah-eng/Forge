@@ -8,7 +8,8 @@ version = "0.1.0"
 description = "Risk-aware merge control for agent-written PRs: deterministic, agent-blind PR scorecards."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
+classifiers = ["License :: OSI Approved :: Apache Software License"]
 dependencies = [
     "pydantic>=2.6",
     "pyyaml>=6",
