@@ -1,0 +1,57 @@
+# Forge default standards for Python. Repos override this in .forge/standards/python.yaml.
+language: python
+version: 0.1.0
+files: ["**/*.py"]
+
+toolchain:                      # pinned; Forge records these in every verdict's fingerprint
+  python: "3.12"
+  mypy: "2.3.1"
+  ruff: "0.16.9"
+
+checks:
+  typecheck: { tool: mypy, flags: ["--strict"] }
+  lint:      { tool: ruff, select: ["E", "F", "B", "I", "UP", "S"] }
+  format:    { tool: ruff-format }
+  tests:     { cmd: "pytest -q", required: true }
+
+rules:
+  - id: py.no-bare-except
+    title: No bare except
+    description: Catch specific exceptions, never `except:`.
+    rationale: Bare except also swallows KeyboardInterrupt and SystemExit and hides bugs.
+    severity: error
+    check: { ruff: [E722] }
+    status: active
+
+  - id: py.no-mutable-defaults
+    title: No mutable default arguments
+    description: Use None and create the list or dict inside the function.
+    rationale: Mutable defaults are shared across calls and leak state.
+    severity: error
+    check: { ruff: [B006] }
+    status: active
+
+  - id: py.typed-public-api
+    title: Type every public function
+    description: Public functions and methods have full type hints.
+    rationale: Lets mypy catch interface breaks before runtime.
+    severity: error
+    check: { mypy: [no-untyped-def] }
+    status: active
+
+  - id: py.no-eval
+    title: No eval or exec
+    description: Don't run code built from strings.
+    rationale: Code injection risk and impossible to analyze statically.
+    severity: block
+    check: { ruff: [S307, S102] }
+    status: active
+
+  - id: py.no-print-in-library
+    title: Log, don't print
+    description: Library code uses logging, not print().
+    rationale: print() output can't be filtered, routed or silenced.
+    severity: warning
+    check: { ruff: [T201] }
+    paths: ["src/**"]
+    status: active

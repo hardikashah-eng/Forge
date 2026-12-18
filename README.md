@@ -230,3 +230,42 @@ Runs locally or in CI. Bitbucket and GitHub merge checks are both targets.
 3. Turn on enforcement, starting with untrusted agents and the most critical paths.
 
 Success measures: fewer reverts and HIL regressions on agent PRs, and fewer review hours spent on low-risk ones.
+
+---
+
+## Getting started (v0.1: Compliance for Python)
+
+The first working piece is the **Compliance** dimension for Python: new lint (ruff), type (mypy `--strict`) and format failures cost points, failures already present at the base are free, and blocking standards rules fail the check. Standards are read from the **base** revision, so a PR can't relax the rules it is judged by. Other languages are listed as not scored yet.
+
+**Command line**
+
+```bash
+pip install "git+https://github.com/hardikashah-eng/forge"
+forge check --base origin/main --head HEAD            # exit 1 when the gate is BLOCK
+forge check --base origin/main --fail-on review      # stricter: also fail on REVIEW
+forge check --base origin/main --json                # full verdict with fingerprint
+```
+
+**GitHub Actions**
+
+```yaml
+jobs:
+  forge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: hardikashah-eng/forge@main
+        with: { fail-on: block }
+```
+
+The scorecard is posted on the PR as a comment that updates on every push (give the job `pull-requests: write`; set `comment: false` to turn it off). It is also written to the job summary, and `gate` and `score` are available as step outputs.
+
+**MCP server** (any coding agent)
+
+```bash
+pip install "forge-pr[mcp] @ git+https://github.com/hardikashah-eng/forge"
+forge-mcp      # stdio server with check_compliance and list_standards
+```
+
+**Changing the rules for your repo**: add `.forge/standards/python.yaml` and merge it through review. See this repo's own [`.forge/standards/python.yaml`](.forge/standards/python.yaml) for an example (line length 100, per-path ignores).
