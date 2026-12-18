@@ -172,6 +172,47 @@ Rules:
 - Effort (optional, from policy): median cost per solved case within a set ratio of the onboarded agents. Each case must stay within its token, time and iteration caps.
 - The result sets the agent's starting tier and risk budget (P1: agent permissions and risk budgets), and expires when the agent's model or version changes.
 
+### Onboarding and the agent registry (the track record)
+
+Every onboarding decision, and everything an agent does afterwards, is kept as evidence in an **agent registry**: an append-only Git repo for the organisation (for example `forge-registry`), read by the gate from its default branch.
+
+**What a registry entry holds**
+
+| Record | Contents |
+|---|---|
+| Identity | Agent name, vendor, model and version, harness version, owner (the accountable human or team) |
+| Qualification | Suite name and version, pass rate per set (known regressions, improvements, no-ops), scorecard medians, effort totals and medians, every failed case, run fingerprints, and a link to the full report |
+| Decision | Onboarded or rejected, starting tier and risk budget, the thresholds that applied, approver(s), date, expiry (model or version change, or a date) |
+| Track record (appended over time) | Per merged MR: gate result, scorecard summary and effort. Later: regressions attributed to its MRs, and every requalification, tier change, suspension or retirement, with the reason |
+
+**Rules**
+
+- **Append-only.** Merged entries are never edited. A change of status is a new entry, enforced the same way as locked specs (`forge registry verify`).
+- **Approval is a reviewed PR.** An entry takes effect only when code owners merge it. The merged PR is the approval record: who, when, on what evidence.
+- **The gate checks it.** A PR whose agent identity has no current entry (unregistered, expired or suspended) goes to the policy's gate level (block by default). This uses the agent identity work (P1).
+- **Evidence is reproducible.** Each entry pins the suite version, the Forge version and the fingerprints, so a reviewer can re-run the qualification later and get the same result.
+
+**Commands (planned)**
+
+| Command | What it does |
+|---|---|
+| `forge agent qualify --agent "<launch command>" --name <agent> --version <v> --suite <suite>` | Runs the suite in the sandbox and writes a signed qualification report (scores, results, effort, fingerprints) |
+| `forge agent onboard --report <report>` | Opens a draft PR to the registry with the entry and the proposed tier; merging it onboards the agent |
+| `forge agent list` / `forge agent show <agent>` | Current agents with tier and expiry / one agent's full history: qualifications, decisions, MR track record, regressions, effort |
+| `forge agent compare <a> <b>` | Side by side on the same suite: pass rates, scorecards, cost, time, iterations |
+| `forge agent requalify <agent>` | Re-runs the suite (required on a model or version change, or at expiry) and opens a new entry |
+| `forge agent suspend <agent> --reason` / `forge agent retire <agent>` | Opens an entry that removes the agent's merge rights, with the reason |
+
+The MCP server gets the matching tools (`qualify_agent`, `agent_record`, `compare_agents`), so an onboarding can also be run from an agent session. The decision still lands only through the reviewed registry PR.
+
+**Onboarding a new agent, end to end**
+
+1. Register its identity: a scoped token or bot account tied to an accountable owner.
+2. Run `forge agent qualify` against the current suite, plus the enterprise's private suite.
+3. Run `forge agent onboard`, which opens the registry PR with the report attached.
+4. Code owners review the evidence and merge the PR, or reject it. Merging onboards the agent at its starting tier and budget.
+5. From then on, every merged MR adds to its track record. Requalification is triggered by a version change, expiry, or a regression rate above policy.
+
 ### Keeping it honest
 
 - **Contamination.** Public cases may be in an agent's training data. Each enterprise adds a private suite mined from its own repos, and part of every suite is held back and rotated.
