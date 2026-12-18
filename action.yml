@@ -1,4 +1,4 @@
-# Use this action from a pull_request_target workflow, pinned to a release commit
+# Use this action from a trusted workflow (workflow_run, see forge-gate.yml), pinned to a release commit
 # (hardikashah-eng/forge@<sha>), with the TARGET branch checked out and the PR head
 # fetched as data. See .github/workflows/forge-gate.yml for the full pattern.
 name: Forge compliance

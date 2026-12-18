@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -83,6 +84,20 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--repo", type=Path, default=Path("."))
     verify.add_argument("--base", required=True)
     verify.add_argument("--head", default="HEAD")
+
+    post = sub.add_parser(
+        "post",
+        help="Post a scorecard made by `forge score` and set the gate's commit status",
+        description="Used by the reporting job of the gate workflow, which never touches PR "
+        "code: it reads the scoring job's JSON and Markdown and talks to GitHub.",
+    )
+    post.add_argument("--repository", required=True, help="owner/repo")
+    post.add_argument("--pr", type=int, required=True)
+    post.add_argument("--sha", required=True, help="PR head commit to set the status on")
+    post.add_argument("--scorecard", type=Path, help="JSON from `forge score --json`")
+    post.add_argument("--markdown", type=Path, help="Markdown from `forge score`")
+    post.add_argument("--target-url", help="link shown on the status, e.g. the run")
+    post.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
 
     cs = sub.add_parser(
         "changeset", help="Score linked PRs across repos together and gate them as one change"
@@ -199,21 +214,45 @@ def _explain(args: argparse.Namespace) -> int:
     return 0
 
 
-def _comment(args: argparse.Namespace, text: str) -> None:
+def _comment(args: argparse.Namespace, text: str, pr: int | None = None) -> None:
+    pr_number = pr if pr is not None else args.comment_pr
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token or not args.repository:
         print("forge: --comment-pr needs a token and --repository; skipped", file=sys.stderr)
         return
     try:
-        url = github.upsert_pr_comment(token, args.repository, args.comment_pr, text)
+        url = github.upsert_pr_comment(token, args.repository, pr_number, text)
     except (URLError, OSError, ValueError) as exc:  # never fail the gate over a comment
-        print(f"forge: could not comment on PR #{args.comment_pr}: {exc}", file=sys.stderr)
+        print(f"forge: could not comment on PR #{pr_number}: {exc}", file=sys.stderr)
         return
     print(f"forge: scorecard posted to {url}", file=sys.stderr)
 
 
+def _post(args: argparse.Namespace) -> int:
+    token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("forge: post needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
+        return 2
+    gate: str | None = None
+    if args.scorecard and args.scorecard.is_file():
+        try:
+            gate = str(json.loads(args.scorecard.read_text(encoding="utf-8"))["gate"])
+        except (ValueError, KeyError):
+            gate = None
+    if gate not in (None, "pass", "review", "block"):
+        gate = None
+    if args.markdown and args.markdown.is_file() and gate is not None:
+        _comment(args, args.markdown.read_text(encoding="utf-8"), pr=args.pr)
+    state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
+    github.set_status(token, args.repository, args.sha, state, description, args.target_url)
+    print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
+    return 0 if state == "success" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "post":
+        return _post(args)
     if args.command == "baseline":
         return _baseline(args)
     if args.command == "spec":

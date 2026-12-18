@@ -1,0 +1,18 @@
+# Starts the Forge gate for a pull request. This file runs from the PR, so it does
+# nothing but exist: it has no permissions and no steps that matter. The gate itself
+# (forge-gate.yml) runs from the default branch when this workflow completes.
+name: Forge request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  request:
+    name: Request the Forge gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do here
+        run: echo "The Forge gate runs from the default branch once this completes."
