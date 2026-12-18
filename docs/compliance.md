@@ -24,7 +24,12 @@ Failures that already exist at the base commit are listed in the report but cost
 | Standards rule, severity `warning` | 3 each | — |
 | Lint warning | 1 each | — |
 | Formatting violation | 1 per file | — |
-| A required check couldn't run | — | Dimension is `n/a`, goes to review |
+| Test removed, or newly skipped | 20 each | Review |
+| Test assertions reduced | 10 each | Review |
+| A required check couldn't run | — | Incomplete evidence: **block** (`on_check_error`) |
+| A tool ran at a version other than the pin | — | Incomplete evidence: **block** (`on_toolchain_mismatch`) |
+| Changed code in a language Forge can't score yet | — | Incomplete evidence: **review** (`on_unscored_language`) |
+| A dependency the type checker can't see | 0 | Incomplete evidence: listed, pass (`on_dependency_gap`) |
 
 Penalties can be changed per repo in the standards file.
 
@@ -33,7 +38,7 @@ Penalties can be changed per repo in the standards file.
 Every finding counts in exactly one dimension:
 
 - Lint rules tagged `category: readability` (naming, function length) count only in **Readability**.
-- Deleted, skipped or weakened tests count only in **Breaks**.
+- Deleted, skipped or weakened tests count here (test integrity) until the **Breaks** dimension ships; then they move there.
 - Everything else (build, type, test results, lint, formatting, standards rules) counts here.
 
 ---
@@ -43,16 +48,23 @@ Every finding counts in exactly one dimension:
 Penalties are added up per language, using the findings in that language's files:
 
 ```text
-Compliance_lang = max( 0, 100 − Σ penalties of new findings in that language )
+Compliance_lang = max( 0, 100 − defects − min(hygiene, 15) − min(cosmetic, 5) )
 Compliance      = min over all languages the PR touches
 ```
+
+Every finding has a **tier**, set per language in the standards file (`tiers:`, where the longest matching code prefix wins). Defects (type errors, likely bugs, security issues, `error` and `block` rules, test integrity) cost full points. Hygiene findings (unused names, noisy heuristics, `warning` rules) and cosmetic ones (formatting, line length, import order) are capped, so style noise can't drown out a real defect. Two more limits:
+
+- After the third finding of the same code, each more costs 1 point.
+- Test-integrity points are capped at 40, but any one of them still sends the PR to review.
+
+All caps and gates live in `.forge/policy.yaml`. See [trust-model.md](trust-model.md) for the reasoning and the [baseline](baseline/README.md) for how they were calibrated.
 
 The lowest language wins. A clean Python change doesn't hide a failing C++ build in the same PR.
 
 Default gates:
 
-- **Block:** any build failure, new test failure, or `block` rule.
-- **Review:** compliance below 80.
+- **Block:** any build failure, new test failure or `block` rule, a check that can't run, or a tool at the wrong version.
+- **Review:** compliance below 80, test integrity findings, or changed code Forge can't score.
 
 Example: a PR touches C++ and Python. The C++ side adds one type error (10), two lint warnings (2) and one `warning` rule hit (3), giving 100 − 15 = 85. The Python side is clean, giving 100. Compliance is 85.
 
@@ -138,7 +150,7 @@ Standards are reviewed like the risk profile:
 3. **Change later.** `propose_standard_change` edits a rule and opens a PR. `.forge/standards/` should have a CODEOWNERS entry, so only its owners can approve changes to it.
 4. **Publish.** `render_standards` turns the YAML into `STANDARDS.md`, a readable page listing each rule with its rationale and owner, so people can review the standards without reading YAML.
 
-A rule change takes effect when its PR merges, and only for PRs scored after that. The standards commit is part of the fingerprint, so you can always see which rules a past verdict used.
+A rule change takes effect when its PR merges, and only for PRs scored after that. Standards are always read from the **tip of the target branch**, never from the PR being judged, so a PR can't relax its own rules. The standards commit is part of the fingerprint, so you can always see which rules a past verdict used.
 
 ### Example: C++ with no threads, capped at C++14
 

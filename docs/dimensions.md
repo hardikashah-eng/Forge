@@ -94,15 +94,16 @@ When a signal comes up again and again, turn it into a real collector instead of
 # forge/collectors/my_collector.py
 from forge.collectors import Collector, Context, Result
 
+
 class MyCollector(Collector):
     id = "my_collector"
-    version = "1"                       # bump when the output can change
+    version = "1"  # bump when the output can change
 
     def collect(self, ctx: Context, params: dict) -> Result:
         # ctx gives the canonical diff, base/head trees, profile,
         # history snapshot and recorded CI results. No network access.
         ...
-        return Result(value=0.92)       # or Result(findings=[...])
+        return Result(value=0.92)  # or Result(findings=[...])
 ```
 
 Collector rules:
