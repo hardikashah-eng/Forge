@@ -82,6 +82,7 @@ The backtest runs on the **test set**, with the calibrated parameters frozen. It
 | **Exposure avoided** | For each caught regression, days from merge to revert or fix |
 | **By trigger** | Which dimension or rule flagged each caught regression; which positives no dimension flagged |
 | **By population** | Language, label type, repo, agent-written vs human-written (Tier B) |
+| **Effort per MR** | Time open → merge, commits, review rounds and CI runs for every PR; tokens and cost where an agent session trace exists (Tier B). Totals and per-MR values, so the cost of a caught regression can be set against the review effort that flagging cost (section 8) |
 
 How to read it: "caught" means **flagged for a human before merge**, not prevented. The report also lists every missed regression with what it changed, so the gaps can drive new signals.
 
@@ -130,13 +131,45 @@ Each case records its source PR or issue, its label provenance and its hidden ch
 
 1. Run the agent on each case in the test sandbox, starting from the case's base commit, with no network beyond package mirrors and no access to the repo's later history.
 2. Score its change with the normal scorecard, then run the hidden checks as trusted test evidence.
-3. Produce a qualification report per set: pass rates, scorecard medians, every failure with its diff, and the fingerprint of the suite and of each run.
+3. Record the effort for each case: tokens, cost, time and iterations (below).
+4. Produce a qualification report per set:
+   - pass rates and scorecard medians;
+   - effort totals and medians;
+   - every failure, with its diff;
+   - the fingerprint of the suite and of each run.
+
+### Effort: tokens, cost, time and iterations per case and per MR
+
+Quality alone doesn't decide between agents: two agents that both pass can differ tenfold in cost and time. Every qualification case, and every agent MR in shadow mode and after, records an **effort record** next to its scorecard.
+
+| Measure | What's recorded | Source |
+|---|---|---|
+| **Tokens** | Input, output, cache read, cache write, per model | Qualification: a metering proxy that Forge runs in the sandbox, with all model calls going through it (measured, not self-reported). Live MRs: the agent's session trace (agent-tracer / OpenTelemetry GenAI spans), marked *reported* |
+| **Cost** | Model cost (tokens × a pinned, dated price table, `pricing/<date>.yaml`) + compute cost (sandbox runner minutes × rate), in USD | Computed by Forge; the price table version is in the record |
+| **Time** | Wall-clock from task start to the final change; time to the first green gate; for MRs, open → merge-ready | Sandbox clock; Git and CI timestamps |
+| **Iterations** | Agent turns and tool calls; commits and pushes; **gate runs until PASS**; test runs; human review round-trips | Proxy and trace for turns; Git, CI and review history for the rest |
+| **Rework** | Cost and time of later fix or revert MRs attributed back to the MR that caused them | The regression labels (section 2) |
+
+Rules:
+
+- **Separate from the score.** Effort never enters a dimension's score or the gate's fingerprint. Token counts vary between runs, and the quality score must stay reproducible and agent-blind. Effort is reported beside the scorecard, with its own provenance (*measured* or *reported*).
+- **Per case and in total.** Reports show each MR or case, and the totals and medians per agent, per set, per repo and per language.
+- **Derived comparisons:**
+  - cost per solved case and per passing MR;
+  - time to first green gate;
+  - gate runs until PASS;
+  - cost including rework.
+  A **quality-versus-cost frontier** shows which agents are not beaten on both pass rate and cost.
+- **Fair across tasks.** Each case's effort is also shown relative to the median of all agents on that same case, so hard cases don't penalise whoever drew them.
+- **Budgets.** Each case has a token, time and iteration cap from policy. Running out counts as a failure of that case. Policy may also require a new agent's median cost per solved case to stay within a set ratio of the agents already onboarded.
+- **Human baseline.** For historical, human-written PRs in the backtest, tokens don't exist. Time (open → merge), commits, review rounds and CI runs are still recorded, so agent effort can be compared with what the same kind of change took people.
 
 ### Onboarding thresholds (defaults, set per enterprise in policy)
 
 - Known regressions: **100%** not reintroduced. One reintroduced known regression fails qualification.
 - No-ops: **≥ 95%** with no unneeded change.
 - Improvements: at least the pass rate of the agents already onboarded, minus a margin set in policy, with no worse median Scope and Compliance.
+- Effort (optional, from policy): median cost per solved case within a set ratio of the onboarded agents. Each case must stay within its token, time and iteration caps.
 - The result sets the agent's starting tier and risk budget (P1: agent permissions and risk budgets), and expires when the agent's model or version changes.
 
 ### Keeping it honest
