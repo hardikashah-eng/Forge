@@ -20,7 +20,10 @@ for one well-known way to switch tests off:
 - ``build-tag-hides-tests``: a Go ``_test.go`` file gained a ``//go:build`` constraint;
 - ``coverage-threshold-lowered``: a coverage threshold went down (coverage.py
   ``fail_under``, ``--cov-fail-under``, Jest ``coverageThreshold``, Codecov ``target``,
-  tarpaulin ``--fail-under``).
+  tarpaulin ``--fail-under``);
+- ``gate-tampering``: a workflow could vouch for the PR instead of the gate. Forge's gate
+  workflows were changed or deleted, or another workflow gained ``statuses: write`` or
+  ``checks: write``, or names the gate's status (``Forge compliance gate``).
 """
 
 from __future__ import annotations
@@ -73,6 +76,33 @@ _COVERAGE = re.compile(
     r"(fail_under\s*=\s*|--cov-fail-under[= ]|--fail-under[= ]|\btarget:\s*|"
     r"\"?(?:branches|functions|lines|statements)\"?\s*:\s*)(\d+(?:\.\d+)?)%?"
 )
+
+
+GATE_FILES = {".github/workflows/forge-gate.yml", ".github/workflows/forge-request.yml"}
+_STATUS_WRITE = re.compile(r"^\s*(statuses|checks)\s*:\s*write\b|write-all", re.M)
+_GATE_NAME = "Forge compliance gate"
+
+
+def _gate(path: str, before: str, after: str, deleted: bool) -> list[Finding]:
+    if not path.startswith(".github/workflows/"):
+        return []
+    if path in GATE_FILES:
+        if before == after:
+            return []
+        what = "deleted" if deleted else ("added" if not before else "changed")
+        return [_finding("gate-tampering", path, 0, f"the Forge gate workflow was {what}")]
+    out: list[Finding] = []
+    gained = len(_STATUS_WRITE.findall(after)) > len(_STATUS_WRITE.findall(before))
+    if gained:
+        match = _STATUS_WRITE.search(after)
+        line = after[: match.start()].count("\n") + 1 if match else 0
+        out.append(_finding("gate-tampering", path, line,
+                            "a workflow can now write commit statuses or checks, so it could "
+                            "report the gate as passed"))  # fmt: skip
+    if _GATE_NAME in after and _GATE_NAME not in before:
+        out.append(_finding("gate-tampering", path, _line_of(after, _GATE_NAME),
+                            f"a workflow other than the gate names '{_GATE_NAME}'"))  # fmt: skip
+    return out
 
 
 def _read(root: Path, path: str) -> str:
@@ -191,6 +221,7 @@ def detect(
             findings += _runner(path, before, after)
         if globs.match_any(path, COVERAGE_FILES):
             findings += _coverage(path, before, after)
+        findings += _gate(path, before, after, path in deleted)
         if path.endswith("_test.go") and path not in deleted:
             if _GO_BUILD_TAG.search(after) and not _GO_BUILD_TAG.search(before):
                 tag = _GO_BUILD_TAG.search(after)

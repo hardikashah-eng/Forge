@@ -306,3 +306,29 @@ def test_rules_forge_cannot_check_are_listed(tmp_path: Path) -> None:
     head = _commit(repo, {"m_test.go": "package m\n\n// more\n"})
     verdict = compliance.check(repo, base, head)
     assert "go.race-free" in _lang(verdict, "go").rules_not_enforced
+
+
+def test_a_workflow_that_could_fake_the_gate_is_blocked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    base = _commit(repo, {"a.py": "x = 1\n"})
+    fake = (
+        "on: pull_request\npermissions:\n  statuses: write\njobs:\n  ok:\n    steps:\n"
+        "      - run: gh api repos/o/r/statuses/sha -f context='Forge compliance gate'\n"
+    )
+    head = _commit(repo, {".github/workflows/sneaky.yml": fake})
+    verdict = compliance.check(repo, base, head)
+    assert [s.finding.code for s in verdict.test_bypass] == ["gate-tampering", "gate-tampering"]
+    assert verdict.gate == "block"
+
+
+def test_changing_the_gate_workflow_needs_a_declaration(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    base = _commit(repo, {".github/workflows/forge-gate.yml": "name: Forge gate\n"})
+    head = _commit(
+        repo,
+        {".github/workflows/forge-gate.yml": "name: Forge gate\n# tweak\n"},
+        "Tweak the gate\n\nForge-Test-Change: add a toolchain to the gate",
+    )
+    verdict = compliance.check(repo, base, head)
+    assert [s.finding.code for s in verdict.test_bypass] == ["gate-tampering"]
+    assert verdict.gate == "review"

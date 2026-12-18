@@ -13,7 +13,7 @@ class Compliance(Dimension):
     title = "Compliance"
     order = 90
     spec_file = "scoring/compliance.v2.md"
-    spec_sha256 = "eadf6e04fbbc80ff47aca4a9cacb8458deb75af9773f14db6e2c8aae34a5975b"
+    spec_sha256 = "8d5b3dda89bc7a7c166a1d5a927bcece0dcedb70abbe04ae85ba56d2644df03b"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         verdict = compliance.check_in(ctx)

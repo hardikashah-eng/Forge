@@ -67,6 +67,8 @@ Forge-Test-Change: the Go suite moved to platform-go
 
 It's still scored and goes to human review, but it isn't blocked.
 
+The same applies to **gate tampering**: changing or deleting Forge's gate workflows, or adding a workflow that can write commit statuses or checks, or that names the gate's status. Such a workflow could report the gate as passed, so it is blocked unless declared, and then goes to review.
+
 ---
 
 ## 2. Calculating the score

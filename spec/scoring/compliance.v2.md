@@ -85,7 +85,8 @@ Changes that stop tests from running, or from failing the build, without touchin
 - a test command removed from CI, made to ignore failure (`|| true`, `continue-on-error: true`, `if: false`) or given a filter that deselects tests;
 - test-runner configuration that excludes tests (pytest `addopts`/`collect_ignore`, Jest/Vitest ignore patterns or `passWithNoTests`, Cargo `test = false`, CTest registrations removed);
 - a Go `//go:build` constraint added to a `_test.go` file;
-- a coverage threshold lowered or removed.
+- a coverage threshold lowered or removed;
+- gate tampering: Forge's gate workflows changed or deleted, or another workflow gains `statuses: write`/`checks: write` or names the gate's status, so it could report the gate as passed.
 
 Each costs `test_bypass` (40). An undeclared bypass is gated by `on_test_bypass` (block by default). A PR can declare it with a `Forge-Test-Change: <reason>` git trailer; then it is still scored, and gated at review.
 
