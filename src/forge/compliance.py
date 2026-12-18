@@ -23,15 +23,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from forge import __version__, gitutil
-from forge import policy as policy_mod
-from forge import standards as std_mod
+from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import python_test_integrity
 from forge.policy import GateLevel, Policy
@@ -173,69 +171,47 @@ def check(
     ``policy_ref`` is the trusted revision whose ``.forge/`` standards and policy apply.
     It defaults to ``base`` as given (the target branch tip), not the merge base.
     """
-    repo = repo.resolve()
-    head_sha = gitutil.resolve(repo, head)
-    target_sha = gitutil.resolve(repo, base)
-    policy_sha = gitutil.resolve(repo, policy_ref) if policy_ref else target_sha
-    compare_sha = gitutil.merge_base(repo, target_sha, head_sha) if use_merge_base else target_sha
+    with open_context(repo, base, head, policy_ref, review_below, use_merge_base) as ctx:
+        return check_in(ctx)
 
-    with tempfile.TemporaryDirectory(prefix="forge-") as tmp:
-        tmp_path = Path(tmp)
-        head_tree = gitutil.export_tree(repo, head_sha, tmp_path / "head")
-        base_tree = gitutil.export_tree(repo, compare_sha, tmp_path / "base")
-        policy_tree = (
-            base_tree
-            if policy_sha == compare_sha
-            else gitutil.export_tree(repo, policy_sha, tmp_path / "policy")
+
+def check_in(ctx: Context) -> Verdict:
+    """Score Compliance inside an already opened scoring context."""
+    by_language: dict[str, list[str]] = {}
+    deleted_by_language: dict[str, list[str]] = {}
+    unscored: list[str] = []
+    for path in ctx.changed:
+        file_language = ctx.language_of(path)
+        if file_language is not None:
+            by_language.setdefault(file_language, []).append(path)
+        elif _looks_like_code(path):
+            unscored.append(path)
+    for path in ctx.deleted:
+        file_language = ctx.language_of(path)
+        if file_language is not None:
+            deleted_by_language.setdefault(file_language, []).append(path)
+            by_language.setdefault(file_language, [])
+
+    results = [
+        _score_language(
+            language,
+            files,
+            deleted_by_language.get(language, []),
+            ctx.standards[language],
+            ctx.policy,
+            ctx.repo,
+            ctx.compare_sha,
+            (ctx.base_tree, ctx.head_tree),
+            ctx.work / f"compliance-{language}",
         )
-
-        loaded_policy = policy_mod.load(policy_tree)
-        policy = loaded_policy.policy
-        if review_below is not None:
-            gate_rules = policy.gate.model_copy(update={"review_below": review_below})
-            policy = policy.model_copy(update={"gate": gate_rules})
-
-        loaded: dict[str, Standards] = {}
-        sources: dict[str, dict[str, str]] = {}
-        for language in std_mod.available_languages():
-            result = std_mod.load(language, policy_tree)
-            loaded[language] = result.standards
-            sources[language] = result.sources
-
-        by_language: dict[str, list[str]] = {}
-        deleted_by_language: dict[str, list[str]] = {}
-        unscored: list[str] = []
-        for path in gitutil.changed_files(repo, compare_sha, head_sha):
-            file_language = _language_of(path, loaded)
-            if file_language is not None:
-                by_language.setdefault(file_language, []).append(path)
-            elif _looks_like_code(path):
-                unscored.append(path)
-        for path in gitutil.deleted_files(repo, compare_sha, head_sha):
-            file_language = _language_of(path, loaded)
-            if file_language is not None:
-                deleted_by_language.setdefault(file_language, []).append(path)
-                by_language.setdefault(file_language, [])
-
-        results = [
-            _score_language(
-                language,
-                files,
-                deleted_by_language.get(language, []),
-                loaded[language],
-                policy,
-                repo,
-                compare_sha,
-                (base_tree, head_tree),
-                tmp_path / f"work-{language}",
-            )
-            for language, files in sorted(by_language.items())
-        ]
-
-    used_sources = {k: v for r in results for k, v in sources[r.language].items()}
-    if loaded_policy.source:
-        used_sources[".forge/policy.yaml"] = loaded_policy.source
-    return _verdict(compare_sha, head_sha, policy_sha, results, unscored, used_sources, policy)
+        for language, files in sorted(by_language.items())
+    ]
+    used_sources = {k: v for r in results for k, v in ctx.standards_sources[r.language].items()}
+    if ctx.policy_source:
+        used_sources[".forge/policy.yaml"] = ctx.policy_source
+    return _verdict(
+        ctx.compare_sha, ctx.head_sha, ctx.policy_sha, results, unscored, used_sources, ctx.policy
+    )
 
 
 def _score_language(

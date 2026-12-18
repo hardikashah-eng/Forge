@@ -296,6 +296,10 @@ The first working piece is the **Compliance** dimension for Python:
 
 See [docs/trust-model.md](docs/trust-model.md) for the guarantees and [docs/roadmap.md](docs/roadmap.md) for what comes next.
 
+**Scorecard**
+
+`forge score` runs every dimension on the same inputs and posts one scorecard per PR. Each dimension's formula lives in a locked spec file under [`spec/scoring/`](spec/scoring/), which no PR can change (see [`spec/README.md`](spec/README.md)). `forge explain <dimension>` shows how a score was calculated: each signal's measured value, its anchors, weight and the points it moved.
+
 **Command line**
 
 ```bash
@@ -303,6 +307,9 @@ pip install "git+https://github.com/hardikashah-eng/forge"
 forge check --base origin/main --head HEAD            # exit 1 when the gate is BLOCK
 forge check --base origin/main --fail-on review      # stricter: also fail on REVIEW
 forge check --base origin/main --json                # full verdict with fingerprint
+forge score --base origin/main                        # every dimension, one gate
+forge explain compliance --base origin/main --formula # how one score was calculated
+forge spec verify --base origin/main --head HEAD      # fail if a locked spec changed
 forge baseline https://github.com/pallets/flask --count 20 --runs 3   # replay merged PRs
 ```
 

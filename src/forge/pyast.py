@@ -1,0 +1,231 @@
+"""Python syntax-tree helpers shared by the scorecard dimensions. Pure and deterministic."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+
+FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclass(frozen=True)
+class FunctionInfo:
+    qualname: str
+    name: str
+    start: int
+    end: int
+    node: FunctionNode
+    params: tuple[str, ...]
+    required: tuple[str, ...]
+    is_method: bool
+    has_doc: bool
+
+    @property
+    def is_public(self) -> bool:
+        return not any(part.startswith("_") for part in self.qualname.split("."))
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
+
+    def touches(self, lines: set[int]) -> bool:
+        return any(self.start <= line <= self.end for line in lines)
+
+
+def parse(text: str | None) -> ast.Module | None:
+    if text is None:
+        return None
+    try:
+        return ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _params(node: FunctionNode, is_method: bool) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    args = node.args
+    positional = [a.arg for a in [*args.posonlyargs, *args.args]]
+    if is_method and positional and positional[0] in ("self", "cls"):
+        positional = positional[1:]
+    n_defaults = len(args.defaults)
+    required = positional[: len(positional) - n_defaults] if n_defaults else list(positional)
+    kwonly = [a.arg for a in args.kwonlyargs]
+    required += [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
+    return tuple(positional + kwonly), tuple(required)
+
+
+def functions(tree: ast.Module) -> list[FunctionInfo]:
+    """Module-level functions and methods of module-level classes (nested ones included)."""
+    found: list[FunctionInfo] = []
+
+    def visit(body: list[ast.stmt], prefix: str, in_class: bool) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, f"{prefix}{node.name}.", True)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params, required = _params(node, in_class)
+                found.append(
+                    FunctionInfo(
+                        qualname=prefix + node.name,
+                        name=node.name,
+                        start=node.lineno,
+                        end=node.end_lineno or node.lineno,
+                        node=node,
+                        params=params,
+                        required=required,
+                        is_method=in_class,
+                        has_doc=ast.get_docstring(node) is not None,
+                    )
+                )
+
+    visit(tree.body, "", False)
+    return found
+
+
+def public_symbols(tree: ast.Module) -> dict[str, ast.stmt]:
+    """Public module-level functions, classes and their public methods, by qualified name."""
+    out: dict[str, ast.stmt] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name.startswith("_"):
+                continue
+            out[node.name] = node
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                        not item.name.startswith("_")
+                    ):
+                        out[f"{node.name}.{item.name}"] = item
+    return out
+
+
+def module_name(path: str) -> str:
+    """``src/pkg/mod.py`` -> ``pkg.mod``; ``pkg/__init__.py`` -> ``pkg``."""
+    parts = path.removesuffix(".py").split("/")
+    if parts and parts[0] in ("src", "lib"):
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def imports(tree: ast.Module, module: str, is_package: bool = False) -> set[str]:
+    """Absolute names of modules imported by ``module`` (relative imports resolved)."""
+    package = module if is_package else module.rpartition(".")[0]
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                anchor = package.split(".") if package else []
+                anchor = anchor[: len(anchor) - (node.level - 1)] if node.level > 1 else anchor
+                base = ".".join([*anchor, node.module] if node.module else anchor)
+            else:
+                base = node.module or ""
+            if base:
+                found.add(base)
+                found.update(f"{base}.{alias.name}" for alias in node.names)
+    return found
+
+
+def names_used(tree: ast.Module) -> set[str]:
+    """Every bare name and attribute name referenced (a cheap, conservative call index)."""
+    used: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+        elif isinstance(node, ast.alias):
+            used.add(node.asname or node.name.split(".")[-1])
+    return used
+
+
+_NESTING = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match)
+
+
+def max_nesting(fn: FunctionNode) -> int:
+    def depth(node: ast.AST, level: int) -> int:
+        best = level
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            nxt = level + 1 if isinstance(child, _NESTING) else level
+            best = max(best, depth(child, nxt))
+        return best
+
+    return depth(fn, 0)
+
+
+def cognitive_complexity(fn: FunctionNode) -> int:
+    """Cognitive complexity, following SonarSource's definition as applied to Python.
+
+    +1 (plus the current nesting level) for if, loops, except, match and conditional
+    expressions; +1 for elif/else branches; +1 per boolean-operator sequence; +1 for
+    recursion. Nested functions and lambdas raise the nesting level.
+    """
+    total = 0
+
+    def visit(node: ast.AST, nesting: int) -> None:
+        nonlocal total
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.If):
+                total += 1 + nesting
+                visit_test_and_body(child, nesting)
+                continue
+            if isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
+                total += 1 + nesting
+                visit(child, nesting + 1)
+                continue
+            if isinstance(child, ast.ExceptHandler):
+                total += 1 + nesting
+                visit(child, nesting + 1)
+                continue
+            if isinstance(child, ast.Match):
+                total += 1 + nesting
+                visit(child, nesting + 1)
+                continue
+            if isinstance(child, ast.IfExp):
+                total += 1 + nesting
+                visit(child, nesting)
+                continue
+            if isinstance(child, ast.BoolOp):
+                total += 1
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child, nesting + 1)
+                continue
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == fn.name
+            ):
+                total += 1
+            visit(child, nesting)
+
+    def visit_test_and_body(node: ast.If, nesting: int) -> None:
+        nonlocal total
+        visit(ast.Expr(value=node.test), nesting)
+        for stmt in node.body:
+            visit_stmt(stmt, nesting + 1)
+        orelse = node.orelse
+        while orelse:
+            if len(orelse) == 1 and isinstance(orelse[0], ast.If):  # elif
+                total += 1
+                elif_node = orelse[0]
+                visit(ast.Expr(value=elif_node.test), nesting)
+                for stmt in elif_node.body:
+                    visit_stmt(stmt, nesting + 1)
+                orelse = elif_node.orelse
+            else:  # else
+                total += 1
+                for stmt in orelse:
+                    visit_stmt(stmt, nesting + 1)
+                orelse = []
+
+    def visit_stmt(stmt: ast.stmt, nesting: int) -> None:
+        wrapper = ast.Module(body=[stmt], type_ignores=[])
+        visit(wrapper, nesting)
+
+    for stmt in fn.body:
+        visit_stmt(stmt, 0)
+    return total

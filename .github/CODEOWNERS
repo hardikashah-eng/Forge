@@ -3,6 +3,7 @@
 /.github/            @hardikashah-eng
 /.forge/             @hardikashah-eng
 /standards/          @hardikashah-eng
+/spec/               @hardikashah-eng
 /action.yml          @hardikashah-eng
 /src/forge/          @hardikashah-eng
 /pyproject.toml      @hardikashah-eng

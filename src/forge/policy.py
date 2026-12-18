@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +52,16 @@ class Repeats(BaseModel):
     then: int = 1
 
 
+class DimensionPolicy(BaseModel):
+    """Per-dimension switches. Gate thresholds may be tightened or loosened here; the
+    formula itself lives in the dimension's locked spec and can't be changed by policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    gates: dict[str, Any] = Field(default_factory=dict)
+
+
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -59,6 +69,7 @@ class Policy(BaseModel):
     gate: GatePolicy = Field(default_factory=GatePolicy)
     caps: Caps = Field(default_factory=Caps)
     repeats: Repeats = Field(default_factory=Repeats)
+    dimensions: dict[str, DimensionPolicy] = Field(default_factory=dict)
 
 
 class LoadedPolicy(BaseModel):
