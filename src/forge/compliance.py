@@ -232,7 +232,11 @@ def _verdict(
         if r.score is not None and r.score < review_below:
             raise_gate("review", f"{r.language}: compliance {r.score} is below {review_below}")
     if not reasons:
-        reasons.append("no new lint, type or format failures" if results else "no scored files")
+        reasons.append(
+            "no new lint, type or format failures"
+            if results
+            else "no code files changed, so there is nothing to score"
+        )
 
     payload = {
         "forge_version": __version__,

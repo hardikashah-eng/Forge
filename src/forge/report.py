@@ -8,15 +8,18 @@ _GATE_LABEL = {"pass": "✅ PASS", "review": "⚠️ REVIEW", "block": "⛔ BLOC
 
 
 def markdown(verdict: Verdict) -> str:
-    score = "n/a" if verdict.score is None else str(verdict.score)
+    score = "n/a" if verdict.score is None else f"{verdict.score}/100"
     lines = [
-        f"## Forge · Compliance {score}/100 · {_GATE_LABEL[verdict.gate]}",
+        f"## Forge · Compliance {score} · {_GATE_LABEL[verdict.gate]}",
         "",
         *[f"- {reason}" for reason in verdict.reasons],
-        "",
-        "| Language | Score | New findings | Penalty | Already at base | Checks run |",
-        "|---|---|---|---|---|---|",
     ]
+    if verdict.languages:
+        lines += [
+            "",
+            "| Language | Score | New findings | Penalty | Already at base | Checks run |",
+            "|---|---|---|---|---|---|",
+        ]
     for r in verdict.languages:
         lang_score = "n/a" if r.score is None else str(r.score)
         checks = ", ".join(r.checks_run) or "—"
