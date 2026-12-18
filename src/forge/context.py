@@ -83,6 +83,26 @@ class Context:
             self._hunks[path] = (added, removed)
         return self._hunks[path]
 
+    def git(self, *args: str) -> str:
+        """Run a read-only git command in the repository and return its output."""
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True
+        ).stdout
+
+    def trailers(self, key: str) -> list[str]:
+        """Values of a git trailer (e.g. ``Forge-Scope``) in the PR's commit messages.
+
+        Only real trailers count: ``Key: value`` lines in the last paragraph of a message,
+        as git itself parses them, so a sentence that happens to start with the key
+        doesn't declare anything.
+        """
+        out = self.git(
+            "log", f"--format=%(trailers:key={key},valueonly,separator=%x00)%x1e",
+            f"{self.compare_sha}..{self.head_sha}",
+        )  # fmt: skip
+        values = [v.strip() for chunk in out.split("\x1e") for v in chunk.split("\x00")]
+        return [v for v in values if v]
+
     def exists_in_base(self, path: str) -> bool:
         return (self.base_tree / path).is_file()
 

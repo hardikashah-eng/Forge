@@ -55,3 +55,22 @@ def test_policy_can_disable_a_dimension_but_not_change_its_formula(tmp_path: Pat
     card = scorecard.score(repo, base, head)
 
     assert card.dimension("compliance") is None
+
+
+def test_only_real_trailers_count(tmp_path: Path) -> None:
+    from forge.context import open_context
+    from tests.test_compliance import _git
+
+    repo = _repo(tmp_path)
+    base = _commit(repo, {"a.txt": "a\n"}, "base")
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m",
+         "Subject\n\nA sentence that wraps so the next line starts with\n"
+         "Forge-Scope: words that are not a trailer.\n\nMore text.")  # fmt: skip
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Second\n\nForge-Scope: src/auth/**, docs/**")
+
+    with open_context(repo, base, "HEAD") as ctx:
+        assert ctx.trailers("Forge-Scope") == ["src/auth/**, docs/**"]
