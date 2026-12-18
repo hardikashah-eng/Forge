@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -222,9 +221,7 @@ class _History:
         self.now = int(stamp) if stamp else 0
 
     def _git(self, *args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(self.ctx.repo), *args], capture_output=True, text=True, check=False
-        ).stdout
+        return self.ctx.git(*args)
 
     def _subjects(self, path: str, days: int) -> list[str]:
         since = self.now - days * _DAY
