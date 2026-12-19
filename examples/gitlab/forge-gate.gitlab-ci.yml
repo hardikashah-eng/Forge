@@ -1,0 +1,27 @@
+# Forge gate for GitLab. Use it from a project agents can't push to, not from the
+# .gitlab-ci.yml of the project it gates: GitLab runs a merge request's pipeline from the
+# MR's own branch, so a gate defined there could be edited by the MR it judges.
+# Two ways, see docs/gitlab.md:
+#   - a separate gate project, triggered for every MR update and approval with
+#     TARGET_PROJECT, MR_IID, MR_SHA and TARGET_BRANCH (pipeline trigger API); or
+#   - GitLab's pipeline execution policies, which inject this job from a protected
+#     policy project into every pipeline.
+# Masked, protected CI/CD variable of the gate project: GITLAB_TOKEN (api scope on the
+# gated project). CI_API_V4_URL is set by GitLab.
+forge-gate:
+  image: python:3.12
+  rules:
+    - if: $MR_IID
+  script:
+    - pip install --quiet "forge-pr @ git+https://github.com/hardikashah-eng/Forge.git@main"
+    - git clone --quiet "https://oauth2:${GITLAB_TOKEN}@${CI_SERVER_HOST}/${TARGET_PROJECT}.git" target
+    - cd target
+    - git fetch --quiet origin "refs/merge-requests/${MR_IID}/head"
+    - git cat-file -e "${MR_SHA}^{commit}"
+    # Policy, standards and formulas come from the target branch, never the MR. Forge reads
+    # the MR's code as text and never runs it here.
+    - forge score --base "origin/${TARGET_BRANCH}" --head "${MR_SHA}" --policy-ref "origin/${TARGET_BRANCH}" --json > ../scorecard.json || true
+    - forge score --base "origin/${TARGET_BRANCH}" --head "${MR_SHA}" --policy-ref "origin/${TARGET_BRANCH}" > ../scorecard.md || true
+    - mkdir -p ../.forge && (git show "origin/${TARGET_BRANCH}:.forge/policy.yaml" > ../.forge/policy.yaml 2>/dev/null || true)
+    - cd ..
+    - forge post-gitlab --project "${TARGET_PROJECT}" --mr "${MR_IID}" --sha "${MR_SHA}" --scorecard scorecard.json --markdown scorecard.md --policy .forge/policy.yaml --target-url "${CI_PIPELINE_URL}"
