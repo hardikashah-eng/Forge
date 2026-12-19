@@ -6,7 +6,7 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
+Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, security (from trusted scanner reports), breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
@@ -22,7 +22,7 @@ Kept current by every PR. To keep PRs from colliding, a PR changes only **its ow
 
 | Area | What works | Where |
 |---|---|---|
-| Scorecard | Every built-in dimension (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
+| Scorecard | Every built-in dimension (risk, security, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
 | Locked formulas | Every dimension's 0–100 formula is a versioned spec file pinned by hash in code; any edit to a merged spec fails `forge spec verify` | [`spec/README.md`](spec/README.md) |
 | Compliance, 5 languages | Python, Go, Rust, TypeScript, C/C++: pinned type check, lint and format; per-language best-practice rules; only failures the PR introduces count | [docs/compliance.md](docs/compliance.md), [`standards/`](standards/) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
@@ -58,7 +58,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 5. Evidence adapters
 
-🟡 Changed-line coverage from a Cobertura report (`FORGE_COVERAGE`), not yet produced by the gate. ⬜ SARIF (Semgrep, CodeQL), OSV advisories, LCOV, a trusted scanner job, LLM-reviewer findings as advisory evidence.
+🟡 A **Security** dimension scores SARIF findings (Semgrep, CodeQL, osv-scanner, Trivy…) on the lines a PR added, with a locked formula; named reports that can't be read fail closed (`forge score --sarif`, `FORGE_SARIF`, MCP `score_pr(sarif_paths=…)`). `--advisory` shows LLM-reviewer or other findings on the scorecard, never scored and never in the fingerprint. Changed-line coverage from Cobertura (`FORGE_COVERAGE`). See [docs/evidence.md](docs/evidence.md). ⬜ A trusted scanner and coverage job in the gate; LCOV.
 
 #### 6. Provenance
 
