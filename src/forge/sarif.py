@@ -41,32 +41,35 @@ def _rules(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(r.get("id")): r for d in drivers for r in d.get("rules") or [] if r.get("id")}
 
 
-def _severity(res: dict[str, Any], rule: dict[str, Any]) -> float | None:
-    found = _float((res.get("properties") or {}).get("security-severity"))
-    return (
-        found
-        if found is not None
-        else _float((rule.get("properties") or {}).get("security-severity"))
-    )
+def _get(obj: Any, *keys: str | int) -> Any:
+    """``obj[k1][k2]…``, or None as soon as a step is missing."""
+    for key in keys:
+        if isinstance(obj, dict):
+            obj = obj.get(str(key))
+        elif isinstance(obj, list) and isinstance(key, int) and len(obj) > key:
+            obj = obj[key]
+        else:
+            return None
+    return obj
 
 
 def _finding(tool: str, res: dict[str, Any], rules: dict[str, dict[str, Any]]) -> Finding | None:
     """One result at its first file location, or None if it has no file location."""
-    rule_id = str(res.get("ruleId") or (res.get("rule") or {}).get("id") or "")
-    rule = rules.get(rule_id, {})
-    level = res.get("level") or (rule.get("defaultConfiguration") or {}).get("level")
-    location = ((res.get("locations") or [{}])[0] or {}).get("physicalLocation") or {}
-    uri = (location.get("artifactLocation") or {}).get("uri")
+    location = _get(res, "locations", 0, "physicalLocation")
+    uri = _get(location, "artifactLocation", "uri")
     if not uri:
         return None
-    region = location.get("region") or {}
-    start = int(region.get("startLine") or 1)
-    text = str((res.get("message") or {}).get("text") or rule_id).splitlines()
+    rule_id = str(_get(res, "ruleId") or _get(res, "rule", "id") or "")
+    rule = rules.get(rule_id, {})
+    level = _get(res, "level") or _get(rule, "defaultConfiguration", "level") or "warning"
+    severity = _float(_get(res, "properties", "security-severity"))
+    if severity is None:
+        severity = _float(_get(rule, "properties", "security-severity"))
+    start = int(_get(location, "region", "startLine") or 1)
+    end = int(_get(location, "region", "endLine") or start)
+    text = str(_get(res, "message", "text") or rule_id).splitlines()
     summary = text[0][:200] if text else rule_id
-    end = int(region.get("endLine") or start)
-    severity = _severity(res, rule)
-    return Finding(tool, rule_id, str(level or "warning"), severity, _norm(str(uri)), start, end,
-                   summary)  # fmt: skip
+    return Finding(tool, rule_id, str(level), severity, _norm(str(uri)), start, end, summary)
 
 
 def load(path: Path) -> list[Finding]:
