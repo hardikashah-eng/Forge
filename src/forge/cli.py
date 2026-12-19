@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
 from urllib.error import URLError
 
 from forge import (
@@ -16,6 +14,7 @@ from forge import (
     commands,
     compliance,
     github,
+    platform_post,
     report,
     scorecard,
     spec,
@@ -23,10 +22,10 @@ from forge import (
 )
 from forge.context import open_context
 from forge.gitutil import GitError
-from forge.policy import ApprovalPolicy
-from forge.policy import load as load_policy
 
-_EXIT_ON = {"block": {"block"}, "review": {"review", "block"}, "never": set()}
+_EXIT_ON = platform_post.EXIT_ON
+_agent_gate = platform_post.agent_gate
+_approval_policy = platform_post.approval_policy
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -330,48 +329,6 @@ def _tests_run(args: argparse.Namespace) -> int:
     return 0
 
 
-_ORDER = {"pass": 0, "review": 1, "block": 2}
-
-
-def _agent_gate(
-    path: Path | None, gate: str | None, required: bool = False, risk: int | None = None
-) -> tuple[str | None, str]:
-    """Raise the gate when the agent registry says the PR's author may not merge, or when
-    the PR's Risk is over the agent's risk budget.
-
-    With ``required`` (a registry is configured), a missing or unreadable check result
-    blocks: the registry must be reached and verified, never skipped.
-    """
-    if gate is None:
-        return gate, ""
-    if path is None or not path.is_file():
-        if required:
-            return "block", ("> ⛔ **Agent registry:** a registry is configured, but its check "
-                             "produced no result (unreachable or failed).\n\n")  # fmt: skip
-        return gate, ""
-    try:
-        check = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return "block", "> ⛔ **Agent registry:** the registry check produced no result.\n\n"
-    message = str(check.get("message", ""))
-    if not check.get("allowed"):
-        level = str(check.get("gate", "block"))
-        raised = level if _ORDER.get(level, 2) > _ORDER[gate] else gate
-        return raised, f"> ⛔ **Agent registry:** {message}\n\n"
-    budget = check.get("risk_budget")
-    if budget is not None and risk is not None and risk > int(budget):
-        return "block", (f"> ⛔ **Agent registry:** {message}, but this PR's Risk {risk} is over "
-                         f"its risk budget of {budget}.\n\n")  # fmt: skip
-    return gate, f"> ✅ **Agent registry:** {message}\n\n"
-
-
-def _approval_policy(path: Path | None) -> ApprovalPolicy:
-    """The review-approval rules from a trusted checkout's .forge/policy.yaml."""
-    if path is None or not path.is_file():
-        return ApprovalPolicy()
-    return load_policy(path.parent.parent).policy.gate.review_approval
-
-
 def _review_status(args: argparse.Namespace, token: str, fingerprint: str) -> tuple[str, str]:
     """A REVIEW verdict stays pending until the exact commit (and verdict) is approved."""
     policy = _approval_policy(args.policy)
@@ -404,18 +361,8 @@ def _post(args: argparse.Namespace) -> int:
     if not token:
         print("forge: post needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
         return 2
-    gate: str | None = None
-    card: dict[str, Any] = {}
-    if args.scorecard and args.scorecard.is_file():
-        try:
-            card = json.loads(args.scorecard.read_text(encoding="utf-8"))
-            gate = str(card["gate"])
-        except (ValueError, KeyError):
-            gate = None
-    if gate not in (None, "pass", "review", "block"):
-        gate = None
-    risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
-                None)  # fmt: skip
+    gate, card = platform_post.read_card(args.scorecard)
+    risk = platform_post.risk_of(card)
     gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
     note += commands.post_note(args, token, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:

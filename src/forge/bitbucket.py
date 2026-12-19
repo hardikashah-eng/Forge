@@ -13,12 +13,12 @@ into plain Markdown headings, and the comment is found again by an invisible lin
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
-import urllib.request
 from datetime import datetime
 from typing import Any
+
+from forge import http
 
 API = "https://api.bitbucket.org/2.0"
 MARKER = "[//]: # (forge-scorecard)"
@@ -43,17 +43,8 @@ def auth_header(env: dict[str, str] | None = None) -> str:
 
 
 def _request(auth: str, method: str, url: str, body: dict[str, Any] | None = None) -> Any:
-    if not url.startswith(API):
-        raise ValueError(f"refusing to call {url}: not the Bitbucket API")
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - fixed host
-    req.add_header("Authorization", auth)
-    req.add_header("Accept", "application/json")
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - fixed host
-        raw = resp.read()
-    return json.loads(raw) if raw else None
+    return http.request_json(method, url, API, {"Authorization": auth}, body,
+                             "the Bitbucket API")  # fmt: skip
 
 
 def _paged(auth: str, url: str) -> list[dict[str, Any]]:
