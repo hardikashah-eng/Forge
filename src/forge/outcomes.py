@@ -1,0 +1,250 @@
+"""The outcome ledger: what happened to each merged PR after it merged.
+
+Labels come only from git history *after* the merge, so they never leak into the score
+(which only sees history up to the PR's base). Everything is computed from the repository
+alone, offline, with "now" fixed to the newest commit's time, so the same clone always gives
+the same ledger. See docs/validation-plan.md §2.
+
+- **L1 reverted** (high confidence): a later commit reverts it (``This reverts commit
+  <sha>``, or a PR titled ``Revert "<title>"``).
+- **L2 regression-linked** (high): a later message names it as the cause (``regressed in
+  #N``, ``introduced by <sha>``, ``caused by #N``).
+- **L3 SZZ** (medium): a later bug-fix PR changed lines that ``git blame`` traces to it.
+
+L4 (the first CI run after the merge failed) needs CI history and isn't computed here.
+A PR merged less than ``window_days`` before "now" is **censored**: its outcome may not be
+known yet, and the backtest leaves it out by default.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+DAY = 86_400
+CODE_SUFFIXES = (".py", ".go", ".rs", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh",
+                 ".hpp", ".hxx")  # fmt: skip
+
+_REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.IGNORECASE)
+_REVERT_TITLE = re.compile(r'^Revert "(.+)"', re.IGNORECASE)
+_PR_SUFFIX = re.compile(r"\s*\(#(\d+)\)\s*$")
+_MERGE_PR = re.compile(r"^Merge pull request #(\d+)\b")
+_CAUSE = re.compile(
+    r"\b(?:regress(?:ed|ion)\s+(?:in|from|since|introduced\s+(?:in|by))|introduced\s+(?:in|by)"
+    r"|caused\s+by|broken\s+(?:in|by))\s+(?:PR\s+)?(?:#(\d+)|([0-9a-f]{7,40})\b)",
+    re.IGNORECASE,
+)
+_FIX = re.compile(r"\b(fix|fixes|fixed|bugfix|hotfix)\b", re.IGNORECASE)
+_COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--)")
+
+Level = Literal["L1", "L2", "L3"]
+
+
+class Label(BaseModel):
+    level: Level
+    kind: str
+    by: str  # the first-parent commit (PR) that reverted, blamed or fixed it, 12 characters
+    by_title: str
+    days: float
+    confidence: Literal["high", "medium"]
+
+
+class Outcome(BaseModel):
+    sha: str
+    pr: str  # "#123" when the merge names it
+    title: str
+    merged_at: int  # committer time, seconds since the epoch
+    censored: bool
+    labels: list[Label] = Field(default_factory=list)
+
+    @property
+    def positive(self) -> bool:
+        """Reverted or regression-linked: the headline label set (L1 + L2)."""
+        return any(lab.level in ("L1", "L2") for lab in self.labels)
+
+    @property
+    def positive_any(self) -> bool:
+        return bool(self.labels)
+
+
+@dataclass
+class _Pr:
+    sha: str
+    parent: str | None
+    time: int
+    title: str
+    number: str
+    members: list[str] = field(default_factory=list)  # every commit this PR brought in
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _title(subject: str, body: str) -> tuple[str, str]:
+    """(PR title without its "(#N)" suffix, "#N" or "")."""
+    merged = _MERGE_PR.match(subject)
+    if merged:
+        first = next((line.strip() for line in body.splitlines() if line.strip()), subject)
+        return first, f"#{merged.group(1)}"
+    number = _PR_SUFFIX.search(subject)
+    return _PR_SUFFIX.sub("", subject).strip(), f"#{number.group(1)}" if number else ""
+
+
+def _first_parent_prs(repo: Path, head: str) -> list[_Pr]:
+    raw = _git(repo, "log", "--first-parent", "--format=%H%x1f%P%x1f%ct%x1f%s%x1f%b%x1e", head)
+    prs: list[_Pr] = []
+    for record in raw.split("\x1e"):
+        record = record.strip("\n")
+        if not record:
+            continue
+        sha, parents, time, subject, body = record.split("\x1f", 4)
+        title, number = _title(subject, body)
+        first = parents.split()[0] if parents else None
+        prs.append(_Pr(sha, first, int(time), title, number))
+    prs.reverse()  # oldest first
+    for pr in prs:
+        if pr.parent is None:
+            pr.members = [pr.sha]
+        else:
+            pr.members = _git(repo, "rev-list", f"{pr.parent}..{pr.sha}").split()
+    return prs
+
+
+def _messages(repo: Path, head: str) -> dict[str, str]:
+    raw = _git(repo, "log", "--format=%H%x1f%B%x1e", head)
+    out: dict[str, str] = {}
+    for record in raw.split("\x1e"):
+        record = record.strip("\n")
+        if record:
+            sha, message = record.split("\x1f", 1)
+            out[sha] = message
+    return out
+
+
+class _Ledger:
+    def __init__(self, repo: Path, head: str, window_days: int, szz_days: int) -> None:
+        self.repo = repo
+        self.window = window_days * DAY
+        self.szz_window = szz_days * DAY
+        self.prs = _first_parent_prs(repo, head)
+        self.now = max((p.time for p in self.prs), default=0)
+        self.owner: dict[str, _Pr] = {m: pr for pr in self.prs for m in pr.members}
+        self.by_number = {pr.number: pr for pr in self.prs if pr.number}
+        self.by_title: dict[str, _Pr] = {}
+        for pr in self.prs:
+            self.by_title.setdefault(pr.title.lower(), pr)
+        self.messages = _messages(repo, head)
+        self.labels: dict[str, list[Label]] = {pr.sha: [] for pr in self.prs}
+
+    def _resolve_sha(self, prefix: str) -> _Pr | None:
+        if prefix in self.owner:
+            return self.owner[prefix]
+        found = [pr for sha, pr in self.owner.items() if sha.startswith(prefix)]
+        return found[0] if len({p.sha for p in found}) == 1 else None
+
+    def _add(self, target: _Pr, source: _Pr, level: Level, kind: str, limit: int) -> None:
+        delta = source.time - target.time
+        if target.sha == source.sha or delta < 0 or delta > limit:
+            return
+        if any(lab.by == source.sha[:12] and lab.level == level for lab in self.labels[target.sha]):
+            return
+        self.labels[target.sha].append(
+            Label(level=level, kind=kind, by=source.sha[:12], by_title=source.title[:100],
+                  days=round(delta / DAY, 2), confidence="medium" if level == "L3" else "high")
+        )  # fmt: skip
+
+    def reverts_and_causes(self) -> None:
+        for sha, message in sorted(self.messages.items()):
+            source = self.owner.get(sha)
+            if source is None:
+                continue
+            for match in _REVERTS.finditer(message):
+                target = self._resolve_sha(match.group(1).lower())
+                if target:
+                    self._add(target, source, "L1", "reverted", self.window)
+            for match in _CAUSE.finditer(message):
+                number, prefix = match.group(1), match.group(2)
+                target = self.by_number.get(f"#{number}") if number else (
+                    self._resolve_sha(prefix.lower()) if prefix else None)  # fmt: skip
+                if target:
+                    self._add(target, source, "L2", "regression-linked", self.window)
+        for pr in self.prs:
+            title = _REVERT_TITLE.match(pr.title)
+            if title:
+                target = self.by_title.get(_PR_SUFFIX.sub("", title.group(1)).strip().lower())
+                if target:
+                    self._add(target, pr, "L1", "reverted", self.window)
+
+    def szz(self, max_files: int = 10) -> None:
+        for fix in self.prs:
+            if fix.parent is None or not _FIX.search(fix.title) or _REVERT_TITLE.match(fix.title):
+                continue
+            changed = [p for p in _git(self.repo, "diff", "--name-only", fix.parent, fix.sha)
+                       .splitlines() if p.endswith(CODE_SUFFIXES)]  # fmt: skip
+            if not changed or len(changed) > max_files:
+                continue
+            for path in changed:
+                for start, count in _old_hunks(self.repo, fix.parent, fix.sha, path):
+                    for blamed in _blame(self.repo, fix.parent, path, start, count):
+                        target = self.owner.get(blamed)
+                        if target:
+                            self._add(target, fix, "L3", "szz", self.szz_window)
+
+    def outcomes(self) -> list[Outcome]:
+        return [
+            Outcome(sha=pr.sha, pr=pr.number, title=pr.title[:100], merged_at=pr.time,
+                    censored=self.now - pr.time < self.window,
+                    labels=sorted(self.labels[pr.sha], key=lambda lab: (lab.level, lab.by)))
+            for pr in self.prs
+        ]  # fmt: skip
+
+
+def _old_hunks(repo: Path, old: str, new: str, path: str) -> list[tuple[int, int]]:
+    """Line ranges of ``path`` at ``old`` that ``new`` changed or deleted (whitespace ignored)."""
+    diff = _git(repo, "diff", "-U0", "-w", "--no-color", old, new, "--", path)
+    hunks: list[tuple[int, int]] = []
+    for line in diff.splitlines():
+        if line.startswith("@@"):
+            old_range = line.split()[1].lstrip("-")
+            start, _, count = old_range.partition(",")
+            n = int(count) if count else 1
+            if n > 0:
+                hunks.append((int(start), n))
+    return hunks
+
+
+def _blame(repo: Path, rev: str, path: str, start: int, count: int) -> set[str]:
+    """Commits that last touched the non-blank, non-comment lines in the range."""
+    try:
+        out = _git(repo, "blame", "--porcelain", "-w", "--first-parent", "-L",
+                   f"{start},+{count}", rev, "--", path)  # fmt: skip
+    except subprocess.CalledProcessError:
+        return set()
+    shas: set[str] = set()
+    current = ""
+    for line in out.splitlines():
+        if line.startswith("\t"):
+            text = line[1:]
+            if text.strip() and not _COMMENT.match(text):
+                shas.add(current)
+        elif re.match(r"^[0-9a-f]{40} ", line):
+            current = line.split()[0]
+    return shas
+
+
+def label(repo: Path, head: str = "HEAD", window_days: int = 180, szz_days: int = 365,
+          szz: bool = True) -> list[Outcome]:  # fmt: skip
+    """The outcome of every first-parent commit (merged PR) reachable from ``head``."""
+    ledger = _Ledger(repo, head, window_days, szz_days)
+    ledger.reverts_and_causes()
+    if szz:
+        ledger.szz()
+    return ledger.outcomes()

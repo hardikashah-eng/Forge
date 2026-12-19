@@ -10,6 +10,7 @@ here can change the preview but never the gate.
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -156,13 +157,17 @@ def score_pr(
     only: list[str] | None = None,
     allow_exec: bool = False,
     test_evidence_path: str | None = None,
+    sarif_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Score every scorecard dimension for a change and apply the gates.
 
+    ``sarif_paths``: trusted scanner reports (SARIF) for the Security dimension.
     Returns the scorecard (each dimension's score, gate, signals and items, plus one
     fingerprint) and the Markdown that Forge posts on the PR. The result is the same for
     every agent that asks.
     """
+    if sarif_paths is not None:
+        os.environ["FORGE_SARIF"] = os.pathsep.join(sarif_paths)
     card = scorecard.score(
         Path(repo_path),
         base,
