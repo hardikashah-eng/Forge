@@ -104,10 +104,16 @@ def _trace_ranges(record: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any],
     """(path, range, the conversation's contributor) for every range in a record."""
     for f in record.get("files") or []:
         path = str(f.get("path") or "").removeprefix("./")
-        conversations = (f.get("conversations") or []) if path else []
-        for conv in conversations:
-            for r in conv.get("ranges") or []:
-                yield path, r, conv.get("contributor")
+        if path:
+            yield from _file_ranges(path, f.get("conversations") or [])
+
+
+def _file_ranges(
+    path: str, conversations: list[dict[str, Any]]
+) -> Iterator[tuple[str, dict[str, Any], Any]]:
+    for conv in conversations:
+        for r in conv.get("ranges") or []:
+            yield path, r, conv.get("contributor")
 
 
 def add_agent_trace(sources: Sources, record: dict[str, Any], revision: str | None = None) -> None:
@@ -228,17 +234,25 @@ def _blame(repo: Path, head: str, path: str, lines: list[int]) -> dict[int, tupl
     out: dict[int, tuple[str, str, int]] = {}
     for start, end in _runs(lines):
         porcelain = _git(repo, "blame", "--porcelain", "-L", f"{start},{end}", head, "--", path)
-        names: dict[str, str] = {}
-        current: tuple[str, int, int] | None = None
-        for row in porcelain.splitlines():
-            head_match = re.match(r"^([0-9a-f]{40}) (\d+) (\d+)", row)
-            if head_match:
-                current = (head_match.group(1), int(head_match.group(2)), int(head_match.group(3)))
-            elif row.startswith("filename ") and current:
-                names[current[0]] = row[len("filename ") :]
-            elif row.startswith("\t") and current:
-                commit, orig, final = current
-                out[final] = (commit, names.get(commit, path), orig)
+        out.update(_parse_blame(porcelain, path))
+    return out
+
+
+_BLAME_HEADER = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)")
+
+
+def _parse_blame(porcelain: str, path: str) -> dict[int, tuple[str, str, int]]:
+    out: dict[int, tuple[str, str, int]] = {}
+    names: dict[str, str] = {}
+    current: tuple[str, int, int] = ("", 0, 0)
+    for row in porcelain.splitlines():
+        header = _BLAME_HEADER.match(row)
+        if header:
+            current = (header.group(1), int(header.group(2)), int(header.group(3)))
+        elif row.startswith("filename "):
+            names[current[0]] = row[len("filename ") :]
+        elif row.startswith("\t"):
+            out[current[2]] = (current[0], names.get(current[0], path), current[1])
     return out
 
 
