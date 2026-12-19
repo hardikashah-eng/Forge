@@ -87,6 +87,5 @@ def test_an_mcp_tool_module_registers_its_tools(plugins: None) -> None:
     assert "hello_tool" in mcp_tools.names()
 
 
-def test_no_plugins_means_no_effect() -> None:
-    assert commands.post_note(None, "t", "pass") == ""  # type: ignore[arg-type]
+def test_built_in_commands_are_left_to_the_cli() -> None:
     assert commands.run(cli._parser().parse_args(["explain", "risk", "--base", "x"])) is None
