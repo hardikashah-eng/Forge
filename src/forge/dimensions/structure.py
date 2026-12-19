@@ -8,7 +8,7 @@ import yaml
 
 from forge import pyast
 from forge.context import Context
-from forge.dimensions import Dimension, DimensionResult, Item, combine, signal
+from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
 
 Graph = dict[str, set[str]]
@@ -97,31 +97,161 @@ def _cycles(graph: Graph) -> list[frozenset[str]]:
     return result
 
 
-def _component(module: str, depth: int) -> str:
-    return ".".join(module.split(".")[:depth])
+def _component(module: str, depth: int, sep: str = ".") -> str:
+    return sep.join(module.split(sep)[:depth])
 
 
-def _layer_of(module: str, layers: list[list[str]]) -> int | None:
+def _layer_of(module: str, layers: list[list[str]], sep: str = ".") -> int | None:
     best: tuple[int, int] | None = None  # (prefix length, layer index)
     for position, layer in enumerate(layers):
         for prefix in layer:
-            if module == prefix or module.startswith(prefix + "."):
+            if module == prefix or module.startswith(prefix + sep):
                 if best is None or len(prefix) > best[0]:
                     best = (len(prefix), position)
     return None if best is None else best[1]
+
+
+_TS_EXTS = (".ts", ".tsx", ".mts", ".cts", "/index.ts", "/index.tsx")
+_EXT = (".tsx", ".ts", ".mts", ".cts", ".rs", ".go")
+
+
+def _strip(path: str) -> str:
+    for ext in _EXT:
+        if path.endswith(ext):
+            return path[: -len(ext)]
+    return path
+
+
+def _parent(path: str) -> str:
+    return path.rsplit("/", 1)[0] if "/" in path else "."
+
+
+def _rust_node(tree: Path, rel: str) -> str:
+    """``crate/src/a/b.rs`` and ``crate/src/a/b/mod.rs`` -> ``crate/src/a/b``;
+    ``crate/src/lib.rs`` -> ``crate/src``."""
+    name = rel.rsplit("/", 1)[-1]
+    if name in ("lib.rs", "main.rs", "mod.rs"):
+        return _parent(rel)
+    return _strip(rel)
+
+
+def _crate_src(tree: Path, rel: str) -> str | None:
+    directory = _parent(rel)
+    while True:
+        if (tree / directory / "Cargo.toml").is_file() or directory == ".":
+            return "src" if directory == "." else f"{directory}/src"
+        if "/" not in directory:
+            return "src" if (tree / "Cargo.toml").is_file() else None
+        directory = _parent(directory)
+
+
+def _node_of(tree: Path, rel: str, lang: str) -> str:
+    if lang == "go":
+        return _parent(rel)
+    if lang == "rust":
+        return _rust_node(tree, rel)
+    if lang == "typescript":
+        return _strip(rel).removesuffix("/index")
+    return rel
+
+
+def _go_modules(tree: Path) -> list[tuple[str, str]]:
+    """(module path, directory) for every go.mod, longest module path first."""
+    found = []
+    for gomod in tree.rglob("go.mod"):
+        for line in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("module "):
+                directory = gomod.parent.relative_to(tree).as_posix()
+                found.append((line.split()[1], directory))
+                break
+    return sorted(found, key=lambda m: -len(m[0]))
+
+
+def _resolve_other(tree: Path, rel: str, imp: str, lang: str, nodes: set[str],
+                   go_mods: list[tuple[str, str]]) -> str | None:  # fmt: skip
+    if lang == "go":
+        for module, directory in go_mods:
+            if imp == module or imp.startswith(module + "/"):
+                tail = imp[len(module) :].strip("/")
+                target = "/".join(p for p in (directory, tail) if p and p != ".") or "."
+                return target if target in nodes else None
+        return None
+    if lang == "rust":
+        here = _rust_node(tree, rel)
+        segments = imp.split("::")
+        if segments[0] == "crate":
+            src = _crate_src(tree, rel)
+            if src is None:
+                return None
+            base, rest = src, segments[1:]
+        elif segments[0] in ("super", "self"):
+            base, rest = here, segments
+            while rest and rest[0] in ("super", "self"):
+                base = _parent(base) if rest[0] == "super" else base
+                rest = rest[1:]
+        else:
+            return None
+        for cut in range(len(rest), -1, -1):
+            candidate = "/".join([base, *rest[:cut]])
+            if candidate in nodes and candidate != here:
+                return candidate
+        return None
+    if lang == "typescript":
+        if not imp.startswith("."):
+            return None
+        joined = Path(_parent(rel), imp).as_posix()
+        parts: list[str] = []
+        for part in joined.split("/"):
+            if part == "..":
+                if parts:
+                    parts.pop()
+            elif part not in (".", ""):
+                parts.append(part)
+        target = _strip("/".join(parts))
+        return target if target in nodes else None
+    # C++: quoted includes, relative to the file, then the repo's usual include roots
+    if imp.startswith("<"):
+        return None
+    for root in (_parent(rel), ".", "include", "src"):
+        candidate = Path(root, imp).as_posix().removeprefix("./")
+        if candidate in nodes:
+            return candidate
+    return None
+
+
+def _path_graph(ctx: Context, tree: Path, lang: str) -> tuple[Graph, dict[str, str]]:
+    """The import graph of one language's non-test files, and a file for each node."""
+    files = [rel for rel in _langs.files(tree, lang) if not _langs.is_test_file(ctx, rel)]
+    owner: dict[str, str] = {}
+    for rel in files:
+        owner.setdefault(_node_of(tree, rel, lang), rel)
+    nodes = set(owner)
+    go_mods = _go_modules(tree) if lang == "go" else []
+    graph: Graph = {node: set() for node in nodes}
+    for rel in files:
+        mod = _langs.tree_module(tree, rel)
+        if mod is None:
+            continue
+        source = _node_of(tree, rel, lang)
+        for imp in mod.imports:
+            target = _resolve_other(tree, rel, imp, lang, nodes, go_mods)
+            if target is not None and target != source:
+                graph[source].add(target)
+    return graph, owner
 
 
 class Structure(Dimension):
     id = "structure"
     title = "Structure"
     order = 70
-    spec_file = "scoring/structure.v1.md"
-    spec_sha256 = "e8b59cdf4cc6ba77131a31a3e994b527a27fdb86a62d094f529d703e330643a1"
+    spec_file = "scoring/structure.v2.md"
+    spec_sha256 = "30a44669def8858422e5eccf971be5895c7dda17f37e6392b595b815b5e4d896"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
         changed = [p for p in ctx.changed_in("python") if not ctx.is_test(p)]
-        if not changed:
+        other = _langs.changed(ctx)
+        if not changed and not other:
             return result
         depth = int(spec.params["component_depth"])
         markers = set(spec.params["internal_markers"])
@@ -176,24 +306,81 @@ class Structure(Dimension):
                                      f"(layer {lb + 1})")
                     )  # fmt: skip
 
+        other_counts = self._other_languages(ctx, other, depth, markers, layers, result)
+        new_cycles_total = len(new_cycles) + other_counts["cycles"]
+        layer_breaks += other_counts["layers"]
+        internals += other_counts["internals"]
+        coupling += other_counts["coupling"]
+        new_edges_total = len(new_edges) + other_counts["edges"]
         sizes = [
             len((ctx.head_tree / p).read_text(encoding="utf-8", errors="replace").splitlines())
-            for p in changed
-        ]
+            for p in changed + other
+            if (ctx.head_tree / p).is_file()
+        ] or [0]
         signals = [
-            signal(spec, "cycles", float(len(new_cycles))),
+            signal(spec, "cycles", float(new_cycles_total)),
             signal(spec, "layers", float(layer_breaks),
                    "" if layers else "no layers declared in .forge/layers.yaml"),
             signal(spec, "internals", float(internals)),
-            signal(spec, "coupling", float(coupling), f"{len(new_edges)} new import edges"),
+            signal(spec, "coupling", float(coupling), f"{new_edges_total} new import edges"),
             signal(spec, "file_size", float(max(sizes))),
         ]  # fmt: skip
         result.signals = signals
         result.score, _ = combine(signals, result.direction)
-        if new_cycles and spec.params.get("block_on_new_cycle", True):
+        if new_cycles_total and spec.params.get("block_on_new_cycle", True):
             result.gate = "block"
-            result.reasons.append(f"{len(new_cycles)} new import cycle(s)")
+            result.reasons.append(f"{new_cycles_total} new import cycle(s)")
         return result
+
+    def _other_languages(
+        self, ctx: Context, changed: list[str], depth: int, markers: set[str],
+        layers: list[list[str]], result: DimensionResult,
+    ) -> dict[str, int]:  # fmt: skip
+        """The same checks for Go, Rust, TypeScript and C++, on each language's own import
+        graph. Nodes are paths (a Go package's directory, a Rust module, a TypeScript or C++
+        file without its extension), so components and layers are path prefixes."""
+        counts = dict.fromkeys(("cycles", "layers", "internals", "coupling", "edges"), 0)
+        for lang in sorted({lang for p in changed if (lang := _langs.language(p))}):
+            base_graph, _ = _path_graph(ctx, ctx.base_tree, lang)
+            head_graph, owner = _path_graph(ctx, ctx.head_tree, lang)
+            touched = {_node_of(ctx.head_tree, p, lang) for p in changed
+                       if _langs.language(p) == lang}  # fmt: skip
+            old_edges = {(a, b) for a, targets in base_graph.items() for b in targets}
+            new_edges = sorted((a, b) for a, targets in head_graph.items() for b in targets
+                               if (a, b) not in old_edges and a in touched)  # fmt: skip
+            counts["edges"] += len(new_edges)
+            old_cycles = _cycles(base_graph)
+            for cycle in _cycles(head_graph):
+                if any(cycle <= old for old in old_cycles):
+                    continue
+                counts["cycles"] += 1
+                members = sorted(cycle)
+                result.items.append(
+                    Item(signal="cycles", path=owner.get(members[0], members[0]),
+                         message=f"new {lang} import cycle: " + " → ".join(members))
+                )  # fmt: skip
+            for a, b in new_edges:
+                path = owner.get(a, a)
+                if _component(a, depth, "/") != _component(b, depth, "/"):
+                    counts["coupling"] += 1
+                    result.items.append(
+                        Item(signal="coupling", path=path, message=f"new dependency {a} → {b}")
+                    )
+                    if any(p in markers or p.startswith("_") for p in b.split("/")):
+                        counts["internals"] += 1
+                        result.items.append(
+                            Item(signal="internals", path=path,
+                                 message=f"{a} reaches into internals of {b}")
+                        )  # fmt: skip
+                la, lb = _layer_of(a, layers, "/"), _layer_of(b, layers, "/")
+                if layers and la is not None and lb is not None and lb < la:
+                    counts["layers"] += 1
+                    result.items.append(
+                        Item(signal="layers", path=path,
+                             message=f"{a} (layer {la + 1}) imports upward from {b} "
+                                     f"(layer {lb + 1})")
+                    )  # fmt: skip
+        return counts
 
     def _layers(self, ctx: Context) -> list[list[str]]:
         path = ctx.policy_tree / ".forge" / "layers.yaml"

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from forge import pyast
 from forge.context import Context
-from forge.dimensions import Dimension, DimensionResult, Item, combine, signal
+from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
 
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -53,6 +53,109 @@ def _dependencies(tree: Path) -> set[str]:
     return found
 
 
+_MANIFESTS = ("go.mod", "Cargo.toml", "package.json", "vcpkg.json", "conanfile.txt")
+
+
+def _other_dependencies(tree: Path) -> set[str]:
+    """Declared dependencies of Go, Rust, TypeScript and C++ projects anywhere in the tree,
+    prefixed by ecosystem (``go:``, ``cargo:``, ``npm:``, ``vcpkg:``, ``conan:``)."""
+    found: set[str] = set()
+    for path in sorted(tree.rglob("*")):
+        rel = path.relative_to(tree).as_posix()
+        if path.name not in _MANIFESTS or any(
+            part in ("node_modules", "vendor", "target", ".git") for part in rel.split("/")
+        ):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.name == "go.mod":
+            found |= _go_requires(text)
+        elif path.name == "Cargo.toml":
+            found |= _cargo_dependencies(text)
+        elif path.name == "package.json":
+            found |= _npm_dependencies(text)
+        elif path.name == "vcpkg.json":
+            found |= _vcpkg_dependencies(text)
+        else:
+            found |= _conan_requires(text)
+    return found
+
+
+def _go_requires(text: str) -> set[str]:
+    found: set[str] = set()
+    block = False
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if line.startswith("require ("):
+            block = True
+            continue
+        if block and line == ")":
+            block = False
+            continue
+        if line.startswith("require "):
+            line = line.removeprefix("require ").strip()
+        elif not block:
+            continue
+        if line and "// indirect" not in raw:
+            found.add("go:" + line.split()[0])
+    return found
+
+
+def _cargo_dependencies(text: str) -> set[str]:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return set()
+    sections = [data.get(k, {}) for k in ("dependencies", "dev-dependencies",
+                                          "build-dependencies")]  # fmt: skip
+    for target in data.get("target", {}).values():
+        if isinstance(target, dict):
+            sections += [target.get("dependencies", {})]
+    workspace = data.get("workspace", {})
+    if isinstance(workspace, dict):
+        sections.append(workspace.get("dependencies", {}))
+    return {"cargo:" + name for section in sections if isinstance(section, dict)
+            for name in section}  # fmt: skip
+
+
+def _npm_dependencies(text: str) -> set[str]:
+    import json
+
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return set()
+    keys = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+    return {"npm:" + name for key in keys for name in (data.get(key) or {})}
+
+
+def _vcpkg_dependencies(text: str) -> set[str]:
+    import json
+
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return set()
+    out = set()
+    for dep in data.get("dependencies", []):
+        name = dep if isinstance(dep, str) else dep.get("name") if isinstance(dep, dict) else None
+        if name:
+            out.add("vcpkg:" + str(name))
+    return out
+
+
+def _conan_requires(text: str) -> set[str]:
+    found: set[str] = set()
+    section = ""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+            continue
+        if section in ("[requires]", "[tool_requires]", "[build_requires]") and line:
+            found.add("conan:" + line.split("/", 1)[0])
+    return found
+
+
 def _coverage(report: Path) -> dict[str, dict[int, int]]:
     """filename -> {line: hits} from a Cobertura XML report."""
     root = ET.parse(report).getroot()  # noqa: S314 - trusted CI artifact
@@ -73,22 +176,27 @@ class Maintainability(Dimension):
     id = "maintainability"
     title = "Maintainability"
     order = 30
-    spec_file = "scoring/maintainability.v1.md"
-    spec_sha256 = "89daba34396b532e8278f9264b5e8dbfab9b0d2f0cdf412c7d9c313b5a005302"
+    spec_file = "scoring/maintainability.v2.md"
+    spec_sha256 = "f16f668af7a2460694a2e47e1b3461a43a3d69cf2034b2c3f58a52f176a2b69d"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
         python = ctx.changed_in("python")
         prod = [p for p in python if not ctx.is_test(p)]
         tests = [p for p in python if ctx.is_test(p)]
-        if not python and not self._deps_changed(ctx):
+        other_prod = _langs.changed(ctx)
+        prod += other_prod
+        tests += _langs.changed(ctx, tests=True)
+        if not python and not other_prod and not tests and not self._deps_changed(ctx):
             return result
 
         prod_added = sum(len(ctx.line_changes(p)[0]) for p in prod)
         test_added = sum(len(ctx.line_changes(p)[0]) for p in tests)
         coverage = self._changed_line_coverage(ctx, spec, prod, result)
-        docs = self._docs(ctx, prod, result)
-        base_deps, head_deps = _dependencies(ctx.base_tree), _dependencies(ctx.head_tree)
+        docs = self._docs(ctx, [p for p in prod if p.endswith(".py")], result)
+        docs = self._docs_other(ctx, other_prod, docs, result)
+        base_deps = _dependencies(ctx.base_tree) | _other_dependencies(ctx.base_tree)
+        head_deps = _dependencies(ctx.head_tree) | _other_dependencies(ctx.head_tree)
         new_deps = sorted(head_deps - base_deps)
         for dep in new_deps:
             result.items.append(
@@ -109,9 +217,42 @@ class Maintainability(Dimension):
 
     def _deps_changed(self, ctx: Context) -> bool:
         return any(
-            p == "pyproject.toml" or (p.startswith("requirements") and p.endswith(".txt"))
+            p == "pyproject.toml"
+            or (p.startswith("requirements") and p.endswith(".txt"))
+            or p.rsplit("/", 1)[-1] in _MANIFESTS
             for p in ctx.changed
         )
+
+    def _docs_other(
+        self, ctx: Context, files: list[str], python: tuple[float | None, str],
+        result: DimensionResult,
+    ) -> tuple[float | None, str]:  # fmt: skip
+        """Adds new public functions and methods in Go, Rust, TypeScript and C++ files to
+        the docs count (a doc comment right above, in the language's style)."""
+        total = documented = 0
+        if python[0] is not None:
+            done, of = python[1].split(" of ")[0], python[1].split(" of ")[1].split()[0]
+            documented, total = int(done), int(of)
+        for path in files:
+            head = _langs.module(ctx, "head", path)
+            if head is None:
+                continue
+            base = _langs.module(ctx, "base", path)
+            old = base.public() if base else {}
+            for name, func in head.public().items():
+                if name in old or head.in_test(func):
+                    continue
+                total += 1
+                if func.has_doc:
+                    documented += 1
+                else:
+                    result.items.append(
+                        Item(signal="docs", path=path, line=func.start,
+                             message=f"new public {name} has no doc comment")
+                    )  # fmt: skip
+        if not total:
+            return None, "no new public symbols"
+        return documented / total, f"{documented} of {total} new public symbols"
 
     def _changed_line_coverage(
         self, ctx: Context, spec: Spec, prod: list[str], result: DimensionResult
