@@ -30,12 +30,14 @@ def _agent_check(args: argparse.Namespace) -> dict[str, Any] | None:
 
 def post_note(args: argparse.Namespace, token: str, gate: str | None) -> str:
     """The auto-approval note for the scorecard; approves too in ``approve`` mode."""
-    if args.policy is None or not args.policy.is_file():
+    policy_path = getattr(args, "policy", None)
+    if policy_path is None or not policy_path.is_file():
         return ""
-    trusted = args.policy.parent.parent
+    trusted = policy_path.parent.parent
     policy = load_policy(trusted).policy.auto_approve
     if policy.mode == "off":
         return ""
+    author_type = getattr(args, "author_type", None)
     note, _ = autoapprove.for_pr(token, args.repository, args.pr, args.sha, gate, policy,
-                                 trusted, _agent_check(args), args.author_type)  # fmt: skip
+                                 trusted, _agent_check(args), author_type)  # fmt: skip
     return note
