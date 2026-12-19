@@ -13,6 +13,7 @@ pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 
+from forge import mcp_tools  # noqa: E402
 from tests.test_compliance import _commit, _repo  # noqa: E402
 
 EXPECTED_TOOLS = {
@@ -67,7 +68,7 @@ def test_every_tool_is_exposed_and_works(tmp_path: Path) -> None:
             ("list_standards", {"language": "go"}),
         ],
     )
-    assert tools >= EXPECTED_TOOLS
+    assert tools >= EXPECTED_TOOLS | mcp_tools.names()
     assert {lang["language"] for lang in langs["languages"]} >= {
         "python", "go", "rust", "typescript", "cpp",
     }  # fmt: skip

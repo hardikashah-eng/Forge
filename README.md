@@ -6,58 +6,75 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets a **scorecard** with nine built-in dimensions: risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
+Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
-> **Status (December 2026):** the compliance gate and the nine-dimension scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
+> **Status (December 2026):** the compliance gate and the scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
 
 ---
 
 ## Status
 
-This table is kept current: every PR that changes what Forge can do updates it.
+Kept current by every PR. To keep PRs from colliding, a PR changes only **its own step's paragraph** under [By roadmap step](#by-roadmap-step) (see [CONTRIBUTING.md](CONTRIBUTING.md)). Work in review: [open pull requests](https://github.com/hardikashah-eng/Forge/pulls).
 
 ### Working on `main`
 
 | Area | What works | Where |
 |---|---|---|
-| Scorecard | All nine dimensions (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
+| Scorecard | Every built-in dimension (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
 | Locked formulas | Every dimension's 0–100 formula is a versioned spec file pinned by hash in code; any edit to a merged spec fails `forge spec verify` | [`spec/README.md`](spec/README.md) |
 | Compliance, 5 languages | Python, Go, Rust, TypeScript, C/C++: pinned type check, lint and format; per-language best-practice rules; only failures the PR introduces count | [docs/compliance.md](docs/compliance.md), [`standards/`](standards/) |
+| Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
 | Test integrity | Tests removed, skipped, weakened, made trivial or added with no assertions, in every language | `forge check`, MCP `check_tests` |
 | Test bypass and gate tampering | Tests switched off in CI or runner config, lower coverage thresholds, workflows that could fake the gate; blocked unless declared with `Forge-Test-Change:` | [docs/trust-model.md](docs/trust-model.md) |
 | Trusted gate | Runs from the default branch (`workflow_run`), never executes PR code while scoring, fails closed, sets the **Forge compliance gate** status | [`.github/workflows/`](.github/workflows/) |
-| Multi-repo | Linked PRs scored as one change set; worst gate wins, risk adds up | `forge changeset`, MCP `score_change_set` |
-| Agents | MCP server (15 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
 | Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
-| Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
-| Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
 | Approval-bound gate | REVIEW stays *pending* until a permitted person approves that exact commit (or verdict); a configured agent registry fails closed; onboarded agents' risk budgets are enforced; Risk says when no reviewed risk profile exists | [docs/trust-model.md](docs/trust-model.md#human-approval-of-review) |
+| Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
+| Multi-repo | Linked PRs scored as one change set; worst gate wins, risk adds up | `forge changeset`, MCP `score_change_set` |
+| Agents | MCP server, a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
-### In review
+### By roadmap step
 
-| PR | What it adds |
-|---|---|
-| #22 | **Roadmap re-ordered** after a positioning review: proof first, then risk-based auto-approval, evidence adapters, Agent Trace provenance, Bitbucket and GitLab |
-| #24 | **Outcome ledger and backtest:** `forge outcomes` labels merged PRs as reverted, regression-linked or SZZ-traced; `forge backtest` replays them as the gate would have and reports catch rate, review load, lift over size and churn |
-| #25 | **Risk-based auto-approval**, off by default: dry run and approve modes for PASS PRs from allowed authors that touch only low-criticality, unprotected paths |
-| #26 | **Security dimension from SARIF** (Semgrep, CodeQL, osv-scanner, Trivy) on the lines a PR added, and advisory findings shown but never scored |
-| #27 | **Provenance:** who wrote each added line, from Agent Trace records and Git AI notes; shown, never scored |
-| this PR | **Bitbucket Cloud** (roadmap step 7, first slice): `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch. `bitbucket-pipelines.yml` changes count as CI changes for test-bypass detection. See [docs/bitbucket.md](docs/bitbucket.md). |
+The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 🟡 partly, ⬜ not started.
 
-### Not built yet
+#### 1. Hardening
 
-| Priority | Gap | Plan |
-|---|---|---|
-| P0 | **Risk profile workflow:** `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (#21 reports Risk as not enforced without one, and can require one) | [roadmap](docs/roadmap.md) |
-| P0 | **Sandbox hardening:** tests run as an unprivileged user, but with network access, and the raw reports are writable by that user. Needed: no network during tests, evidence cross-checked independently (exit status vs report, expected tests), then hardened containers or microVMs | next PRs |
-| P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history; mine qualification suites from merged history | [docs/validation-plan.md](docs/validation-plan.md) |
-| P1 | **Agent identity** relies on bot accounts and declared commit trailers. Needed: authenticated, signed agent execution provenance | design next |
-| P1 | **Custom YAML dimensions** are documented but have no runtime loader | next PR |
-| P1 | Cross-repo merge coordination (linked PRs merge together or not at all; today the change set is scored, not enforced); coverage in the gate; mutation testing; adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
-| P2 | Organizational governance dashboard (per-agent comparison works as `forge agent compare`) | [roadmap](docs/roadmap.md) |
+✅ Fail-closed gate, trusted test evidence, approval-bound REVIEW, fail-closed registry, agent risk budgets (above). ⬜ Hardened sandbox: no network during tests, evidence cross-checked independently (exit status vs report, report hash, expected tests), then containers or microVMs.
+
+#### 2. Proof: outcomes, backtest, shadow mode
+
+⬜ Outcome ledger (reverts, regression-linked fixes, SZZ, broke-main), backtest against size and churn baselines, shadow mode with an "Incorrect?" feedback link, then calibrated weights. Plan: [validation-plan.md](docs/validation-plan.md).
+
+#### 3. Risk profiling
+
+🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. ⬜ `scan_repo` and `propose_profile` to draft it.
+
+#### 4. Risk-based auto-approval
+
+⬜ Off / dry run / approve / merge for PRs that pass every gate, come from an allowed author, and touch only low-criticality, unprotected paths; agreement with reviewers; automatic stop on reverts.
+
+#### 5. Evidence adapters
+
+🟡 Changed-line coverage from a Cobertura report (`FORGE_COVERAGE`), not yet produced by the gate. ⬜ SARIF (Semgrep, CodeQL), OSV advisories, LCOV, a trusted scanner job, LLM-reviewer findings as advisory evidence.
+
+#### 6. Provenance
+
+⬜ Agent Trace and Git AI line attribution; signed agent execution provenance (today identity comes from bot accounts and declared `Forge-Agent:` trailers).
+
+#### 7. Platforms
+
+✅ GitHub. 🟡 Bitbucket Cloud: `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch ([docs/bitbucket.md](docs/bitbucket.md)). ⬜ Auto-approval and trusted evidence jobs on Bitbucket; fork PRs; GitLab.
+
+#### 8. Anti-gaming depth
+
+🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. ⬜ Mutation testing on changed lines; a tested loader for YAML-defined custom dimensions.
+
+#### 9. Cross-repo enforcement and dashboard
+
+🟡 Change-set scoring and `forge agent compare`. ⬜ Linked PRs merge together or not at all; governance dashboard.
 
 ---
 
@@ -133,7 +150,7 @@ flowchart LR
     subgraph P2["Phase 2 · Judge every PR"]
         direction LR
         B1["judge_pr<br/>load profile from main,<br/>score diff, check evidence"]
-        B2["Scorecard with reasons<br/>9 dimensions + custom, each gated"]
+        B2["Scorecard with reasons<br/>built-in + custom dimensions, each gated"]
         B3["Enforce<br/>GitHub check / Bitbucket merge check:<br/>allow, review or block"]
         B4["detect_drift<br/>new hot spots, reverts →<br/>propose profile updates"]
         B1 --> B2 --> B3 --> B4
@@ -186,7 +203,7 @@ scorer:
 
 ### The PR scorecard
 
-Every PR presents its own scorecard: nine built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
+Every PR presents its own scorecard: the built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
 
 | Dimension | Better | Measured from (deterministic, no LLM) | Default gate (draft) |
 |---|---|---|---|
@@ -300,22 +317,15 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 
 ## Packaging
 
-**MCP server tools** (✅ shipped, ⬜ planned; the shipped tools are listed in [Getting started](#getting-started))
+**Planned MCP tools** (the shipped ones are listed in [Getting started](#getting-started))
 
-| Tool | Purpose | Status |
-|---|---|---|
-| `score_pr` | The full scorecard for one PR (planned name was `judge_pr`) | ✅ |
-| `score_change_set` | Score linked PRs across repos as one change | ✅ |
-| `explain_score` | Show which signals and items drove a dimension's score | ✅ |
-| `check_compliance`, `check_tests` | New type, lint, format, rule and test-integrity failures per language; test bypass | ✅ |
-| `list_standards`, `list_languages`, `list_dimensions`, `get_formula`, `verify_specs` | Review the rules, languages, dimensions and locked formulas | ✅ |
-| `run_tests` | Run the tests the way the gate does (local preview) | In review (#18) |
-| `scan_repo` | Mine history, dependencies, coverage and ownership | ⬜ |
-| `propose_profile` | Draft `risk-profile.yaml` with a reason for each score | ⬜ |
-| `detect_drift` | Propose profile updates from new hot spots and reverts | ⬜ |
-| `compare_agents` | Rank agents on every scorecard dimension per task type | ⬜ |
-| `propose_standard_change` / `render_standards` | Change and publish each language's best-practice rules | ⬜ |
-| `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it | ⬜ |
+| Tool | Purpose |
+|---|---|
+| `scan_repo` | Mine history, dependencies, coverage and ownership |
+| `propose_profile` | Draft `risk-profile.yaml` with a reason for each score |
+| `detect_drift` | Propose profile updates from new hot spots and reverts |
+| `propose_standard_change` / `render_standards` | Change and publish each language's best-practice rules |
+| `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it |
 
 **Skill:** walks you through reviewing the drafted profile, then sets up the PR check.
 
@@ -392,18 +402,25 @@ forge-mcp      # stdio MCP server
 
 Or point an MCP client at [`.mcp.json`](.mcp.json) (runs it with `uvx`). The repo is also a Claude Code plugin ([`.claude-plugin/`](.claude-plugin/)) bundling the server with the [`forge` skill](skills/forge/SKILL.md), which tells the agent to check tests, score and fix before opening a PR.
 
+One tool per row, in alphabetical order:
+
 | Tool | What it does |
 |---|---|
-| `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |
+| `agent_record` | An agent's registry history: qualifications, decisions, track record ([docs/agents.md](docs/agents.md)) |
+| `check_agent` | Whether PRs from an account may merge: onboarded, current, the qualified version |
 | `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
-| `score_pr` | The full scorecard CI will post, with one gate and fingerprint |
+| `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |
+| `compare_agents` | Agents side by side: qualification results, tokens, cost, time and track record |
 | `explain_score` | Why a dimension scored what it did, signal by signal |
-| `score_change_set` | Linked PRs across repos scored as one change |
-| `list_languages` / `list_standards` | Languages, pinned tools, rules and which ones are enforced |
-| `list_dimensions` / `get_formula` | Dimensions and their locked 0–100 formulas |
-| `verify_specs` | Fail a change that edits a locked spec |
+| `get_formula` | A dimension's locked 0–100 formula |
+| `list_dimensions` | The dimensions and their specs |
+| `list_languages` | Languages and their pinned tools |
+| `list_standards` | Each language's rules and which ones are enforced |
+| `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
-| `qualify_agent`, `agent_record`, `compare_agents`, `check_agent` | Qualify an agent on a suite, read its registry history, compare agents, check whether an account may merge ([docs/agents.md](docs/agents.md)) |
+| `score_change_set` | Linked PRs across repos scored as one change |
+| `score_pr` | The full scorecard CI will post, with one gate and fingerprint |
+| `verify_specs` | Fail a change that edits a locked spec |
 
 `allow_exec` (MCP) and `--allow-exec` (CLI) let Rust's clippy compile the crate, which runs its build scripts; use them only in a sandbox.
 

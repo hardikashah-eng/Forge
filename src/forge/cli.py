@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 
-from forge import approval, cli_agents, compliance, github, report, scorecard, spec, testrun
+from forge import (
+    approval,
+    cli_agents,
+    commands,
+    compliance,
+    github,
+    report,
+    scorecard,
+    spec,
+    testrun,
+)
 from forge.context import open_context
 from forge.gitutil import GitError
 from forge.policy import ApprovalPolicy
@@ -82,6 +92,7 @@ def _parser() -> argparse.ArgumentParser:
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
     sc.add_argument("--comment-pr", type=int, help="post or update the scorecard on this PR")
     sc.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
+    commands.add_score_options(sc)
 
     ex = sub.add_parser("explain", help="Explain how one dimension's score was calculated")
     ex.add_argument("dimension", help="dimension id, e.g. complexity")
@@ -142,21 +153,6 @@ def _parser() -> argparse.ArgumentParser:
                       help="JSON from `forge agent check`: an agent that isn't onboarded "
                       "raises the gate")  # fmt: skip
 
-    bb = sub.add_parser(
-        "post-bitbucket",
-        help="Bitbucket Cloud: post the scorecard on the PR and set the build status",
-    )
-    bb.add_argument("--repository", required=True, help="workspace/repo")
-    bb.add_argument("--pr", type=int, required=True)
-    bb.add_argument("--sha", required=True, help="PR head commit to set the status on")
-    bb.add_argument("--scorecard", type=Path, help="JSON from `forge score --json`")
-    bb.add_argument("--markdown", type=Path, help="Markdown from `forge score`")
-    bb.add_argument("--target-url", help="link shown on the status, e.g. the pipeline")
-    bb.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
-    bb.add_argument("--policy", type=Path, help="trusted .forge/policy.yaml")
-    bb.add_argument("--registry-required", action="store_true")
-    bb.add_argument("--agent-check", type=Path, help="JSON from `forge agent check --json`")
-
     ap = sub.add_parser(
         "approve",
         help="After a PR review: turn a REVIEW status green if that commit is approved",
@@ -184,6 +180,8 @@ def _parser() -> argparse.ArgumentParser:
     base.add_argument("--count", type=int, default=20, help="merged PRs per project")
     base.add_argument("--runs", type=int, default=3, help="times to score each PR")
     base.add_argument("--out", type=Path, default=Path("baseline"), help="output directory")
+    commands.add_post_options(post)
+    commands.add_parsers(sub)
     return parser
 
 
@@ -238,6 +236,7 @@ def _spec_verify(args: argparse.Namespace) -> int:
 
 
 def _score(args: argparse.Namespace) -> int:
+    commands.before_score(args)
     try:
         card = scorecard.score(
             args.repo,
@@ -252,7 +251,7 @@ def _score(args: argparse.Namespace) -> int:
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    text = report.scorecard_markdown(card)
+    text = report.scorecard_markdown(card) + commands.score_extras(args, card)
     if args.markdown_out:
         with args.markdown_out.open("a", encoding="utf-8") as fh:
             fh.write(text)
@@ -400,49 +399,6 @@ def _approve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _card(path: Path | None) -> tuple[str | None, dict[str, Any]]:
-    """The gate and the scorecard JSON; a missing or malformed card is no verdict."""
-    if not path or not path.is_file():
-        return None, {}
-    try:
-        card = json.loads(path.read_text(encoding="utf-8"))
-        gate = str(card["gate"])
-    except (ValueError, KeyError):
-        return None, {}
-    return (gate if gate in ("pass", "review", "block") else None), card
-
-
-def _post_bitbucket(args: argparse.Namespace) -> int:
-    from forge import bitbucket
-
-    try:
-        auth = bitbucket.auth_header()
-    except bitbucket.AuthError as exc:
-        print(f"forge: {exc}", file=sys.stderr)
-        return 2
-    gate, card = _card(args.scorecard)
-    risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
-                None)  # fmt: skip
-    gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
-    if args.markdown and args.markdown.is_file() and gate is not None:
-        try:
-            text = note + args.markdown.read_text(encoding="utf-8")
-            url = bitbucket.upsert_pr_comment(auth, args.repository, args.pr, text)
-            print(f"forge: scorecard posted to {url}", file=sys.stderr)
-        except (URLError, OSError, ValueError) as exc:  # never fail the gate over a comment
-            print(f"forge: could not comment on PR #{args.pr}: {exc}", file=sys.stderr)
-    state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
-    if gate == "review" and "review" not in _EXIT_ON[args.fail_on]:
-        rules = _approval_policy(args.policy)
-        if rules.required:
-            state, description = bitbucket.review_status(
-                auth, args.repository, args.pr, args.sha, rules.min_approvals
-            )
-    bitbucket.set_status(auth, args.repository, args.sha, state, description, args.target_url)
-    print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
-    return 0 if state in ("success", "pending") else 1
-
-
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -461,6 +417,7 @@ def _post(args: argparse.Namespace) -> int:
     risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
                 None)  # fmt: skip
     gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
+    note += commands.post_note(args, token, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:
         _comment(args, note + args.markdown.read_text(encoding="utf-8"), pr=args.pr)
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
@@ -474,14 +431,14 @@ def _post(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handled = cli_agents.run(args)
+    if handled is None:
+        handled = commands.run(args)
     if handled is not None:
         return handled
     if args.command == "post":
         return _post(args)
     if args.command == "approve":
         return _approve(args)
-    if args.command == "post-bitbucket":
-        return _post_bitbucket(args)
     if args.command == "tests":
         return _tests_run(args)
     if args.command == "baseline":
