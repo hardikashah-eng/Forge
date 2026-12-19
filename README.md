@@ -50,7 +50,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 3. Risk profiling
 
-🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. ⬜ `scan_repo` and `propose_profile` to draft it.
+🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. `forge scan-repo` and `forge propose-profile` (MCP `scan_repo`, `propose_profile`) draft it from history: bug fixes, churn, how many files use each one, sensitive names and CODEOWNERS, with a reason and a confidence per rule; a person reviews it before it's used ([docs/risk-profile.md](docs/risk-profile.md)). ⬜ `detect_drift`: propose updates when new hot spots or reverts appear.
 
 #### 4. Risk-based auto-approval
 
@@ -321,8 +321,6 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 
 | Tool | Purpose |
 |---|---|
-| `scan_repo` | Mine history, dependencies, coverage and ownership |
-| `propose_profile` | Draft `risk-profile.yaml` with a reason for each score |
 | `detect_drift` | Propose profile updates from new hot spots and reverts |
 | `propose_standard_change` / `render_standards` | Change and publish each language's best-practice rules |
 | `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it |
@@ -417,9 +415,11 @@ One tool per row, in alphabetical order:
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
+| `propose_profile` | Draft a risk profile with a reason and confidence per rule, for review |
 | `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
+| `scan_repo` | The riskiest-looking files from history: bug fixes, churn, fan-in, tests, owners |
 | `score_change_set` | Linked PRs across repos scored as one change |
 | `score_pr` | The full scorecard CI will post, with one gate and fingerprint |
 | `verify_specs` | Fail a change that edits a locked spec |
