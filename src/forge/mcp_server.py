@@ -25,6 +25,7 @@ from forge import (
     compliance,
     gitutil,
     integrity,
+    mcp_tools,
     meter,
     qualify,
     report,
@@ -385,6 +386,9 @@ def list_standards(language: str | None = None, repo_path: str | None = None) ->
         data["rules_not_enforced"] = rulecheck.not_enforced(lang, loaded.standards)
         out[lang] = data
     return out[language] if language else {"languages": out}
+
+
+mcp_tools.register_all(server)  # tools discovered in forge/mcp_tools/
 
 
 def main() -> None:
