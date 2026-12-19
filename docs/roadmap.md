@@ -1,17 +1,35 @@
-# 90-day roadmap
+# Roadmap
 
 Status as of December 18, 2026. ✅ done, 🟡 partly done or in review, ⬜ not started.
 
-| Days | Priority | Deliverable | Done when | Status |
-|---|---|---|---|---|
-| 1–15 | P0 | **Harden the compliance engine, enforcement and reproducibility.** Fail-closed gates, trusted policy revision, tool isolation, trusted gate (now `workflow_run`), tiers and caps, test integrity (Python), `forge baseline`. Next: tests run in a token-free sandbox job, with results passed to the trusted gate as verified CI evidence. | Branch protection on; identical fingerprints across N runs on every baseline PR | ✅ Fail-closed gate on `workflow_run` (replacing `pull_request_target`), five languages, test integrity and bypass, reproducible baseline. ✅ Sandboxed test evidence (#18). 🟡 In review: REVIEW needs a human approval bound to the commit or verdict, registry fails closed, agent risk budgets enforced. ⬜ Hardened sandbox (network isolation, verified evidence). |
-| 16–30 | P0 | **Repository risk profiling and criticality-aware scoring.** `scan_repo` and `propose_profile` (history, churn, bug-fix commits, fan-in, coverage), reviewed `risk-profile.yaml`, Risk dimension weighted by criticality. Adopt each repo's existing linter config when proposing standards. | Profile proposed and reviewed for 3 repos; Risk score posted on PRs | 🟡 Risk dimension reads a reviewed `.forge/risk-profile.yaml`; `scan_repo`/`propose_profile` not built. |
-| 31–45 | P0 | **Test integrity, syntax-tree scope analysis and anti-gaming.** Mutation testing on changed lines, fluff ratio, dead additions, clone detection, Breaks dimension (removed APIs with callers). | Each shortcut in the anti-gaming table has a test that proves it's caught | 🟡 Clone detection, Breaks and test-integrity anti-gaming shipped; mutation testing and fluff ratio not started. |
-| 46–60 | P1 | **Provenance and C++.** Agent Trace / git-ai line attribution, agent-tracer session evidence, C++ runner (clang-tidy, compiler flags, `banned_includes`, MISRA pack). | C++ PRs scored; scorecards show which agent wrote what | 🟡 C++ runner shipped (clang, clang-tidy, clang-format, banned includes); provenance not started. |
-| 61–75 | P1 | **Validate against history.** Replay at least 1,000 PRs; label reverts and follow-up fixes (SZZ); compare with PR-size and churn baselines; fit and freeze weights. | Forge beats size and churn on AUC; defect rate rises with each score decile | ⬜ Plan ready: [validation-plan.md](validation-plan.md). |
-| 76–90 | P1 | **Cross-repo risk and a governance dashboard.** Change-set aggregation, org profile registry, per-agent comparison, dashboard. | Linked PRs merge together or not at all; agent leaderboard | 🟡 Change-set scoring shipped; merge coordination and dashboard not started. |
+The order changed on December 18 after a review of comparable tools (see [Positioning](#positioning)): proof comes first, Forge also learns to *approve* low-risk work instead of only blocking, it reads evidence other tools already produce, and it reaches Bitbucket and GitLab. Rows are in build order; the nightly build takes the first unfinished slice.
 
-**Added December 18:** agent qualification before onboarding (known regressions, improvements and no-ops, built from the validation dataset). It runs right after the validation work; see [validation-plan.md §8](validation-plan.md#8-agent-qualification-pass-the-known-cases-before-onboarding).
+| Order | Priority | Deliverable | Done when | Status |
+|---|---|---|---|---|
+| 1 | P0 | **Harden the compliance engine, enforcement and reproducibility.** Fail-closed gates, trusted policy revision, tool isolation, trusted gate on `workflow_run`, tiers and caps, test integrity, `forge baseline`, sandboxed test evidence, REVIEW bound to a human approval, fail-closed registry, agent risk budgets. Remaining: a hardened sandbox (no network during tests, evidence cross-checked independently: exit status vs report, report hash, expected test set; then containers or microVMs). | Branch protection on; identical fingerprints across N runs on every baseline PR; sandbox evidence can't be forged by the code under test | ✅ Everything but the hardened sandbox (#3, #17, #18, #21). ⬜ Hardened sandbox. |
+| 2 | P0 | **Prove it: outcomes, backtest and shadow mode** *(moved up from days 61–75)*. An outcome ledger that labels merged PRs as reverted (L1), regression-linked (L2), SZZ-traced (L3) or broke main (L4); a backtest that replays history and reports catch rate, review load, precision and lift over "flag the largest PRs" and churn; shadow mode on live repos that records Forge's verdict next to the eventual outcome; an "Incorrect?" link on every scorecard that records a person's disagreement. Then calibrate and freeze weights ([validation-plan.md](validation-plan.md)). | ≥ 1,000 historical PRs replayed; Forge beats size and churn on AUC; defect rate rises with each score decile; shadow mode running on 3 repos | 🟡 Outcome ledger (L1–L3) and backtest in review (#24); calibration, shadow mode and the feedback link not started. |
+| 3 | P0 | **Repository risk profiling.** `scan_repo` and `propose_profile` (history, churn, bug-fix commits, fan-in, coverage) draft `.forge/risk-profile.yaml` for review; adopt each repo's existing linter and type-check config when proposing standards. | Profile proposed and reviewed for 3 repos | 🟡 Risk reads a reviewed profile and says when it has none (#21); `scan_repo`/`propose_profile` not built. |
+| 4 | P0 | **Risk-based auto-approval** *(new)*. Four modes per repo: off, dry run (comment only), auto-approve (a person merges), auto-merge. A PR qualifies only if every gate passes, its author is a person or an onboarded agent within its risk budget, every changed path is below a criticality threshold, and no protected path (CODEOWNERS, workflows, auth, release) is touched. Track agreement with human reviewers (correct approval, wrong approval, correct hold, unnecessary hold) and stop automatically when the revert or rollback rate of auto-approved PRs passes a limit. | Dry run agrees with reviewers on 3 repos for 4 weeks; no auto-approved PR reverted in the pilot | 🟡 Dry run and approve modes in review (#25); merge mode, the agreement report and the automatic stop come after #24. |
+| 5 | P1 | **Evidence adapters** *(new)*. Read results other tools already produce, from trusted CI artifacts: SARIF (Semgrep, CodeQL and other scanners), dependency advisories (OSV) and coverage (Cobertura, LCOV). Optionally read LLM reviewer findings (CodeRabbit, Greptile, Claude and others) as **advisory** evidence that is shown on the scorecard but never changes the score or fingerprint. | New high-severity findings and lost coverage on changed lines reach the gate; LLM findings shown but excluded from the fingerprint | 🟡 Security dimension from SARIF and advisory findings in review (#26); the trusted scanner and coverage job in the gate is next. |
+| 6 | P1 | **Provenance.** Read [Agent Trace](https://agent-trace.dev/) records (the open attribution spec; Git AI implements it) for line-level human / AI / mixed attribution; agent-tracer session evidence; then signed agent execution provenance in place of bot accounts and `Forge-Agent:` trailers. | Scorecards show which agent wrote which lines; an unsigned agent claim can't satisfy the registry | 🟡 Agent Trace and Git AI attribution shown on the scorecard, and the signed-provenance design, in review (#27). |
+| 7 | P1 | **Bitbucket and GitLab** *(new)*. Post the scorecard and set the build status / commit status on Bitbucket Cloud and GitLab, with a trusted pipeline for each; Bitbucket first. | The same PR scores identically on GitHub, Bitbucket and GitLab | 🟡 Bitbucket Cloud posting and build status in review (#28); GitLab next. |
+| 8 | P1 | **Anti-gaming depth.** Mutation testing on changed lines, fluff ratio, a tested loader for YAML-defined custom dimensions. | Each shortcut in the anti-gaming table has a test that proves it's caught | 🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming shipped; mutation testing and the YAML loader not started. |
+| 9 | P2 | **Cross-repo enforcement and a governance dashboard.** Linked PRs merge together or not at all; org profile registry; per-agent comparison; dashboard. | Linked PRs merge together or not at all; agent leaderboard | 🟡 Change-set scoring and `forge agent compare` shipped. |
+
+Agent qualification before onboarding (known regressions, improvements and no-ops) shipped in #19; its suites will be mined from the outcome ledger in step 2 ([validation-plan.md §8](validation-plan.md#8-agent-qualification-pass-the-known-cases-before-onboarding)).
+
+## Positioning
+
+Reviewed December 18, 2026. What Forge is for, next to the tools a team may already run:
+
+| Kind of tool | Examples | How they decide | Where Forge differs |
+|---|---|---|---|
+| AI review bots | CodeRabbit, Greptile, Cursor Bugbot, Copilot code review, Graphite | An LLM reads the diff (some index the whole codebase) and comments | Forge's verdict is deterministic, explained by a locked formula and reproducible by fingerprint. The bots catch logic bugs Forge can't; step 5 reads their findings as advisory evidence rather than competing with them. |
+| Static quality gates | SonarQube (incl. its gate for agentic AI), CodeScene | Rules and thresholds on new code | Forge adds reviewed criticality, test-integrity and gate-tampering checks, and per-agent qualification. |
+| Risk-based auto-merge | MergeShield, Dash0 AutoMerge, Vercel (internal), GitLab MR risk assessment (in development) | Mostly an LLM or per-criterion AI evaluator scores risk; low risk merges without a person | Forge's score can't be argued with by the PR it scores (no prompt to inject), agents qualify *before* they are trusted, and the gate defends itself. Step 4 adds the approval side; step 2 supplies the evidence those products publish. |
+| Agent evaluation on your own repo | codeprobe, in-house benchmarks | Tasks mined from history, agents compared | Forge ties qualification to an append-only registry, a track record and the merge gate. |
+
+What Forge must still prove: outcome evidence (step 2), and that it lowers review load, not just adds a gate (step 4).
 
 ## Validation testbed
 
@@ -21,7 +39,7 @@ Status as of December 18, 2026. ✅ done, 🟡 partly done or in review, ⬜ not
 ## Initial success criteria
 
 - 100% reproducibility for identical, fully pinned inputs.
-- At least 1,000 historical PRs evaluated.
+- At least 1,000 historical PRs evaluated, and shadow mode running on live repos.
 - Risk prediction better than simple baselines (PR size, file churn).
 - Policy violations and test tampering detected consistently.
-- Less unnecessary human review with no increase in missed defects.
+- Less unnecessary human review with no increase in missed defects, measured as auto-approval agreement with reviewers and the revert rate of auto-approved PRs.
