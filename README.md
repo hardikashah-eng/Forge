@@ -6,11 +6,11 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets a **scorecard** with nine built-in dimensions: risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
+Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, security (from trusted scanner reports), breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
-> **Status (December 2026):** the compliance gate and the nine-dimension scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
+> **Status (December 2026):** the compliance gate and the scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
 
 ---
 
@@ -22,7 +22,7 @@ Kept current by every PR. To keep PRs from colliding, a PR changes only **its ow
 
 | Area | What works | Where |
 |---|---|---|
-| Scorecard | Every built-in dimension (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
+| Scorecard | Every built-in dimension (risk, security, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
 | Locked formulas | Every dimension's 0–100 formula is a versioned spec file pinned by hash in code; any edit to a merged spec fails `forge spec verify` | [`spec/README.md`](spec/README.md) |
 | Compliance, 5 languages | Python, Go, Rust, TypeScript, C/C++: pinned type check, lint and format; per-language best-practice rules; only failures the PR introduces count | [docs/compliance.md](docs/compliance.md), [`standards/`](standards/) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
@@ -150,7 +150,7 @@ flowchart LR
     subgraph P2["Phase 2 · Judge every PR"]
         direction LR
         B1["judge_pr<br/>load profile from main,<br/>score diff, check evidence"]
-        B2["Scorecard with reasons<br/>9 dimensions + custom, each gated"]
+        B2["Scorecard with reasons<br/>built-in + custom dimensions, each gated"]
         B3["Enforce<br/>GitHub check / Bitbucket merge check:<br/>allow, review or block"]
         B4["detect_drift<br/>new hot spots, reverts →<br/>propose profile updates"]
         B1 --> B2 --> B3 --> B4
@@ -203,7 +203,7 @@ scorer:
 
 ### The PR scorecard
 
-Every PR presents its own scorecard: nine built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
+Every PR presents its own scorecard: the built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
 
 | Dimension | Better | Measured from (deterministic, no LLM) | Default gate (draft) |
 |---|---|---|---|

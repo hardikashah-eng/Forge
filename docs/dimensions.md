@@ -1,6 +1,6 @@
 # Adding a scorecard dimension
 
-The built-in dimensions (Risk, Security, Breaks, Maintainability, Reusability, Complexity, Readability, Structure, Scope, Compliance) are defined in the same format any team can use to add its own. A regulatory requirement such as ISO 26262, MISRA, ASPICE, GDPR or export control is one YAML file, plus a collector if it needs a signal Forge doesn't already measure.
+The built-in dimensions (listed by `forge` MCP `list_dimensions`, specs in `spec/scoring/`) are defined in the same format any team can use to add its own. A regulatory requirement such as ISO 26262, MISRA, ASPICE, GDPR or export control is one YAML file, plus a collector if it needs a signal Forge doesn't already measure.
 
 A custom dimension behaves like a built-in one. It appears on every PR's scorecard, gates on its own, aggregates across repos, takes part in agent comparison, and is part of the verdict fingerprint.
 
@@ -10,7 +10,7 @@ A custom dimension behaves like a built-in one. It appears on every PR's scoreca
 
 ```text
 dimensions/                  # shipped with Forge
-  builtin/                   # the nine built-ins, same format (added with the scorer code)
+  builtin/                   # the built-ins, same format (added with the scorer code)
   examples/iso26262.yaml     # a regulatory example to copy
 .forge/dimensions/           # in the repo being scored
   iso26262.yaml              # your own dimensions, reviewed like the profile
