@@ -36,7 +36,8 @@ from forge.findings import Finding
 
 CI_FILES = [
     ".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml",
-    "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile", "Makefile",
+    "azure-pipelines.yml", "bitbucket-pipelines.yml", ".circleci/config.yml", "Jenkinsfile",
+    "Makefile",
     "**/Makefile", "justfile", "tox.ini", "noxfile.py", "package.json", "**/package.json",
 ]  # fmt: skip
 RUNNER_FILES = [
