@@ -6,11 +6,11 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets a **scorecard** with nine built-in dimensions: risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
+Every PR gets a **scorecard** with ten built-in dimensions: risk, security (from trusted scanner reports), breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
-> **Status (December 2026):** the compliance gate and the nine-dimension scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
+> **Status (December 2026):** the compliance gate and the scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
 
 ---
 
@@ -22,7 +22,7 @@ This table is kept current: every PR that changes what Forge can do updates it.
 
 | Area | What works | Where |
 |---|---|---|
-| Scorecard | All nine dimensions (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
+| Scorecard | Nine dimensions (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
 | Locked formulas | Every dimension's 0–100 formula is a versioned spec file pinned by hash in code; any edit to a merged spec fails `forge spec verify` | [`spec/README.md`](spec/README.md) |
 | Compliance, 5 languages | Python, Go, Rust, TypeScript, C/C++: pinned type check, lint and format; per-language best-practice rules; only failures the PR introduces count | [docs/compliance.md](docs/compliance.md), [`standards/`](standards/) |
 | Test integrity | Tests removed, skipped, weakened, made trivial or added with no assertions, in every language | `forge check`, MCP `check_tests` |
@@ -39,7 +39,10 @@ This table is kept current: every PR that changes what Forge can do updates it.
 
 | PR | What it adds |
 |---|---|
-| [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
+| #22 | **Roadmap re-ordered** after a positioning review: proof first, then risk-based auto-approval, evidence adapters, Agent Trace provenance, Bitbucket and GitLab |
+| #24 | **Outcome ledger and backtest:** `forge outcomes` labels merged PRs as reverted, regression-linked or SZZ-traced; `forge backtest` replays them as the gate would have and reports catch rate, review load, lift over size and churn |
+| #25 | **Risk-based auto-approval**, off by default: dry run and approve modes for PASS PRs from allowed authors that touch only low-criticality, unprotected paths |
+| this PR | **Evidence adapters, first slice** (roadmap step 5): a tenth dimension, **Security**, scores SARIF findings (Semgrep, CodeQL, osv-scanner, Trivy…) on the lines a PR added, with a locked formula; named reports that can't be read fail closed. `--advisory` shows LLM-reviewer or other findings on the scorecard without scoring them or changing the fingerprint. See [docs/evidence.md](docs/evidence.md). |
 
 ### Not built yet
 
@@ -127,7 +130,7 @@ flowchart LR
     subgraph P2["Phase 2 · Judge every PR"]
         direction LR
         B1["judge_pr<br/>load profile from main,<br/>score diff, check evidence"]
-        B2["Scorecard with reasons<br/>9 dimensions + custom, each gated"]
+        B2["Scorecard with reasons<br/>10 dimensions + custom, each gated"]
         B3["Enforce<br/>GitHub check / Bitbucket merge check:<br/>allow, review or block"]
         B4["detect_drift<br/>new hot spots, reverts →<br/>propose profile updates"]
         B1 --> B2 --> B3 --> B4
@@ -180,7 +183,7 @@ scorer:
 
 ### The PR scorecard
 
-Every PR presents its own scorecard: nine built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
+Every PR presents its own scorecard: ten built-in dimensions, each scored 0–100 and posted on the PR, plus any custom dimensions the repo adds.
 
 | Dimension | Better | Measured from (deterministic, no LLM) | Default gate (draft) |
 |---|---|---|---|

@@ -77,6 +77,10 @@ def _parser() -> argparse.ArgumentParser:
         help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
     )
     sc.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
+    sc.add_argument("--sarif", type=Path, nargs="+",
+                    help="trusted scanner reports for the Security dimension")  # fmt: skip
+    sc.add_argument("--advisory", type=Path, nargs="+",
+                    help="SARIF shown on the scorecard, never scored")  # fmt: skip
     sc.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
     sc.add_argument("--json", action="store_true", help="print the scorecard as JSON")
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
@@ -223,6 +227,8 @@ def _spec_verify(args: argparse.Namespace) -> int:
 
 
 def _score(args: argparse.Namespace) -> int:
+    if args.sarif:
+        os.environ["FORGE_SARIF"] = os.pathsep.join(str(p) for p in args.sarif)
     try:
         card = scorecard.score(
             args.repo,
@@ -238,6 +244,8 @@ def _score(args: argparse.Namespace) -> int:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.scorecard_markdown(card)
+    if args.advisory:
+        text += report.advisory_markdown(args.advisory)
     if args.markdown_out:
         with args.markdown_out.open("a", encoding="utf-8") as fh:
             fh.write(text)

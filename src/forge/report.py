@@ -6,6 +6,9 @@ noise never hides the findings that matter.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from forge import sarif
 from forge.compliance import LanguageResult, ScoredFinding, Verdict
 from forge.dimensions import DimensionResult
 from forge.scorecard import Scorecard
@@ -183,3 +186,26 @@ def scorecard_markdown(card: Scorecard) -> str:
         f"fingerprint `{card.fingerprint[:16]}`</sub>",
     ]
     return "\n".join(lines) + "\n"
+
+
+def advisory_markdown(reports: list[Path], limit: int = 30) -> str:
+    """Findings from advisory reports (an LLM reviewer, an unpinned scanner): shown for a
+    person to read, never scored, and not part of the fingerprint."""
+    findings: list[sarif.Finding] = []
+    problems: list[str] = []
+    for path in reports:
+        try:
+            findings += sarif.load(path)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            problems.append(f"{path.name}: {exc}")
+    lines = ["", "<details><summary>Advisory findings (not scored, not in the fingerprint): "
+             f"{len(findings)}</summary>", "", "| Tool | Where | Rule | Finding |",
+             "|---|---|---|---|"]  # fmt: skip
+    for f in sorted(findings, key=lambda f: (f.path, f.start, f.rule))[:limit]:
+        message = f.message.replace("|", "\\|")
+        lines.append(f"| {f.tool} | `{f.path}:{f.start}` | {f.rule} | {message} |")
+    if len(findings) > limit:
+        lines.append(f"| | | | …and {len(findings) - limit} more |")
+    lines += [f"- could not read {p}" for p in problems]
+    lines += ["", "</details>", ""]
+    return "\n".join(lines)
