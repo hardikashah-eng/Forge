@@ -9,11 +9,11 @@ differs. From the environment: ``GITLAB_TOKEN`` (a project or personal access to
 
 from __future__ import annotations
 
-import json
 import os
 import urllib.parse
-import urllib.request
 from typing import Any
+
+from forge import http
 
 MARKER = "<!-- forge-scorecard -->"
 STATUS_NAME = "Forge compliance gate"
@@ -21,7 +21,7 @@ _STATES = {"success": "success", "failure": "failed", "error": "failed", "pendin
 
 
 class AuthError(RuntimeError):
-    pass
+    """GitLab settings are missing or unsafe."""
 
 
 def settings(env: dict[str, str] | None = None) -> tuple[str, str]:
@@ -37,38 +37,23 @@ def settings(env: dict[str, str] | None = None) -> tuple[str, str]:
 
 
 class Client:
+    """One GitLab project, through its API root and token."""
+
     def __init__(self, api: str, token: str, project: str) -> None:
         self.api, self.token = api, token
         self.project = f"{api}/projects/{urllib.parse.quote(project, safe='')}"
 
     def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> Any:
-        if not url.startswith(self.api + "/"):
-            raise ValueError(f"refusing to call {url}: not the configured GitLab API")
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - https only
-        req.add_header("PRIVATE-TOKEN", self.token)
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - https only
-            raw = resp.read()
-        return json.loads(raw) if raw else None
-
-    def _pages(self, url: str) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
-        for page in range(1, 51):
-            batch = self.request(
-                "GET", f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}"
-            )
-            if not batch:
-                break
-            items += batch
-        return items
+        """Call the GitLab API (only URLs under the configured root)."""
+        return http.request_json(method, url, self.api + "/", {"PRIVATE-TOKEN": self.token},
+                                 body, "the configured GitLab API")  # fmt: skip
 
     def upsert_note(self, mr: int, markdown: str) -> str:
         """Create or update Forge's note on merge request ``mr``; returns the MR's URL."""
         base = f"{self.project}/merge_requests/{mr}/notes"
         body = {"body": f"{MARKER}\n{markdown}"}
-        for note in self._pages(f"{base}?sort=asc"):
+        notes = http.numbered_pages(lambda page: self.request("GET", page), f"{base}?sort=asc")
+        for note in notes:
             if MARKER in str(note.get("body", "")) and not note.get("system"):
                 self.request("PUT", f"{base}/{note['id']}", body)
                 break

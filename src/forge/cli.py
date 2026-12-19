@@ -7,7 +7,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
 from urllib.error import URLError
 
 from forge import (
@@ -16,6 +15,7 @@ from forge import (
     commands,
     compliance,
     github,
+    platform_post,
     report,
     scorecard,
     spec,
@@ -404,18 +404,8 @@ def _post(args: argparse.Namespace) -> int:
     if not token:
         print("forge: post needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
         return 2
-    gate: str | None = None
-    card: dict[str, Any] = {}
-    if args.scorecard and args.scorecard.is_file():
-        try:
-            card = json.loads(args.scorecard.read_text(encoding="utf-8"))
-            gate = str(card["gate"])
-        except (ValueError, KeyError):
-            gate = None
-    if gate not in (None, "pass", "review", "block"):
-        gate = None
-    risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
-                None)  # fmt: skip
+    gate, card = platform_post.read_card(args.scorecard)
+    risk = platform_post.risk_of(card)
     gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
     note += commands.post_note(args, token, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:

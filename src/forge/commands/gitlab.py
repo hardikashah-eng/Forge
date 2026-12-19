@@ -13,6 +13,7 @@ from forge import gitlab, platform_post
 
 
 def add_parsers(sub: Any) -> None:
+    """Register ``forge post-gitlab``."""
     gl = sub.add_parser(
         "post-gitlab",
         help="GitLab: post the scorecard on the merge request and set the commit status",
@@ -23,6 +24,7 @@ def add_parsers(sub: Any) -> None:
 
 
 def run(args: argparse.Namespace) -> int | None:
+    """Post the verdict on a GitLab merge request."""
     if args.command != "post-gitlab":
         return None
     try:

@@ -31,6 +31,7 @@ class Host:
 
 
 def add_common_options(p: argparse.ArgumentParser) -> None:
+    """The options every ``forge post-<host>`` command takes."""
     p.add_argument("--sha", required=True, help="head commit to set the status on")
     p.add_argument("--scorecard", type=Path, help="JSON from `forge score --json`")
     p.add_argument("--markdown", type=Path, help="Markdown from `forge score`")
@@ -53,14 +54,18 @@ def read_card(path: Path | None) -> tuple[str | None, dict[str, Any]]:
     return (gate if gate in ("pass", "review", "block") else None), card
 
 
+def risk_of(card: dict[str, Any]) -> int | None:
+    """The scorecard's Risk score, if it has one."""
+    return next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
+                None)  # fmt: skip
+
+
 def post(host: Host, args: argparse.Namespace) -> int:
     """Comment, then set the status; returns the exit code."""
     from forge.cli import _EXIT_ON, _agent_gate, _approval_policy
 
     gate, card = read_card(args.scorecard)
-    risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
-                None)  # fmt: skip
-    gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
+    gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk_of(card))
     if args.markdown and args.markdown.is_file() and gate is not None:
         try:
             url = host.comment(note + args.markdown.read_text(encoding="utf-8"))

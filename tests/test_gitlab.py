@@ -99,3 +99,16 @@ def test_settings_and_api_guard() -> None:
     client = gitlab.Client(API, "t", "group/proj")
     with pytest.raises(ValueError, match="not the configured GitLab API"):
         client.request("GET", "https://elsewhere.example.com/api/v4/x")
+
+
+def test_read_card_and_risk(tmp_path: Path) -> None:
+    from forge import platform_post
+
+    good = tmp_path / "c.json"
+    good.write_text(json.dumps({"gate": "review", "dimensions": [{"id": "risk", "score": 31}]}))
+    gate, card = platform_post.read_card(good)
+    assert gate == "review" and platform_post.risk_of(card) == 31
+    bad = tmp_path / "b.json"
+    bad.write_text(json.dumps({"gate": "maybe"}))
+    assert platform_post.read_card(bad)[0] is None
+    assert platform_post.read_card(tmp_path / "missing.json") == (None, {})
