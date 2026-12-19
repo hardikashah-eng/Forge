@@ -378,6 +378,8 @@ class Check(BaseModel):
     allowed: bool
     gate: GateLevel
     message: str
+    tier: str | None = None
+    risk_budget: int | None = None  # the gate blocks a PR whose Risk is above this
 
 
 def check(root: Path, login: str, version: str | None = None, today: str | None = None) -> Check:
@@ -405,7 +407,8 @@ def check(root: Path, login: str, version: str | None = None, today: str | None 
         return Check(login=login, agent=match.agent, allowed=False, gate="block", message=problem)
     return Check(login=login, agent=match.agent, allowed=True, gate="pass",
                  message=f"{match.agent} {match.identity.version if match.identity else ''} is "
-                 f"onboarded (tier {match.tier or 'default'})")  # fmt: skip
+                 f"onboarded (tier {match.tier or 'default'})", tier=match.tier,
+                 risk_budget=match.risk_budget)  # fmt: skip
 
 
 # ── keeping it honest ───────────────────────────────────────────────────────────────

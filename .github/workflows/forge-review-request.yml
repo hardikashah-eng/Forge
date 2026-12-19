@@ -1,0 +1,17 @@
+# Starts the approval check when someone reviews a pull request. This file runs from the
+# PR, so it does nothing but exist; forge-approval.yml runs from the default branch.
+name: Forge review request
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  request:
+    name: Request the approval check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do here
+        run: echo "The approval check runs from the default branch once this completes."

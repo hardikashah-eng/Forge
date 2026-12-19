@@ -18,6 +18,7 @@ from forge.dimensions import (
     _langs,
     norm,
     round_half_up,
+    worst,
 )
 from forge.spec import Spec
 
@@ -139,7 +140,23 @@ class Risk(Dimension):
         result.extra["units"] = len(units)
         result.extra["max_criticality"] = float(max(u.c for u in units))
         result.extra["profile"] = "found" if profile is not None else "default criticality"
+        if profile is None:
+            self._no_profile(ctx, result, float(spec.params["default_criticality"]))
         return result
+
+    @staticmethod
+    def _no_profile(ctx: Context, result: DimensionResult, default: float) -> None:
+        """Without a reviewed risk profile every unit gets the default criticality, which
+        caps Risk at 100 × default — usually below the review threshold. Say so; and when
+        policy requires a profile, ask for review instead of passing silently."""
+        cap = round(100 * default)
+        result.incomplete.append(
+            f"no reviewed risk profile (.forge/risk-profile.yaml): every unit uses the default "
+            f"criticality {default:g}, so Risk can't exceed {cap} and isn't enforced"
+        )
+        if ctx.policy.gate.require_risk_profile:
+            result.gate = worst(result.gate, "review")
+            result.reasons.append("policy requires a reviewed risk profile and none was found")
 
     def _python_units(
         self, ctx: Context, path: str, c: Fraction, file_raw: dict[str, float], build: float,

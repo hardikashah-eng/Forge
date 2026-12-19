@@ -32,24 +32,22 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | Agents | MCP server (15 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
 | Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
 | Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
+| Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
 ### In review
 
 | PR | What it adds |
 |---|---|
-| #20 | **Quality dimensions for every language** (spec v2): risk, breaks, maintainability, reusability, complexity, readability, structure and scope now measure Go, Rust, TypeScript and C++ through the code model: function-level risk units, per-language import graphs and cycles, naming conventions, token-based formatting-only and clone detection, `go.mod`/`Cargo.toml`/`package.json`/`vcpkg.json`/`conanfile.txt` dependencies. Python results are identical to v1 (checked on 10 merged PRs × 9 dimensions). |
+| [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
 
 ### Not built yet
 
 | Priority | Gap | Plan |
 |---|---|---|
-| P0 | **REVIEW is a green commit status:** human approval isn't enforced by the gate. Needed: REVIEW stays failing until a permitted reviewer approves that exact commit (optionally bound to the verdict fingerprint) | next PR |
-| P0 | **Risk is capped without a profile:** with no reviewed `.forge/risk-profile.yaml`, every unit has criticality 0.2, so Risk can't exceed 20 (below its review threshold of 40). Needed: report Risk as not enforced until a reviewed profile exists, and a policy switch to require one; then `scan_repo`/`propose_profile` to draft it | next PR |
-| P0 | **The registry check can fail open** if its result is missing. Needed: block when a configured registry can't be reached or verified | next PR |
+| P0 | **Risk profile workflow:** `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (#21 reports Risk as not enforced without one, and can require one) | [roadmap](docs/roadmap.md) |
 | P0 | **Sandbox hardening:** tests run as an unprivileged user, but with network access, and the raw reports are writable by that user. Needed: no network during tests, evidence cross-checked independently (exit status vs report, expected tests), then hardened containers or microVMs | next PRs |
 | P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history; mine qualification suites from merged history | [docs/validation-plan.md](docs/validation-plan.md) |
-| P1 | **Agent risk budgets are recorded but not enforced** at the merge gate | next PR |
 | P1 | **Agent identity** relies on bot accounts and declared commit trailers. Needed: authenticated, signed agent execution provenance | design next |
 | P1 | **Custom YAML dimensions** are documented but have no runtime loader | next PR |
 | P1 | Cross-repo merge coordination (linked PRs merge together or not at all; today the change set is scored, not enforced); coverage in the gate; mutation testing; adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
