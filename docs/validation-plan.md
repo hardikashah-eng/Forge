@@ -109,6 +109,16 @@ If a criterion fails, the report says which one and why, and enforcement stays i
 | 4 | Frozen test-set evaluation; `forge backtest report` produces a Data dashboard; PRs with the new spec versions | Validation report; go / no-go |
 | 5–10 | Shadow mode on the owner's repos with the calibrated specs: score every PR, block nothing, compare with outcomes | Shadow report, then enforcement |
 
+**Built so far (week 1, part 1).**
+
+- `forge outcomes <repo>`: the outcome ledger. It labels every first-parent commit (merged PR) with L1 reverted, L2 regression-linked and L3 SZZ, each with the PR that reverted, named or fixed it and the days after merge. It's computed from git alone, offline, with "now" fixed to the newest commit, so the same clone always gives the same ledger. PRs merged within the window are marked *censored*. L4 (broke main) needs CI history and isn't built.
+- `forge backtest <repo> --count N`: scores the newest N merged code PRs whose outcome is known, parent → merge commit, `--runs` times each (any fingerprint mismatch stops the run). It writes `backtest.jsonl` (one row per PR), `metrics.json` and `backtest.md` with the section 5 metrics: catch rate, review load, precision, PRs reviewed per catch, lift over "flag the largest" and "flag the most-churned" at the same review load, AUC per dimension and for size and churn, and positives by Risk decile. The headline uses L1 + L2; a robustness section adds L3.
+- Known noise: a revert or "regressed in" message inside a merged branch is credited to the merge that brought it in, including `Merge branch …` merges that aren't PRs.
+
+First pilot (pallets/click, the newest 40 code PRs with a known outcome, Risk, Breaks, Complexity and Scope only): 0 L1/L2 positives and 3 SZZ-labelled PRs, none flagged at a 17.5% review load. Click has 5 L1/L2 labels in 1,394 merged PRs, so the pilot needs repos with more reverts (section 1) and far more PRs before any number means anything. Scoring took about 5 s per PR per run without Compliance.
+
+Not built yet: the calibration fit (section 4), the frozen test split, resumable and parallel runs, the leakage test for Risk, and shadow mode on live repos with an "Incorrect?" feedback link.
+
 **Compute.** Static scoring takes about 20–60 s per PR, so 3,000 PRs is roughly 17–50 CPU-hours. That's a few hours on a 20-job Actions matrix. Test evidence takes about 5–10 minutes per PR across both trees, so the 300-PR sample is roughly 25–50 runner-hours.
 
 ## 8. Agent qualification: pass the known cases before onboarding

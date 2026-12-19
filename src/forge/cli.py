@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 
-from forge import approval, cli_agents, compliance, github, report, scorecard, spec, testrun
+from forge import (
+    approval,
+    cli_agents,
+    cli_validate,
+    compliance,
+    github,
+    report,
+    scorecard,
+    spec,
+    testrun,
+)
 from forge.context import open_context
 from forge.gitutil import GitError
 from forge.policy import ApprovalPolicy
@@ -102,6 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--head", default="HEAD")
 
     cli_agents.add_parsers(sub)
+    cli_validate.add_parsers(sub)
 
     tr = sub.add_parser("tests", help="Trusted test evidence")
     tr_sub = tr.add_subparsers(dest="tests_command", required=True)
@@ -416,6 +427,8 @@ def _post(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handled = cli_agents.run(args)
+    if handled is None:
+        handled = cli_validate.run(args)
     if handled is not None:
         return handled
     if args.command == "post":

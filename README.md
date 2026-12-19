@@ -29,17 +29,19 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | Test bypass and gate tampering | Tests switched off in CI or runner config, lower coverage thresholds, workflows that could fake the gate; blocked unless declared with `Forge-Test-Change:` | [docs/trust-model.md](docs/trust-model.md) |
 | Trusted gate | Runs from the default branch (`workflow_run`), never executes PR code while scoring, fails closed, sets the **Forge compliance gate** status | [`.github/workflows/`](.github/workflows/) |
 | Multi-repo | Linked PRs scored as one change set; worst gate wins, risk adds up | `forge changeset`, MCP `score_change_set` |
-| Agents | MCP server (15 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
+| Agents | MCP server (16 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
 | Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
 | Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
+| Approval-bound gate | REVIEW stays *pending* until a permitted person approves that exact commit (or verdict); a configured agent registry fails closed; onboarded agents' risk budgets are enforced; Risk says when no reviewed risk profile exists | [docs/trust-model.md](docs/trust-model.md#human-approval-of-review) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
 ### In review
 
 | PR | What it adds |
 |---|---|
-| [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
+| #22 | **Roadmap re-ordered** after a positioning review: proof first, then risk-based auto-approval, evidence adapters, Agent Trace provenance, Bitbucket and GitLab |
+| this PR | **Outcome ledger and backtest** (roadmap step 2, first slice): `forge outcomes` labels merged PRs as reverted, regression-linked or SZZ-traced from git history alone; `forge backtest` scores merged PRs exactly as the gate would have and reports catch rate, review load, precision, lift over size and churn, AUC per dimension and positives by Risk decile. See [validation-plan.md §7](docs/validation-plan.md#7-build-and-schedule). |
 
 ### Not built yet
 
@@ -303,11 +305,12 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 | `explain_score` | Show which signals and items drove a dimension's score | ✅ |
 | `check_compliance`, `check_tests` | New type, lint, format, rule and test-integrity failures per language; test bypass | ✅ |
 | `list_standards`, `list_languages`, `list_dimensions`, `get_formula`, `verify_specs` | Review the rules, languages, dimensions and locked formulas | ✅ |
-| `run_tests` | Run the tests the way the gate does (local preview) | In review (#18) |
+| `run_tests` | Run the tests the way the gate does (local preview) | ✅ |
 | `scan_repo` | Mine history, dependencies, coverage and ownership | ⬜ |
 | `propose_profile` | Draft `risk-profile.yaml` with a reason for each score | ⬜ |
 | `detect_drift` | Propose profile updates from new hot spots and reverts | ⬜ |
-| `compare_agents` | Rank agents on every scorecard dimension per task type | ⬜ |
+| `compare_agents` | Agents side by side: qualification results, tokens, cost, time and track record | ✅ |
+| `label_outcomes` | What happened to each merged PR: reverted, regression-linked or SZZ-traced | ✅ |
 | `propose_standard_change` / `render_standards` | Change and publish each language's best-practice rules | ⬜ |
 | `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it | ⬜ |
 
@@ -398,6 +401,7 @@ Or point an MCP client at [`.mcp.json`](.mcp.json) (runs it with `uvx`). The rep
 | `verify_specs` | Fail a change that edits a locked spec |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
 | `qualify_agent`, `agent_record`, `compare_agents`, `check_agent` | Qualify an agent on a suite, read its registry history, compare agents, check whether an account may merge ([docs/agents.md](docs/agents.md)) |
+| `label_outcomes` | What happened to each merged PR after it merged: reverted, regression-linked or SZZ-traced (`forge backtest` replays them; see [validation-plan.md](docs/validation-plan.md#7-build-and-schedule)) |
 
 `allow_exec` (MCP) and `--allow-exec` (CLI) let Rust's clippy compile the crate, which runs its build scripts; use them only in a sandbox.
 
