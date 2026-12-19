@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 
-from forge import approval, cli_agents, compliance, github, report, scorecard, spec, testrun
+from forge import (
+    approval,
+    cli_agents,
+    commands,
+    compliance,
+    github,
+    report,
+    scorecard,
+    spec,
+    testrun,
+)
 from forge.context import open_context
 from forge.gitutil import GitError
 from forge.policy import ApprovalPolicy
@@ -82,6 +92,7 @@ def _parser() -> argparse.ArgumentParser:
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
     sc.add_argument("--comment-pr", type=int, help="post or update the scorecard on this PR")
     sc.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
+    commands.add_score_options(sc)
 
     ex = sub.add_parser("explain", help="Explain how one dimension's score was calculated")
     ex.add_argument("dimension", help="dimension id, e.g. complexity")
@@ -169,6 +180,8 @@ def _parser() -> argparse.ArgumentParser:
     base.add_argument("--count", type=int, default=20, help="merged PRs per project")
     base.add_argument("--runs", type=int, default=3, help="times to score each PR")
     base.add_argument("--out", type=Path, default=Path("baseline"), help="output directory")
+    commands.add_post_options(post)
+    commands.add_parsers(sub)
     return parser
 
 
@@ -223,6 +236,7 @@ def _spec_verify(args: argparse.Namespace) -> int:
 
 
 def _score(args: argparse.Namespace) -> int:
+    commands.before_score(args)
     try:
         card = scorecard.score(
             args.repo,
@@ -237,7 +251,7 @@ def _score(args: argparse.Namespace) -> int:
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    text = report.scorecard_markdown(card)
+    text = report.scorecard_markdown(card) + commands.score_extras(args, card)
     if args.markdown_out:
         with args.markdown_out.open("a", encoding="utf-8") as fh:
             fh.write(text)
@@ -403,6 +417,7 @@ def _post(args: argparse.Namespace) -> int:
     risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
                 None)  # fmt: skip
     gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
+    note += commands.post_note(args, token, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:
         _comment(args, note + args.markdown.read_text(encoding="utf-8"), pr=args.pr)
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
@@ -416,6 +431,8 @@ def _post(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handled = cli_agents.run(args)
+    if handled is None:
+        handled = commands.run(args)
     if handled is not None:
         return handled
     if args.command == "post":
