@@ -8,23 +8,25 @@ CONTRIBUTING.md.
 
 from __future__ import annotations
 
-import importlib
-import pkgutil
 from functools import cache
 from types import ModuleType
 from typing import Any
 
+from forge.plugins import discover
+
 
 @cache
 def modules() -> tuple[ModuleType, ...]:
-    found = sorted(m.name for m in pkgutil.iter_modules(__path__) if not m.name.startswith("_"))
-    return tuple(importlib.import_module(f"{__name__}.{name}") for name in found)
+    """The tool modules in this package, in name order."""
+    return discover(__name__, __path__)
 
 
 def register_all(server: Any) -> None:
+    """Define every module's tools on ``server``."""
     for module in modules():
         module.register(server)
 
 
 def names() -> set[str]:
+    """Every tool name the modules declare in ``TOOLS``."""
     return {name for module in modules() for name in getattr(module, "TOOLS", ())}

@@ -89,3 +89,20 @@ def test_an_mcp_tool_module_registers_its_tools(plugins: None) -> None:
 
 def test_built_in_commands_are_left_to_the_cli() -> None:
     assert commands.run(cli._parser().parse_args(["explain", "risk", "--base", "x"])) is None
+
+
+def test_every_hook_runs_each_module_once(plugins: None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command")
+    commands.add_parsers(sub)
+    commands.add_score_options(parser)
+    commands.add_post_options(parser)  # the test module defines no post options
+    args = parser.parse_args(["--shout", "hello-plugin"])
+    commands.before_score(args)
+    assert args.seen_before
+    assert commands.score_extras(args, None) == "\nPLUGIN SECTION\n"
+    assert commands.post_note(args, "t", "pass") == ""
+    assert commands.run(args) == 0
+    assert [m.__name__ for m in commands.modules()][-1] == "forge.commands.zz_hello"
