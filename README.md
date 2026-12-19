@@ -46,7 +46,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 2. Proof: outcomes, backtest, shadow mode
 
-⬜ Outcome ledger (reverts, regression-linked fixes, SZZ, broke-main), backtest against size and churn baselines, shadow mode with an "Incorrect?" feedback link, then calibrated weights. Plan: [validation-plan.md](docs/validation-plan.md).
+🟡 `forge outcomes` (MCP `label_outcomes`) labels every merged PR from git history alone as reverted, regression-linked or SZZ-traced; `forge backtest` scores merged PRs exactly as the gate would have and reports catch rate, review load, precision, lift over size and churn, AUC per dimension and positives by Risk decile ([validation-plan.md §7](docs/validation-plan.md#7-build-and-schedule)). ⬜ Calibration, a frozen test split, shadow mode with an "Incorrect?" feedback link.
 
 #### 3. Risk profiling
 
@@ -413,6 +413,7 @@ One tool per row, in alphabetical order:
 | `compare_agents` | Agents side by side: qualification results, tokens, cost, time and track record |
 | `explain_score` | Why a dimension scored what it did, signal by signal |
 | `get_formula` | A dimension's locked 0–100 formula |
+| `label_outcomes` | What happened to each merged PR: reverted, regression-linked or SZZ-traced |
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
