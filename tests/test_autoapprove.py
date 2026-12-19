@@ -159,3 +159,21 @@ def test_an_approval_failure_is_reported_not_fatal(
     note, d = autoapprove.for_pr("t", "o/r", 7, "abc", "pass", policy, _trusted(tmp_path),
                                  AGENT, "Bot")  # fmt: skip
     assert d.qualifies and "could not approve" in note
+
+
+def test_forge_post_hook_reads_the_trusted_policy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import argparse
+
+    from forge.commands import auto_approval
+
+    _github(monkeypatch, [])
+    root = _trusted(tmp_path)
+    policy = root / ".forge" / "policy.yaml"
+    args = argparse.Namespace(policy=policy, repository="o/r", pr=7, sha="abc",
+                              agent_check=None, author_type="User")  # fmt: skip
+    assert auto_approval.post_note(args, "t", "pass") == ""  # no policy file: off
+    policy.write_text("auto_approve:\n  mode: dry_run\n  authors: people\n", encoding="utf-8")
+    note = auto_approval.post_note(args, "t", "pass")
+    assert "would approve" in note
