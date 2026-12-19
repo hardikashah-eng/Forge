@@ -66,7 +66,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 7. Platforms
 
-✅ GitHub. ⬜ Bitbucket Cloud, then GitLab.
+✅ GitHub. 🟡 Bitbucket Cloud: `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch ([docs/bitbucket.md](docs/bitbucket.md)). ⬜ Auto-approval and trusted evidence jobs on Bitbucket; fork PRs; GitLab.
 
 #### 8. Anti-gaming depth
 
