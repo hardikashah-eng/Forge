@@ -6,6 +6,8 @@ import json
 import urllib.request
 from typing import Any
 
+from forge import http
+
 MARKER = "<!-- forge-scorecard -->"
 _API = "https://api.github.com"
 
@@ -94,13 +96,7 @@ def set_status(
 
 
 def _paged(token: str, url: str) -> list[Any]:
-    items: list[Any] = []
-    for page in range(1, 51):
-        batch = _request(token, "GET", f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}")
-        if not batch:
-            break
-        items += batch
-    return items
+    return http.numbered_pages(lambda page: _request(token, "GET", page), url)
 
 
 def reviews(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
