@@ -1,0 +1,289 @@
+"""Who wrote the lines a PR adds: people, agents, or both.
+
+Forge reads attribution that other tools record and never guesses it:
+
+- **Agent Trace** records (https://agent-trace.dev, v0.1 RFC): JSON files, or JSON in a
+  git notes ref (default ``refs/notes/agent-trace``);
+- **Git AI** authorship logs (v3 text format) in ``refs/notes/ai``.
+
+Line numbers in a record refer to the revision it was recorded at, so every line the PR
+adds is traced back with ``git blame`` to the commit and original line that introduced it,
+and looked up there. Lines with no record are *unknown*, never assumed human.
+
+Provenance is shown on the scorecard but is not scored and not in the fingerprint: notes
+travel separately from commits, so the same revisions can arrive with or without them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+Kind = str  # "ai", "human", "mixed" or "unknown", as in Agent Trace
+DEFAULT_NOTES = ("refs/notes/ai", "refs/notes/agent-trace")
+
+
+@dataclass(frozen=True)
+class Span:
+    start: int
+    end: int
+    kind: Kind
+    agent: str | None
+
+
+@dataclass
+class Sources:
+    """Attributed line spans, keyed by (commit, path at that commit)."""
+
+    spans: dict[tuple[str, str], list[Span]] = field(default_factory=dict)
+    unscoped: dict[str, list[Span]] = field(default_factory=dict)  # records with no revision
+    problems: list[str] = field(default_factory=list)
+
+    def add(self, revision: str | None, path: str, span: Span) -> None:
+        if revision:
+            self.spans.setdefault((revision, path), []).append(span)
+        else:
+            self.unscoped.setdefault(path, []).append(span)
+
+    def lookup(self, commit: str, path: str, line: int) -> Span | None:
+        """The span covering ``line`` of ``path`` as recorded at ``commit`` (a full SHA, or
+        a record's abbreviated revision)."""
+        candidates = list(self.spans.get((commit, path), []))
+        candidates += [s for (rev, p), spans in self.spans.items()
+                       if p == path and len(rev) < 40 and commit.startswith(rev)
+                       for s in spans]  # fmt: skip
+        return next((s for s in candidates if s.start <= line <= s.end), None)
+
+
+@dataclass
+class Summary:
+    lines: int = 0
+    by_kind: Counter[str] = field(default_factory=Counter)
+    by_agent: Counter[str] = field(default_factory=Counter)
+    files: dict[str, Counter[str]] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def attributed(self) -> int:
+        return self.lines - self.by_kind.get("unknown", 0)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "lines": self.lines,
+            "attributed": self.attributed,
+            "by_kind": dict(sorted(self.by_kind.items())),
+            "by_agent": dict(sorted(self.by_agent.items())),
+            "files": {p: dict(sorted(c.items())) for p, c in sorted(self.files.items())},
+            "problems": self.problems,
+        }
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, str | None]:
+    obj = obj or {}
+    kind = str(obj.get("type") or "unknown")
+    if kind not in ("ai", "human", "mixed", "unknown"):
+        kind = "unknown"
+    model = obj.get("model_id")
+    agent = " / ".join(str(x) for x in (tool, model) if x) or None
+    return kind, agent if kind in ("ai", "mixed") else None
+
+
+def add_agent_trace(sources: Sources, record: dict[str, Any], revision: str | None = None) -> None:
+    """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes)."""
+    rev = revision or (record.get("vcs") or {}).get("revision")
+    tool = (record.get("tool") or {}).get("name")
+    for f in record.get("files") or []:
+        path = str(f.get("path") or "").removeprefix("./")
+        if not path:
+            continue
+        for conv in f.get("conversations") or []:
+            base = conv.get("contributor")
+            for r in conv.get("ranges") or []:
+                kind, agent = _contributor(r.get("contributor") or base, tool)
+                start, end = int(r.get("start_line", 0)), int(r.get("end_line", 0))
+                if start >= 1 and end >= start:
+                    sources.add(str(rev) if rev else None, path, Span(start, end, kind, agent))
+
+
+_RANGE = re.compile(r"^(\d+)(?:-(\d+))?$")
+
+
+def add_git_ai(sources: Sources, note: str, commit: str) -> None:
+    """Add a Git AI authorship log (v3): attested file paths, each followed by indented
+    ``<prompt hash> <ranges>`` lines, then ``---`` and JSON metadata naming the agents."""
+    text, _, meta_text = note.partition("\n---")
+    try:
+        meta = json.loads(meta_text.strip() or "{}")
+    except ValueError:
+        meta = {}
+    prompts = meta.get("prompts") or {}
+    path = ""
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        if not raw.startswith((" ", "\t")):
+            path = raw.strip().strip('"')
+            continue
+        parts = raw.split()
+        if len(parts) != 2 or not path:
+            continue
+        prompt, ranges = parts
+        agent_id = (prompts.get(prompt) or {}).get("agent_id") or {}
+        agent = " / ".join(str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k))
+        for piece in ranges.split(","):
+            m = _RANGE.match(piece)
+            if m:
+                start = int(m.group(1))
+                sources.add(commit, path, Span(start, int(m.group(2) or start), "ai",
+                                               agent or "git-ai"))  # fmt: skip
+
+
+def add_note(sources: Sources, text: str, commit: str) -> None:
+    """A note in either format: JSON (Agent Trace) or Git AI's text log."""
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            sources.problems.append(f"note on {commit[:12]} isn't valid JSON")
+            return
+        for record in data if isinstance(data, list) else [data]:
+            if isinstance(record, dict):
+                add_agent_trace(sources, record, revision=commit)
+        return
+    add_git_ai(sources, text, commit)
+
+
+def load_notes(repo: Path, commits: Iterable[str], refs: Iterable[str] = DEFAULT_NOTES,
+               sources: Sources | None = None) -> Sources:  # fmt: skip
+    sources = sources or Sources()
+    wanted = set(commits)
+    for ref in refs:
+        try:
+            listing = _git(repo, "notes", "--ref", ref, "list")
+        except subprocess.CalledProcessError:
+            continue  # no such notes ref
+        for line in listing.splitlines():
+            blob, _, commit = line.partition(" ")
+            if commit in wanted:
+                add_note(sources, _git(repo, "cat-file", "-p", blob), commit)
+    return sources
+
+
+def load_files(paths: Iterable[Path], sources: Sources | None = None) -> Sources:
+    """Agent Trace records from JSON files, or from every ``*.json`` in a directory."""
+    sources = sources or Sources()
+    for path in paths:
+        files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
+        for f in files:
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                sources.problems.append(f"{f.name}: {exc}")
+                continue
+            for record in data if isinstance(data, list) else [data]:
+                if isinstance(record, dict):
+                    add_agent_trace(sources, record)
+    return sources
+
+
+def _added_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    diff = _git(repo, "diff", "--no-renames", "-U0", "--no-color", base, head)
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+        elif line.startswith("@@") and path:
+            new = line.split()[2].lstrip("+")
+            start, _, count = new.partition(",")
+            n = int(count) if count else 1
+            out.setdefault(path, []).extend(range(int(start), int(start) + n))
+    return out
+
+
+def _blame(repo: Path, head: str, path: str, lines: list[int]) -> dict[int, tuple[str, str, int]]:
+    """head line -> (commit, path at that commit, line at that commit)."""
+    out: dict[int, tuple[str, str, int]] = {}
+    for start, end in _runs(lines):
+        porcelain = _git(repo, "blame", "--porcelain", "-L", f"{start},{end}", head, "--", path)
+        names: dict[str, str] = {}
+        current: tuple[str, int, int] | None = None
+        for row in porcelain.splitlines():
+            head_match = re.match(r"^([0-9a-f]{40}) (\d+) (\d+)", row)
+            if head_match:
+                current = (head_match.group(1), int(head_match.group(2)), int(head_match.group(3)))
+            elif row.startswith("filename ") and current:
+                names[current[0]] = row[len("filename ") :]
+            elif row.startswith("\t") and current:
+                commit, orig, final = current
+                out[final] = (commit, names.get(commit, path), orig)
+    return out
+
+
+def _runs(lines: list[int]) -> list[tuple[int, int]]:
+    runs: list[tuple[int, int]] = []
+    for n in sorted(set(lines)):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], n)
+        else:
+            runs.append((n, n))
+    return runs
+
+
+def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
+    """Attribute every line the PR adds (base → head)."""
+    summary = Summary(problems=list(sources.problems))
+    for path, lines in sorted(_added_lines(repo, base, head).items()):
+        counts: Counter[str] = Counter()
+        for line, (commit, old_path, old_line) in sorted(_blame(repo, head, path, lines).items()):
+            span = sources.lookup(commit, old_path, old_line)
+            if span is None:  # a record with no revision describes the file as it is now
+                span = next((s for s in sources.unscoped.get(path, [])
+                             if s.start <= line <= s.end), None)  # fmt: skip
+            kind = span.kind if span else "unknown"
+            counts[kind] += 1
+            if span and span.agent:
+                summary.by_agent[span.agent] += 1
+        summary.files[path] = counts
+        summary.by_kind.update(counts)
+        summary.lines += sum(counts.values())
+    return summary
+
+
+def commits(repo: Path, base: str, head: str) -> list[str]:
+    return _git(repo, "rev-list", f"{base}..{head}").split()
+
+
+def markdown(summary: Summary) -> str:
+    """The scorecard section: who wrote the added lines. Not scored."""
+    if not summary.lines:
+        return ""
+    pct = {k: 100 * v / summary.lines for k, v in summary.by_kind.items()}
+    parts = ", ".join(f"{k} {pct[k]:.0f}%" for k in ("ai", "mixed", "human", "unknown")
+                      if k in pct)  # fmt: skip
+    lines = ["", f"<details><summary>Provenance (not scored): {summary.lines} added lines, "
+             f"{parts}</summary>", "", "| File | AI | Mixed | Human | Unknown |",
+             "|---|---|---|---|---|"]  # fmt: skip
+    for path, c in sorted(summary.files.items()):
+        lines.append(f"| `{path}` | {c.get('ai', 0)} | {c.get('mixed', 0)} | {c.get('human', 0)} "
+                     f"| {c.get('unknown', 0)} |")  # fmt: skip
+    if summary.by_agent:
+        agents = ", ".join(f"{a} ({n} lines)" for a, n in summary.by_agent.most_common())
+        lines += ["", f"Agents: {agents}"]
+    lines += [f"- {p}" for p in summary.problems]
+    lines += ["", "Read from Agent Trace records and Git AI notes; lines with no record are "
+              "*unknown*.", "", "</details>", ""]  # fmt: skip
+    return "\n".join(lines)

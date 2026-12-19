@@ -77,6 +77,10 @@ def _parser() -> argparse.ArgumentParser:
         help="may run the PR's code (Rust builds, build scripts); sandbox jobs only",
     )
     sc.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
+    sc.add_argument("--provenance", action="store_true",
+                    help="who wrote the added lines; shown, not scored")  # fmt: skip
+    sc.add_argument("--agent-trace", type=Path, nargs="+",
+                    help="Agent Trace record files or directories")  # fmt: skip
     sc.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
     sc.add_argument("--json", action="store_true", help="print the scorecard as JSON")
     sc.add_argument("--markdown-out", type=Path, help="append the Markdown report to this file")
@@ -222,6 +226,14 @@ def _spec_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provenance_markdown(repo: Path, base: str, head: str, files: list[Path]) -> str:
+    from forge import provenance
+
+    sources = provenance.load_files(files)
+    provenance.load_notes(repo, provenance.commits(repo, base, head), sources=sources)
+    return provenance.markdown(provenance.attribute(repo, base, head, sources))
+
+
 def _score(args: argparse.Namespace) -> int:
     try:
         card = scorecard.score(
@@ -238,6 +250,8 @@ def _score(args: argparse.Namespace) -> int:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.scorecard_markdown(card)
+    if args.provenance or args.agent_trace:
+        text += _provenance_markdown(args.repo, card.base, card.head, args.agent_trace or [])
     if args.markdown_out:
         with args.markdown_out.open("a", encoding="utf-8") as fh:
             fh.write(text)

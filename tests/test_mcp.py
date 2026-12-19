@@ -16,6 +16,7 @@ from mcp.client.stdio import stdio_client  # noqa: E402
 from tests.test_compliance import _commit, _repo  # noqa: E402
 
 EXPECTED_TOOLS = {
+    "provenance_report",
     "list_languages",
     "check_compliance",
     "check_tests",
