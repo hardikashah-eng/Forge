@@ -252,20 +252,24 @@ def _runs(lines: list[int]) -> list[tuple[int, int]]:
     return runs
 
 
+def _span_at(sources: Sources, path: str, line: int, origin: tuple[str, str, int]) -> Span | None:
+    """The record covering a head line: where blame says it came from, else a record with
+    no revision, which describes the file as it is now."""
+    commit, old_path, old_line = origin
+    found = sources.lookup(commit, old_path, old_line)
+    if found is None:
+        found = next((s for s in sources.unscoped.get(path, []) if s.start <= line <= s.end), None)
+    return found
+
+
 def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
     """Attribute every line the PR adds (base → head)."""
     summary = Summary(problems=list(sources.problems))
     for path, lines in sorted(_added_lines(repo, base, head).items()):
-        counts: Counter[str] = Counter()
-        for line, (commit, old_path, old_line) in sorted(_blame(repo, head, path, lines).items()):
-            span = sources.lookup(commit, old_path, old_line)
-            if span is None:  # a record with no revision describes the file as it is now
-                span = next((s for s in sources.unscoped.get(path, [])
-                             if s.start <= line <= s.end), None)  # fmt: skip
-            kind = span.kind if span else "unknown"
-            counts[kind] += 1
-            if span and span.agent:
-                summary.by_agent[span.agent] += 1
+        spans = [_span_at(sources, path, line, origin)
+                 for line, origin in sorted(_blame(repo, head, path, lines).items())]  # fmt: skip
+        counts = Counter(span.kind if span else "unknown" for span in spans)
+        summary.by_agent.update(span.agent for span in spans if span and span.agent)
         summary.files[path] = counts
         summary.by_kind.update(counts)
         summary.lines += sum(counts.values())
