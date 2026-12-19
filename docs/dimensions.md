@@ -16,7 +16,7 @@ dimensions/                  # shipped with Forge
   iso26262.yaml              # your own dimensions, reviewed like the profile
 ```
 
-Adding a dimension means adding a file under `.forge/dimensions/` through a reviewed PR. Removing the file, or setting `status: disabled`, turns it off. No Forge code changes are needed unless you add a new collector (section 4).
+Adding a dimension means adding a file under `.forge/dimensions/` through a reviewed PR. Only `status: active` dimensions are scored; removing the file, or setting `status: disabled` (or `proposed`), turns it off. Forge reads these files from the **target branch**, like the policy, so a PR can't add, change or switch off the dimension that judges it. A file that doesn't parse, or reuses a built-in id, blocks (policy `on_check_error`). Check files before merging with `forge dimensions check`. No Forge code changes are needed unless you add a new collector (section 4).
 
 ---
 
@@ -68,19 +68,22 @@ Both are deterministic, and both use the same fixed-point arithmetic and single 
 
 A signal names a **collector**, a deterministic function that measures one thing and returns a number or a list of findings. These ship with Forge:
 
-| Collector | Returns |
-|---|---|
-| `profile_criticality` | Criticality of changed units from the reviewed profile |
-| `diff_stats` | Lines, files, modules and units changed (canonical diff) |
-| `history` | Churn, bug-fix commits and reverts from the pinned snapshot |
-| `call_graph` | Callers, dependents and new module edges |
-| `coverage` | Coverage of changed lines, from the recorded CI report |
-| `test_results` | New failures, flaky tests and tests touched, from recorded CI results |
-| `rule_pack` | Findings from a standards rule pack (clang-tidy, ruff, ast-grep, …) |
-| `requirement_ids` | Share of changed units linked to requirement IDs matching a pattern |
-| `file_present` | Whether required evidence files exist or changed (for example a safety analysis) |
-| `reviewers` | Approvals from required roles or CODEOWNERS groups, taken from the PR record |
-| `command` | Any command that prints `{"value": n}` or `{"findings": [...]}` as JSON |
+| Collector | Returns | Built |
+|---|---|---|
+| `profile_criticality` | Highest criticality of the changed units, from the reviewed profile | ✅ |
+| `diff_stats` | Lines (`metric: lines`) or files (`metric: files`) changed | ✅ |
+| `history` | Commits (`metric: churn`), bug-fix commits (`bugfix`) or reverts (`reverts`) touching the units before the base, over `days` | ✅ |
+| `requirement_ids` | Share of changed units linked to requirement IDs matching `pattern`, in commit messages (`commits`) or the unit's added lines (`code_comments`) | ✅ (not `pr_description`) |
+| `file_present` | 1 when the PR also changes a file matching `require_changed` (or nothing required it) | ✅ |
+| `pattern` | One finding per added line matching `pattern` (`points` each, for `penalty` scoring) | ✅ |
+| `call_graph` | Callers, dependents and new module edges | ⬜ |
+| `coverage` | Coverage of changed lines, from the recorded CI report | ⬜ |
+| `test_results` | New failures, flaky tests and tests touched, from recorded CI results | ⬜ |
+| `rule_pack` | Findings from a standards rule pack (clang-tidy, ruff, ast-grep, …) | ⬜ |
+| `reviewers` | Approvals from required roles or CODEOWNERS groups, taken from the PR record | ⬜ |
+| `command` | Any command that prints `{"value": n}` or `{"findings": [...]}` as JSON | ⬜ |
+
+A signal whose collector isn't built yet is reported as not measured. Weights are rescaled over the signals that were measured; when more than half the weight is missing, the dimension has no score and goes to **review**, so a gap never passes silently.
 
 `command` is the escape hatch: anything you can script becomes a signal without changing Forge. Commands run in the pinned container, and their output is recorded so a re-score reads it instead of re-running.
 
