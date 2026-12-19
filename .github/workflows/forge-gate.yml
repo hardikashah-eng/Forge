@@ -310,8 +310,9 @@ jobs:
           SHA: ${{ needs.find.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REGISTRY: ${{ vars.FORGE_REGISTRY_REPO }}
+          AUTHOR_TYPE: ${{ needs.find.outputs.author_type }}
         run: |
-          forge post \
+          forge post --author-type "$AUTHOR_TYPE" \
             --repository "$REPO" --pr "$PR" --sha "$SHA" \
             --scorecard out/scorecard.json --markdown out/scorecard.md \
             --target-url "$RUN_URL" --fail-on block --policy .forge/policy.yaml \

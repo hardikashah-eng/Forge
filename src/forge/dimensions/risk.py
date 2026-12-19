@@ -272,16 +272,22 @@ class Risk(Dimension):
         return data
 
     def _criticality(self, profile: dict[str, object] | None, path: str, default: float) -> float:
-        if profile is None:
-            return default
-        best: tuple[int, float] | None = None
-        rules = profile.get("rules", [])
-        for rule in rules if isinstance(rules, list) else []:
-            pattern = str(rule.get("path", ""))
-            if globs.match(path, pattern) and (best is None or len(pattern) > best[0]):
-                best = (len(pattern), float(rule.get("score", 0.2)))
-        fallback = profile.get("default", default)
-        return float(fallback) if best is None else best[1]  # type: ignore[arg-type]
+        return criticality(profile, path, default)
+
+
+def criticality(profile: dict[str, object] | None, path: str, default: float) -> float:
+    """A path's criticality: the longest matching rule in the reviewed profile, else its
+    default, else ``default``."""
+    if profile is None:
+        return default
+    best: tuple[int, float] | None = None
+    rules = profile.get("rules", [])
+    for rule in rules if isinstance(rules, list) else []:
+        pattern = str(rule.get("path", ""))
+        if globs.match(path, pattern) and (best is None or len(pattern) > best[0]):
+            best = (len(pattern), float(rule.get("score", 0.2)))
+    fallback = profile.get("default", default)
+    return float(fallback) if best is None else best[1]  # type: ignore[arg-type]
 
 
 class _History:
