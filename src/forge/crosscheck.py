@@ -15,12 +15,9 @@ from __future__ import annotations
 import hashlib
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel
-
-if TYPE_CHECKING:
-    from forge.testrun import Run
 
 Code = Literal[
     "timed-out", "killed", "exit-without-failure", "failure-without-exit",
@@ -89,20 +86,22 @@ def unchanged(report: Path, before: str | None) -> Problem | None:
     return Problem(code="report-changed", message=f"{report.name} changed while Forge read it")
 
 
-def review(base: Run | None, head: Run) -> tuple[list[str], list[str]]:
+def review(
+    base: list[Problem], head: list[Problem], new_tests_not_run: list[str]
+) -> tuple[list[str], list[str]]:
     """Split the head run's problems into (errors to gate on, notes to list).
 
     A problem the merge base has too was there before the PR, so it's listed, not gated.
     Tests the PR adds that never ran are listed: they are no evidence for the change.
     """
-    known = {p.code for p in base.problems} if base else set()
-    errors = [p.message for p in head.problems if p.code not in known]
-    notes = [f"{p.message} (also at the merge base)" for p in head.problems if p.code in known]
-    if head.new_tests_not_run:
-        names = ", ".join(head.new_tests_not_run[:5])
-        more = len(head.new_tests_not_run) - 5
+    known = {p.code for p in base}
+    errors = [p.message for p in head if p.code not in known]
+    notes = [f"{p.message} (also at the merge base)" for p in head if p.code in known]
+    if new_tests_not_run:
+        names = ", ".join(new_tests_not_run[:5])
+        more = len(new_tests_not_run) - 5
         notes.append(
-            f"{len(head.new_tests_not_run)} new test(s) didn't run: {names}"
+            f"{len(new_tests_not_run)} new test(s) didn't run: {names}"
             + (f" and {more} more" if more > 0 else "")
         )
     return errors, notes

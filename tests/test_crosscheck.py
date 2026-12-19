@@ -53,7 +53,8 @@ def test_only_a_regular_file_is_read_as_a_report(tmp_path: Path) -> None:
     secret = tmp_path / "elsewhere.xml"
     secret.write_text('<testsuite><testcase name="test_a"/></testsuite>')
     report.symlink_to(secret)
-    run = _run("head")
+    run = testrun.Run(language="python", tree="head", tool="pytest", commands=[],
+                      isolation="user", ran=False)  # fmt: skip
     testrun.read_report(run, "pytest", tmp_path)
     assert not run.ran and run.results == []
     assert "not a regular file" in (run.error or "")
@@ -75,32 +76,19 @@ def test_a_report_that_changes_while_read_is_a_problem(tmp_path: Path) -> None:
     assert problem is not None and problem.code == "report-changed"
 
 
-def _run(tree: str, *codes: str, new: list[str] | None = None) -> testrun.Run:
-    return testrun.Run.model_validate(
-        {
-            "language": "python",
-            "tree": tree,
-            "tool": "pytest",
-            "commands": [],
-            "isolation": "user",
-            "ran": True,
-            "problems": [{"code": c, "message": c} for c in codes],
-            "new_tests_not_run": new or [],
-        }
-    )
+def _problems(*codes: crosscheck.Code) -> list[crosscheck.Problem]:
+    return [crosscheck.Problem(code=c, message=c) for c in codes]
 
 
 def test_a_problem_the_base_already_has_is_listed_not_gated() -> None:
-    head = _run("head", "exit-without-failure", "report-changed")
-    errors, notes = crosscheck.review(_run("base", "exit-without-failure"), head)
+    head = _problems("exit-without-failure", "report-changed")
+    errors, notes = crosscheck.review(_problems("exit-without-failure"), head, [])
     assert errors == ["report-changed"]
     assert notes == ["exit-without-failure (also at the merge base)"]
-    assert crosscheck.review(None, head)[1] == []
 
 
 def test_new_tests_that_never_ran_are_listed() -> None:
-    head = _run("head", new=[f"test_{i}" for i in range(7)])
-    errors, notes = crosscheck.review(_run("base"), head)
+    errors, notes = crosscheck.review([], [], [f"test_{i}" for i in range(7)])
     assert errors == []
     assert notes == ["7 new test(s) didn't run: test_0, test_1, test_2, test_3, test_4 and 2 more"]
 

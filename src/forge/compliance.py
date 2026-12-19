@@ -389,7 +389,9 @@ def _test_findings(
         out.test_evidence_problems.append(
             "tests didn't run at the merge base, so every failure is charged"
         )
-    errors, notes = crosscheck.review(base, head)
+    errors, notes = crosscheck.review(
+        base.problems if base else [], head.problems, head.new_tests_not_run
+    )
     out.check_errors += [f"tests: {e}" for e in errors]
     out.test_evidence_problems += notes
     base_results = base.results if base else []
