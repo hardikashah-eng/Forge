@@ -29,7 +29,10 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | Test bypass and gate tampering | Tests switched off in CI or runner config, lower coverage thresholds, workflows that could fake the gate; blocked unless declared with `Forge-Test-Change:` | [docs/trust-model.md](docs/trust-model.md) |
 | Trusted gate | Runs from the default branch (`workflow_run`), never executes PR code while scoring, fails closed, sets the **Forge compliance gate** status | [`.github/workflows/`](.github/workflows/) |
 | Multi-repo | Linked PRs scored as one change set; worst gate wins, risk adds up | `forge changeset`, MCP `score_change_set` |
-| Agents | MCP server (10 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
+| Agents | MCP server (15 tools), a skill, and a Claude Code plugin | [`skills/forge/`](skills/forge/SKILL.md), [`.mcp.json`](.mcp.json) |
+| Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
+| Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
+| Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
 ### In review
@@ -37,22 +40,18 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | PR | What it adds |
 |---|---|
 | [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
-| #19 | **Agent onboarding** ([docs/agents.md](docs/agents.md)): `forge agent register` → `qualify` (a suite of known regressions, improvements and no-ops, run in the sandbox, tokens measured by a metering proxy, caps enforced) → `onboard` (an entry in an append-only agent registry, approved by merging its PR) → track record, `requalify`, `suspend`, `retire`, `list`, `show`, `compare`; the gate blocks PRs from agents that aren't onboarded when `FORGE_REGISTRY_REPO` is set. Merge #18 first. |
-| [#18](https://github.com/hardikashah-eng/Forge/pull/18) | **Trusted test evidence:** the gate runs the PR's code against the target branch's tests, as an unprivileged sandbox user, at base and head. New failures block. A test the PR edited goes to review, and a weakened test that fails blocks. |
 
 ### Not built yet
 
 | Priority | Gap | Plan |
 |---|---|---|
-| P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history | [docs/validation-plan.md](docs/validation-plan.md) |
-| P0 | Risk profile workflow: `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (today Risk reads a hand-written profile, or uses a default criticality) | [roadmap](docs/roadmap.md) |
-| P0 | Mining qualification suites from merged history (reverts, linked regressions, clean improvements); automatic track-record recording after merge; `forge agent rejudge` | [validation-plan.md](docs/validation-plan.md), [agents.md](docs/agents.md#what-isnt-built-yet) |
-| P0 | Hardened test sandbox: network isolation during the test run, independently verified test evidence (exit status vs report, report hash, expected test set), containers or microVMs | [roadmap](docs/roadmap.md) |
-| P1 | Per-agent permissions at push time, and signed agent execution provenance (today identity comes from bot accounts and declared `Forge-Agent:` trailers) | [roadmap](docs/roadmap.md) |
-| P1 | A tested runtime loader for YAML-defined custom dimensions | [roadmap](docs/roadmap.md) |
-| P1 | Cross-repo merge coordination: linked PRs merge together or not at all (today the change set is scored, not enforced) | [roadmap](docs/roadmap.md) |
-| P1 | Coverage ingestion in the gate (Maintainability reports coverage as "not measured"), mutation testing on changed lines, adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
-| P2 | Organizational governance dashboard (per-agent comparison already works as `forge agent compare` in #19) | [roadmap](docs/roadmap.md) |
+| P0 | **Risk profile workflow:** `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (#21 reports Risk as not enforced without one, and can require one) | [roadmap](docs/roadmap.md) |
+| P0 | **Sandbox hardening:** tests run as an unprivileged user, but with network access, and the raw reports are writable by that user. Needed: no network during tests, evidence cross-checked independently (exit status vs report, expected tests), then hardened containers or microVMs | next PRs |
+| P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history; mine qualification suites from merged history | [docs/validation-plan.md](docs/validation-plan.md) |
+| P1 | **Agent identity** relies on bot accounts and declared commit trailers. Needed: authenticated, signed agent execution provenance | design next |
+| P1 | **Custom YAML dimensions** are documented but have no runtime loader | next PR |
+| P1 | Cross-repo merge coordination (linked PRs merge together or not at all; today the change set is scored, not enforced); coverage in the gate; mutation testing; adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
+| P2 | Organizational governance dashboard (per-agent comparison works as `forge agent compare`) | [roadmap](docs/roadmap.md) |
 
 ---
 

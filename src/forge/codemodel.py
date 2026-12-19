@@ -152,6 +152,20 @@ def tokens(path: str, text: str, normalize_names: bool) -> list[Token]:
     return _TreeSitter(LANGS[language], path, text).tokens(normalize_names)
 
 
+def comment_lines(path: str, text: str) -> set[int]:
+    """Lines that hold a comment (Python: ``#`` comments; others: the grammar's comments)."""
+    language = language_of(path)
+    if language is None:
+        return set()
+    if language == "python":
+        try:
+            found = tokenize.generate_tokens(io.StringIO(text).readline)
+            return {t.start[0] for t in found if t.type == tokenize.COMMENT}
+        except (tokenize.TokenError, SyntaxError):
+            return set()
+    return _TreeSitter(LANGS[language], path, text).comment_lines()
+
+
 def function_tokens(path: str, text: str, fn: Function, normalize_names: bool) -> list[Token]:
     return [t for t in tokens(path, text, normalize_names) if fn.start <= t[1] <= fn.end]
 
@@ -493,6 +507,13 @@ class _TreeSitter:
             if n.child_count == 0 and n.type.endswith("identifier")
         }
         return module
+
+    def comment_lines(self) -> set[int]:
+        lines: set[int] = set()
+        for node in self.walk(self.tree.root_node):
+            if node.type in self.lang.comment_types:
+                lines.update(range(node.start_point[0] + 1, node.end_point[0] + 2))
+        return lines
 
     def tokens(self, normalize_names: bool) -> list[Token]:
         out: list[Token] = []

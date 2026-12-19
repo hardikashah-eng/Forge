@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from forge import pyast
 from forge.context import Context
-from forge.dimensions import Dimension, DimensionResult, Item, combine, signal
+from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
 
 
@@ -12,8 +12,8 @@ class Complexity(Dimension):
     id = "complexity"
     title = "Complexity"
     order = 50
-    spec_file = "scoring/complexity.v1.md"
-    spec_sha256 = "82cb82b83530e7a688e54f3e1278f9e80241b5ea230ff1b12ea1d7b475be1be0"
+    spec_file = "scoring/complexity.v2.md"
+    spec_sha256 = "82b839b37e69aeb23164d3e7300d09245e3d2136f04537eddb031d64ddf7e788"
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
@@ -50,6 +50,34 @@ class Complexity(Dimension):
                     result.items.append(
                         Item(signal="growth", path=path, line=fn.start,
                              message=f"{fn.qualname}: complexity {before} → {after}")
+                    )  # fmt: skip
+        for path in _langs.changed(ctx):  # Go, Rust, TypeScript, C++
+            head_mod = _langs.module(ctx, "head", path)
+            if head_mod is None:
+                result.incomplete.append(f"{path}: could not be parsed")
+                continue
+            base_mod = _langs.module(ctx, "base", path)
+            base_funcs = {f.qualname: f for f in base_mod.functions} if base_mod else {}
+            added, _ = ctx.line_changes(path)
+            for func in _langs.production_functions(head_mod):
+                if not func.touches(added):
+                    continue
+                peak = func.complexity if peak is None else max(peak, func.complexity)
+                prior = base_funcs.get(func.qualname)
+                if prior is None:
+                    result.items.append(
+                        Item(signal="peak", path=path, line=func.start,
+                             message=f"new {func.qualname}: complexity {func.complexity}")
+                    )  # fmt: skip
+                    continue
+                before_total += prior.complexity
+                after_total += func.complexity
+                modified += 1
+                if func.complexity != prior.complexity:
+                    result.items.append(
+                        Item(signal="growth", path=path, line=func.start,
+                             message=f"{func.qualname}: complexity {prior.complexity} → "
+                             f"{func.complexity}")
                     )  # fmt: skip
         growth = (after_total - before_total) / max(before_total, 1) if modified else None
         signals = [
