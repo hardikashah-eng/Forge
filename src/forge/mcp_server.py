@@ -24,6 +24,7 @@ from forge import (
     compliance,
     gitutil,
     integrity,
+    mcp_tools,
     meter,
     qualify,
     report,
@@ -315,22 +316,6 @@ def check_agent(registry_path: str, login: str, version: str | None = None) -> d
 
 
 @server.tool()
-def provenance_report(
-    repo_path: str, base: str, head: str = "HEAD", agent_trace_paths: list[str] | None = None
-) -> dict[str, Any]:
-    """Who wrote each line the change adds: AI, human, mixed or unknown, per file and per
-    agent, from Agent Trace records and Git AI notes. Shown, never scored."""
-    from forge import provenance
-
-    repo = Path(repo_path)
-    merge_base = gitutil.merge_base(repo, gitutil.resolve(repo, base), gitutil.resolve(repo, head))
-    sources = provenance.load_files([Path(p) for p in agent_trace_paths or []])
-    provenance.load_notes(repo, provenance.commits(repo, merge_base, head), sources=sources)
-    summary = provenance.attribute(repo, merge_base, head, sources)
-    return {"provenance": summary.as_dict(), "markdown": provenance.markdown(summary)}
-
-
-@server.tool()
 def score_change_set(members: list[dict[str, Any]], link: str) -> dict[str, Any]:
     """Score linked PRs across repos as one change: each member's scorecard plus the
     aggregate (worst gate, risk added up, partial merges blocked).
@@ -396,6 +381,9 @@ def list_standards(language: str | None = None, repo_path: str | None = None) ->
         data["rules_not_enforced"] = rulecheck.not_enforced(lang, loaded.standards)
         out[lang] = data
     return out[language] if language else {"languages": out}
+
+
+mcp_tools.register_all(server)  # tools discovered in forge/mcp_tools/
 
 
 def main() -> None:
