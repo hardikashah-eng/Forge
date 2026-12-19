@@ -19,17 +19,17 @@ Modules run in name order. See CONTRIBUTING.md.
 from __future__ import annotations
 
 import argparse
-import importlib
-import pkgutil
 from functools import cache
 from types import ModuleType
 from typing import Any
 
+from forge.plugins import discover
+
 
 @cache
 def modules() -> tuple[ModuleType, ...]:
-    found = sorted(m.name for m in pkgutil.iter_modules(__path__) if not m.name.startswith("_"))
-    return tuple(importlib.import_module(f"{__name__}.{name}") for name in found)
+    """The command modules in this package, in name order."""
+    return discover(__name__, __path__)
 
 
 def _each(hook: str) -> list[Any]:
@@ -37,21 +37,25 @@ def _each(hook: str) -> list[Any]:
 
 
 def add_parsers(sub: Any) -> None:
+    """Let every module register its subcommands."""
     for hook in _each("add_parsers"):
         hook(sub)
 
 
 def add_score_options(parser: argparse.ArgumentParser) -> None:
+    """Let every module add options to ``forge score``."""
     for hook in _each("add_score_options"):
         hook(parser)
 
 
 def add_post_options(parser: argparse.ArgumentParser) -> None:
+    """Let every module add options to ``forge post``."""
     for hook in _each("add_post_options"):
         hook(parser)
 
 
 def run(args: argparse.Namespace) -> int | None:
+    """Run a module's subcommand; None if no module handles ``args.command``."""
     for hook in _each("run"):
         handled = hook(args)
         if handled is not None:
@@ -60,13 +64,16 @@ def run(args: argparse.Namespace) -> int | None:
 
 
 def before_score(args: argparse.Namespace) -> None:
+    """Let every module act before ``forge score`` scores (e.g. point at evidence)."""
     for hook in _each("before_score"):
         hook(args)
 
 
 def score_extras(args: argparse.Namespace, card: Any) -> str:
+    """Markdown the modules append to the scorecard; never part of the score."""
     return "".join(str(hook(args, card)) for hook in _each("score_extras"))
 
 
 def post_note(args: argparse.Namespace, token: str, gate: str | None) -> str:
+    """Notes the modules put at the top of the posted scorecard."""
     return "".join(str(hook(args, token, gate)) for hook in _each("post_note"))
