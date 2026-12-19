@@ -32,6 +32,23 @@ class Security(Dimension):
         if not reports:
             result.incomplete.append("no SARIF evidence from CI; security not measured")
             return result
+        findings = self._load(reports, result)
+        if result.incomplete:  # named evidence that can't be read never passes silently
+            result.gate = worst(result.gate, ctx.policy.gate.on_check_error)
+            result.reasons.append("security evidence was named but can't be read")
+            return result
+        counted = self._count(ctx, spec, findings, result)
+        points = spec.params["points"]
+        result.score = min(100, sum(int(points[s]) * counted[s] for s in SEVERITIES))
+        for s in SEVERITIES:
+            result.signals.append(Signal(id=s, label=f"New {s} findings", raw=float(counted[s]),
+                                         good=0, bad=1, weight=0,
+                                         points=float(int(points[s]) * counted[s])))  # fmt: skip
+        self._gate(spec, counted, result)
+        return result
+
+    @staticmethod
+    def _load(reports: list[Path], result: DimensionResult) -> list[sarif.Finding]:
         findings: list[sarif.Finding] = []
         hashes: dict[str, str] = {}
         for report in sorted(reports):
@@ -43,17 +60,16 @@ class Security(Dimension):
                 findings += sarif.load(report)
             except (ValueError, TypeError, AttributeError) as exc:
                 result.incomplete.append(f"SARIF report {report.name} can't be read: {exc}")
-        if result.incomplete:  # named evidence that can't be read never passes silently
-            result.gate = worst(result.gate, ctx.policy.gate.on_check_error)
-            result.reasons.append("security evidence was named but can't be read")
-            return result
         result.extra["sarif_sha256"] = hashes
         result.extra["tools"] = sorted({f.tool for f in findings})
+        return findings
 
+    def _count(self, ctx: Context, spec: Spec, findings: list[sarif.Finding],
+               result: DimensionResult) -> dict[str, int]:  # fmt: skip
+        """New findings per severity; each becomes an item. The rest are pre-existing."""
+        counted = dict.fromkeys(SEVERITIES, 0)
         changed = sorted(ctx.changed)
-        counted = {s: 0 for s in SEVERITIES}
         old = 0
-        points = spec.params["points"]
         for f in sorted(findings, key=lambda f: (f.path, f.start, f.rule, f.message)):
             path = sarif.match_path(f.path, changed)
             added = ctx.line_changes(path)[0] if path else set()
@@ -64,13 +80,11 @@ class Security(Dimension):
             counted[severity] += 1
             result.items.append(Item(signal=severity, path=path, line=f.start,
                                      message=f"{f.tool} {f.rule}: {f.message}"))  # fmt: skip
-        total = sum(int(points[s]) * counted[s] for s in SEVERITIES)
-        result.score = min(100, total)
-        for s in SEVERITIES:
-            result.signals.append(Signal(id=s, label=f"New {s} findings", raw=float(counted[s]),
-                                         good=0, bad=1, weight=0,
-                                         points=float(int(points[s]) * counted[s])))  # fmt: skip
         result.extra["pre_existing"] = old
+        return counted
+
+    @staticmethod
+    def _gate(spec: Spec, counted: dict[str, int], result: DimensionResult) -> None:
         blocking = [s for s in spec.params["block_severities"] if counted[s]]
         reviewing = [s for s in spec.params["review_severities"] if counted[s]]
         if blocking:
@@ -79,7 +93,6 @@ class Security(Dimension):
         elif reviewing:
             result.gate = worst(result.gate, "review")
             result.reasons.append(f"new {' and '.join(reviewing)} security findings")
-        return result
 
     @staticmethod
     def _severity(spec: Spec, f: sarif.Finding) -> str:
