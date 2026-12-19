@@ -33,24 +33,27 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
 | Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
+| Approval-bound gate | REVIEW stays *pending* until a permitted person approves that exact commit (or verdict); a configured agent registry fails closed; onboarded agents' risk budgets are enforced; Risk says when no reviewed risk profile exists | [docs/trust-model.md](docs/trust-model.md#human-approval-of-review) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
 ### In review
 
 | PR | What it adds |
 |---|---|
-| [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
+| this PR | **Roadmap re-ordered** after a positioning review: proof (outcomes, backtest, shadow mode) moves to step 2; new steps for risk-based auto-approval, evidence adapters (SARIF, OSV, coverage, advisory LLM findings), Agent Trace provenance, and Bitbucket and GitLab. See [docs/roadmap.md](docs/roadmap.md#positioning). |
 
 ### Not built yet
 
 | Priority | Gap | Plan |
 |---|---|---|
-| P0 | **Risk profile workflow:** `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (#21 reports Risk as not enforced without one, and can require one) | [roadmap](docs/roadmap.md) |
-| P0 | **Sandbox hardening:** tests run as an unprivileged user, but with network access, and the raw reports are writable by that user. Needed: no network during tests, evidence cross-checked independently (exit status vs report, expected tests), then hardened containers or microVMs | next PRs |
-| P0 | **Validate risk scores against real regressions, defects and reverts**, and calibrate every dimension's weights on that history; mine qualification suites from merged history | [docs/validation-plan.md](docs/validation-plan.md) |
-| P1 | **Agent identity** relies on bot accounts and declared commit trailers. Needed: authenticated, signed agent execution provenance | design next |
-| P1 | **Custom YAML dimensions** are documented but have no runtime loader | next PR |
-| P1 | Cross-repo merge coordination (linked PRs merge together or not at all; today the change set is scored, not enforced); coverage in the gate; mutation testing; adopting each repo's own lint and type-check config | [roadmap](docs/roadmap.md) |
+| P0 | **Proof:** outcome ledger (reverts, regression-linked fixes, SZZ, broke-main), backtest against size and churn baselines, shadow mode and an "Incorrect?" feedback link; then calibrate weights | [roadmap step 2](docs/roadmap.md), [validation-plan.md](docs/validation-plan.md) |
+| P0 | **Sandbox hardening:** tests run as an unprivileged user, but with network access, and the raw reports are writable by that user. Needed: no network during tests, evidence cross-checked independently (exit status vs report, expected tests), then hardened containers or microVMs | [roadmap step 1](docs/roadmap.md) |
+| P0 | **Risk profile workflow:** `scan_repo` and `propose_profile` to draft `.forge/risk-profile.yaml` (Risk already says when it has no reviewed profile, and policy can require one) | [roadmap step 3](docs/roadmap.md) |
+| P0 | **Risk-based auto-approval:** off / dry run / auto-approve / auto-merge for PRs that pass every gate, come from a person or an onboarded agent within budget, and touch only low-criticality paths; agreement with reviewers tracked; automatic stop on reverts | [roadmap step 4](docs/roadmap.md) |
+| P1 | **Evidence adapters:** SARIF (Semgrep, CodeQL), OSV dependency advisories, coverage (Cobertura, LCOV); LLM reviewer findings as advisory evidence outside the fingerprint | [roadmap step 5](docs/roadmap.md) |
+| P1 | **Provenance:** Agent Trace line attribution, then signed agent execution provenance (today identity comes from bot accounts and declared `Forge-Agent:` trailers) | [roadmap step 6](docs/roadmap.md) |
+| P1 | **Bitbucket and GitLab** scorecards and statuses, Bitbucket first | [roadmap step 7](docs/roadmap.md) |
+| P1 | Mutation testing on changed lines; a tested loader for YAML-defined custom dimensions; cross-repo merge coordination (today the change set is scored, not enforced) | [roadmap steps 8–9](docs/roadmap.md) |
 | P2 | Organizational governance dashboard (per-agent comparison works as `forge agent compare`) | [roadmap](docs/roadmap.md) |
 
 ---
