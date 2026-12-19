@@ -46,7 +46,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 2. Proof: outcomes, backtest, shadow mode
 
-🟡 `forge outcomes` (MCP `label_outcomes`) labels every merged PR from git history alone as reverted, regression-linked or SZZ-traced; `forge backtest` scores merged PRs exactly as the gate would have and reports catch rate, review load, precision, lift over size and churn, AUC per dimension and positives by Risk decile ([validation-plan.md §7](docs/validation-plan.md#7-build-and-schedule)). ⬜ Calibration, a frozen test split, shadow mode with an "Incorrect?" feedback link.
+🟡 `forge outcomes` (MCP `label_outcomes`) labels every merged PR from git history alone as reverted, regression-linked or SZZ-traced; `forge backtest` scores merged PRs exactly as the gate would have and reports catch rate, review load, precision, lift over size and churn, AUC per dimension and positives by Risk decile ([validation-plan.md §7](docs/validation-plan.md#7-build-and-schedule)). Shadow mode (`gate.mode: shadow`) scores and posts every PR without holding it; every scorecard records its verdict and has a *Disagree with this verdict?* link that files a `forge-feedback` issue; `forge shadow-report` grades recorded verdicts of merged PRs against the outcome ledger ([docs/shadow-mode.md](docs/shadow-mode.md)). ⬜ Calibration and a frozen test split.
 
 #### 3. Risk profiling
 

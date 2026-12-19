@@ -56,6 +56,8 @@ class GatePolicy(BaseModel):
     # Risk is only enforced with a reviewed .forge/risk-profile.yaml on the target branch;
     # without one every unit has the default criticality. True: no profile means review.
     require_risk_profile: bool = False
+    # shadow: score and post every PR, record the verdict, but never hold or fail the status.
+    mode: Literal["enforce", "shadow"] = "enforce"
 
 
 class Caps(BaseModel):
