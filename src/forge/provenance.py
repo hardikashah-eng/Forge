@@ -20,7 +20,7 @@ import json
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -100,70 +100,81 @@ def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, st
     return kind, agent if kind in ("ai", "mixed") else None
 
 
+def _trace_ranges(record: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], Any]]:
+    """(path, range, the conversation's contributor) for every range in a record."""
+    for f in record.get("files") or []:
+        path = str(f.get("path") or "").removeprefix("./")
+        conversations = (f.get("conversations") or []) if path else []
+        for conv in conversations:
+            for r in conv.get("ranges") or []:
+                yield path, r, conv.get("contributor")
+
+
 def add_agent_trace(sources: Sources, record: dict[str, Any], revision: str | None = None) -> None:
     """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes)."""
     rev = revision or (record.get("vcs") or {}).get("revision")
     tool = (record.get("tool") or {}).get("name")
-    for f in record.get("files") or []:
-        path = str(f.get("path") or "").removeprefix("./")
-        if not path:
-            continue
-        for conv in f.get("conversations") or []:
-            base = conv.get("contributor")
-            for r in conv.get("ranges") or []:
-                kind, agent = _contributor(r.get("contributor") or base, tool)
-                start, end = int(r.get("start_line", 0)), int(r.get("end_line", 0))
-                if start >= 1 and end >= start:
-                    sources.add(str(rev) if rev else None, path, Span(start, end, kind, agent))
+    for path, r, contributor in _trace_ranges(record):
+        kind, agent = _contributor(r.get("contributor") or contributor, tool)
+        start, end = int(r.get("start_line", 0)), int(r.get("end_line", 0))
+        if 1 <= start <= end:
+            sources.add(str(rev) if rev else None, path, Span(start, end, kind, agent))
 
 
 _RANGE = re.compile(r"^(\d+)(?:-(\d+))?$")
+
+
+def _git_ai_agents(meta_text: str) -> dict[str, str]:
+    """Prompt hash -> "tool / model", from a Git AI log's JSON metadata."""
+    try:
+        prompts = json.loads(meta_text.strip() or "{}").get("prompts") or {}
+    except (ValueError, AttributeError):
+        return {}
+    agents: dict[str, str] = {}
+    for prompt, record in prompts.items():
+        agent_id = (record or {}).get("agent_id") or {}
+        agents[prompt] = " / ".join(str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k))
+    return agents
+
+
+def _spans(ranges: str, agent: str) -> list[Span]:
+    matches = (_RANGE.match(piece) for piece in ranges.split(","))
+    return [Span(int(m.group(1)), int(m.group(2) or m.group(1)), "ai", agent)
+            for m in matches if m]  # fmt: skip
 
 
 def add_git_ai(sources: Sources, note: str, commit: str) -> None:
     """Add a Git AI authorship log (v3): attested file paths, each followed by indented
     ``<prompt hash> <ranges>`` lines, then ``---`` and JSON metadata naming the agents."""
     text, _, meta_text = note.partition("\n---")
-    try:
-        meta = json.loads(meta_text.strip() or "{}")
-    except ValueError:
-        meta = {}
-    prompts = meta.get("prompts") or {}
+    agents = _git_ai_agents(meta_text)
     path = ""
     for raw in text.splitlines():
-        if not raw.strip():
-            continue
-        if not raw.startswith((" ", "\t")):
-            path = raw.strip().strip('"')
-            continue
         parts = raw.split()
-        if len(parts) != 2 or not path:
-            continue
-        prompt, ranges = parts
-        agent_id = (prompts.get(prompt) or {}).get("agent_id") or {}
-        agent = " / ".join(str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k))
-        for piece in ranges.split(","):
-            m = _RANGE.match(piece)
-            if m:
-                start = int(m.group(1))
-                sources.add(commit, path, Span(start, int(m.group(2) or start), "ai",
-                                               agent or "git-ai"))  # fmt: skip
+        if parts and not raw.startswith((" ", "\t")):
+            path = raw.strip().strip('"')
+        elif len(parts) == 2 and path:
+            for span in _spans(parts[1], agents.get(parts[0]) or "git-ai"):
+                sources.add(commit, path, span)
+
+
+def _records(data: Any) -> list[dict[str, Any]]:
+    return [r for r in (data if isinstance(data, list) else [data]) if isinstance(r, dict)]
 
 
 def add_note(sources: Sources, text: str, commit: str) -> None:
     """A note in either format: JSON (Agent Trace) or Git AI's text log."""
     stripped = text.strip()
-    if stripped.startswith(("{", "[")):
-        try:
-            data = json.loads(stripped)
-        except ValueError:
-            sources.problems.append(f"note on {commit[:12]} isn't valid JSON")
-            return
-        for record in data if isinstance(data, list) else [data]:
-            if isinstance(record, dict):
-                add_agent_trace(sources, record, revision=commit)
+    if not stripped.startswith(("{", "[")):
+        add_git_ai(sources, text, commit)
         return
-    add_git_ai(sources, text, commit)
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        sources.problems.append(f"note on {commit[:12]} isn't valid JSON")
+        return
+    for record in _records(data):
+        add_agent_trace(sources, record, revision=commit)
 
 
 def load_notes(repo: Path, commits: Iterable[str], refs: Iterable[str] = DEFAULT_NOTES,
@@ -185,17 +196,15 @@ def load_notes(repo: Path, commits: Iterable[str], refs: Iterable[str] = DEFAULT
 def load_files(paths: Iterable[Path], sources: Sources | None = None) -> Sources:
     """Agent Trace records from JSON files, or from every ``*.json`` in a directory."""
     sources = sources or Sources()
-    for path in paths:
-        files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
-        for f in files:
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                sources.problems.append(f"{f.name}: {exc}")
-                continue
-            for record in data if isinstance(data, list) else [data]:
-                if isinstance(record, dict):
-                    add_agent_trace(sources, record)
+    files = [f for p in paths for f in (sorted(p.rglob("*.json")) if p.is_dir() else [p])]
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            sources.problems.append(f"{f.name}: {exc}")
+            continue
+        for record in _records(data):
+            add_agent_trace(sources, record)
     return sources
 
 
