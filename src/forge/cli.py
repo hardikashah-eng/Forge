@@ -226,12 +226,16 @@ def _spec_verify(args: argparse.Namespace) -> int:
     return 0
 
 
-def _provenance_markdown(repo: Path, base: str, head: str, files: list[Path]) -> str:
+def _provenance_markdown(args: argparse.Namespace, card: scorecard.Scorecard) -> str:
+    """The Provenance section, when asked for (shown, never scored)."""
+    if not (args.provenance or args.agent_trace):
+        return ""
     from forge import provenance
 
-    sources = provenance.load_files(files)
-    provenance.load_notes(repo, provenance.commits(repo, base, head), sources=sources)
-    return provenance.markdown(provenance.attribute(repo, base, head, sources))
+    sources = provenance.load_files(args.agent_trace or [])
+    commits = provenance.commits(args.repo, card.base, card.head)
+    provenance.load_notes(args.repo, commits, sources=sources)
+    return provenance.markdown(provenance.attribute(args.repo, card.base, card.head, sources))
 
 
 def _score(args: argparse.Namespace) -> int:
@@ -249,9 +253,7 @@ def _score(args: argparse.Namespace) -> int:
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    text = report.scorecard_markdown(card)
-    if args.provenance or args.agent_trace:
-        text += _provenance_markdown(args.repo, card.base, card.head, args.agent_trace or [])
+    text = report.scorecard_markdown(card) + _provenance_markdown(args, card)
     if args.markdown_out:
         with args.markdown_out.open("a", encoding="utf-8") as fh:
             fh.write(text)
