@@ -6,7 +6,7 @@ Forge decides whether a change can merge based on three things: which agent wrot
 
 The score is **agent-blind and reproducible**: whichever coding agent writes the PR or calls the scorer, the same change gets the same score. That makes it a single ground truth for comparing PR quality across agents and for cutting fluff.
 
-Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
+Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, security (from trusted scanner reports), breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
 It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
@@ -22,7 +22,7 @@ Kept current by every PR. To keep PRs from colliding, a PR changes only **its ow
 
 | Area | What works | Where |
 |---|---|---|
-| Scorecard | Every built-in dimension (risk, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
+| Scorecard | Every built-in dimension (risk, security, breaks, maintainability, reusability, complexity, readability, structure, scope, compliance), each gated on its own, posted on every PR with `explain` output | `forge score`, `forge explain`, [`spec/scoring/`](spec/scoring/) |
 | Locked formulas | Every dimension's 0–100 formula is a versioned spec file pinned by hash in code; any edit to a merged spec fails `forge spec verify` | [`spec/README.md`](spec/README.md) |
 | Compliance, 5 languages | Python, Go, Rust, TypeScript, C/C++: pinned type check, lint and format; per-language best-practice rules; only failures the PR introduces count | [docs/compliance.md](docs/compliance.md), [`standards/`](standards/) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
@@ -54,19 +54,19 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 4. Risk-based auto-approval
 
-⬜ Off / dry run / approve / merge for PRs that pass every gate, come from an allowed author, and touch only low-criticality, unprotected paths; agreement with reviewers; automatic stop on reverts.
+🟡 Off by default. `dry_run` says on every scorecard whether Forge would approve and every reason it wouldn't; `approve` submits an approving review of the exact head commit, and a person merges. Only PASS PRs from allowed authors (onboarded agents by default) that touch only low-criticality, unprotected paths (CODEOWNERS included), under a size limit, with a reviewed risk profile ([docs/auto-approval.md](docs/auto-approval.md)). ⬜ Merge mode, the agreement report and the automatic stop on reverts.
 
 #### 5. Evidence adapters
 
-🟡 Changed-line coverage from a Cobertura report (`FORGE_COVERAGE`), not yet produced by the gate. ⬜ SARIF (Semgrep, CodeQL), OSV advisories, LCOV, a trusted scanner job, LLM-reviewer findings as advisory evidence.
+🟡 A **Security** dimension scores SARIF findings (Semgrep, CodeQL, osv-scanner, Trivy…) on the lines a PR added, with a locked formula; named reports that can't be read fail closed (`forge score --sarif`, `FORGE_SARIF`, MCP `score_pr(sarif_paths=…)`). `--advisory` shows LLM-reviewer or other findings on the scorecard, never scored and never in the fingerprint. Changed-line coverage from Cobertura (`FORGE_COVERAGE`). See [docs/evidence.md](docs/evidence.md). ⬜ A trusted scanner and coverage job in the gate; LCOV.
 
 #### 6. Provenance
 
-⬜ Agent Trace and Git AI line attribution; signed agent execution provenance (today identity comes from bot accounts and declared `Forge-Agent:` trailers).
+🟡 Who wrote each added line (AI, human, mixed or unknown, and which agent), read from Agent Trace records and Git AI notes and traced through later edits with `git blame`; `forge score --provenance`, MCP `provenance_report`; shown, never scored ([docs/provenance.md](docs/provenance.md)). ⬜ Fetching notes in the gate; signed agent execution provenance (designed in the doc; today identity comes from bot accounts and declared `Forge-Agent:` trailers).
 
 #### 7. Platforms
 
-✅ GitHub. ⬜ Bitbucket Cloud, then GitLab.
+✅ GitHub. 🟡 Bitbucket Cloud: `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch ([docs/bitbucket.md](docs/bitbucket.md)). ⬜ Auto-approval and trusted evidence jobs on Bitbucket; fork PRs; GitLab.
 
 #### 8. Anti-gaming depth
 
@@ -417,6 +417,7 @@ One tool per row, in alphabetical order:
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
+| `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
 | `score_change_set` | Linked PRs across repos scored as one change |

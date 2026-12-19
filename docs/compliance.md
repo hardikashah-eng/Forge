@@ -59,7 +59,7 @@ A compile error in Go, Rust or C++ means the code no longer builds, so it costs 
 
 ### Test bypass
 
-Tests can be made to "pass" without touching a test, by stopping them from running. Forge compares CI files, test-runner config and coverage settings at base and head, and flags each such change (40 points, block by default). If the change is intended (say, a suite moved to another repo), declare it in a commit trailer:
+Tests can be made to "pass" without touching a test, by stopping them from running. Forge compares CI files (GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines, CircleCI, Jenkins, Makefiles and others), test-runner config and coverage settings at base and head, and flags each such change (40 points, block by default). If the change is intended (say, a suite moved to another repo), declare it in a commit trailer:
 
 ```text
 Forge-Test-Change: the Go suite moved to platform-go

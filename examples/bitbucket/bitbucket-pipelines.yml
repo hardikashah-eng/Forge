@@ -1,0 +1,39 @@
+# Forge gate for Bitbucket Cloud. Put this file in a SEPARATE, trusted repository (for
+# example `workspace/forge-gate`) that agents can't push to, not in the repository it
+# gates: Bitbucket runs a pull request's pipeline from the PR's own branch, so a gate
+# defined there could be edited by the PR it judges. See docs/bitbucket.md.
+#
+# Trigger the custom pipeline for every PR update and approval (an Automation rule, or a
+# webhook relay calling the Pipelines API) with these variables:
+#   TARGET_REPO  workspace/repo of the pull request
+#   PR_ID        pull request id
+#   PR_SHA       head commit of the pull request
+#   DEST_BRANCH  the branch it merges into, e.g. main
+# Secured repository variables of this gate repo:
+#   BITBUCKET_TOKEN  access token with read on TARGET_REPO, write on PRs and statuses
+image: python:3.12
+
+pipelines:
+  custom:
+    forge-gate:
+      - variables:
+          - name: TARGET_REPO
+          - name: PR_ID
+          - name: PR_SHA
+          - name: DEST_BRANCH
+            default: main
+      - step:
+          name: Forge compliance gate
+          script:
+            - pip install --quiet "forge-pr @ git+https://github.com/hardikashah-eng/Forge.git@main"
+            - git clone --quiet "https://x-token-auth:${BITBUCKET_TOKEN}@bitbucket.org/${TARGET_REPO}.git" target
+            - cd target
+            - git cat-file -e "${PR_SHA}^{commit}"  # the clone has every branch; forks aren't supported yet
+            # Policy, standards and formulas come from the destination branch, never the PR.
+            # Forge reads the PR's code as text and never runs it here.
+            - forge score --base "origin/${DEST_BRANCH}" --head "${PR_SHA}" --policy-ref "origin/${DEST_BRANCH}" --json > ../scorecard.json || true
+            - forge score --base "origin/${DEST_BRANCH}" --head "${PR_SHA}" --policy-ref "origin/${DEST_BRANCH}" > ../scorecard.md || true
+            - git show "origin/${DEST_BRANCH}:.forge/policy.yaml" > ../policy.yaml 2>/dev/null || true
+            - cd ..
+            - mkdir -p .forge && mv policy.yaml .forge/policy.yaml
+            - forge post-bitbucket --repository "${TARGET_REPO}" --pr "${PR_ID}" --sha "${PR_SHA}" --scorecard scorecard.json --markdown scorecard.md --policy .forge/policy.yaml --target-url "https://bitbucket.org/${BITBUCKET_REPO_FULL_NAME}/pipelines/results/${BITBUCKET_BUILD_NUMBER}"
