@@ -42,7 +42,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 1. Hardening
 
-✅ Fail-closed gate, trusted test evidence, approval-bound REVIEW, fail-closed registry, agent risk budgets (above). ⬜ Hardened sandbox: no network during tests, evidence cross-checked independently (exit status vs report, report hash, expected tests), then containers or microVMs.
+✅ Fail-closed gate, trusted test evidence, approval-bound REVIEW, fail-closed registry, agent risk budgets (above). 🟡 Hardened sandbox: test evidence is cross-checked against what Forge sees from outside the run: a report that contradicts the test command's exit status, isn't a regular file or changes while it's read blocks the PR, and new tests that never ran are listed ([docs/evidence-crosscheck.md](docs/evidence-crosscheck.md)). ⬜ No network during tests; raw reports kept with the evidence; then containers or microVMs.
 
 #### 2. Proof: outcomes, backtest, shadow mode
 
