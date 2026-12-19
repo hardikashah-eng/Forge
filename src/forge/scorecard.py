@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from forge import __version__, codemodel
+from forge import __version__, codemodel, custom_dimensions
 from forge.context import Context, open_context
 from forge.dimensions import DimensionResult, registry, worst
 from forge.policy import GateLevel
@@ -41,6 +41,8 @@ def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:
         if settings is not None and not settings.enabled:
             continue
         results.append(dimension.run(ctx))
+    results += [r for r in custom_dimensions.run_all(ctx, {r.id for r in results})
+                if not only or r.id in only]  # fmt: skip
     gate: GateLevel = worst("pass", *(r.gate for r in results))
     payload = {
         "forge_version": __version__,

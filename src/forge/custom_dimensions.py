@@ -1,0 +1,312 @@
+"""Custom dimensions: one reviewed YAML file each, in ``.forge/dimensions/``.
+
+They are read from the **trusted** policy tree (the target branch), never from the PR, and
+scored with the same arithmetic as the built-ins. Each one is part of the fingerprint
+through its result and the SHA-256 of its file. See docs/dimensions.md.
+
+Collectors measure one thing each, deterministically, with no network and no code from
+the PR. A signal whose collector isn't built yet is reported as not measured; it never
+passes silently.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from forge import globs
+from forge.context import Context
+from forge.dimensions import (
+    DimensionResult,
+    Item,
+    Signal,
+    combine,
+    round_half_up,
+    threshold_gate,
+    worst,
+)
+
+DIRECTORY = Path(".forge") / "dimensions"
+DEFAULT_CRITICALITY = 0.2
+BUGFIX = re.compile(r"\b(fix|fixes|fixed|bug|hotfix|regression|revert)\b", re.IGNORECASE)
+
+
+class AppliesTo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paths: list[str] = Field(default_factory=lambda: ["**"])
+    languages: list[str] = Field(default_factory=list)
+    profile_min_criticality: float | None = None
+
+
+class SignalSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    collector: str
+    label: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    good: float = 0.0
+    bad: float = 1.0
+    weight: float = 1.0
+
+
+class Scoring(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    method: Literal["weighted", "penalty"] = "weighted"
+    signals: list[SignalSpec]
+
+
+class DimensionFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    title: str
+    version: int = 1
+    status: Literal["active", "proposed", "disabled"] = "proposed"
+    owner: str | None = None
+    reviewed: Any = None
+    applies_to: AppliesTo = Field(default_factory=AppliesTo)
+    direction: Literal["higher_is_better", "lower_is_better"] = "higher_is_better"
+    scoring: Scoring
+    gates: dict[str, Any] = Field(default_factory=dict)
+    aggregate: str = "min"
+
+
+class Loaded(BaseModel):
+    spec: DimensionFile
+    path: str
+    sha256: str
+
+
+class Measured(BaseModel):
+    """What a collector measured: a value, findings (for penalty scoring), or neither."""
+
+    value: float | None = None
+    findings: list[Item] = Field(default_factory=list)
+    note: str = ""
+
+
+def load(policy_tree: Path) -> tuple[list[Loaded], list[str]]:
+    """Every dimension file in the trusted tree, plus problems with files that don't parse.
+    Built-in ids can't be reused."""
+    found: list[Loaded] = []
+    problems: list[str] = []
+    for path in sorted((policy_tree / DIRECTORY).glob("*.y*ml")):
+        raw = path.read_bytes()
+        rel = str(DIRECTORY / path.name)
+        try:
+            spec = DimensionFile.model_validate(yaml.safe_load(raw) or {})
+        except (yaml.YAMLError, ValidationError) as exc:
+            problems.append(f"{rel}: {str(exc).splitlines()[0]}")
+            continue
+        found.append(Loaded(spec=spec, path=rel, sha256=hashlib.sha256(raw).hexdigest()))
+    return found, problems
+
+
+# --- collectors ------------------------------------------------------------------------
+
+Collector = Callable[[Context, list[str], dict[str, Any]], Measured]
+
+
+def _profile(ctx: Context) -> dict[str, Any] | None:
+    path = ctx.policy_tree / ".forge" / "risk-profile.yaml"
+    if not path.is_file():
+        return None
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return data if isinstance(data, dict) else None
+
+
+def criticality(profile: dict[str, Any] | None, path: str) -> float:
+    if profile is None:
+        return DEFAULT_CRITICALITY
+    best: tuple[int, float] | None = None
+    for rule in profile.get("rules") or []:
+        pattern = str(rule.get("path", ""))
+        if globs.match(path, pattern) and (best is None or len(pattern) > best[0]):
+            best = (len(pattern), float(rule.get("score", DEFAULT_CRITICALITY)))
+    return best[1] if best else float(profile.get("default", DEFAULT_CRITICALITY))
+
+
+def _diff_stats(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    metric = str(params.get("metric", "lines"))
+    if metric == "files":
+        return Measured(value=float(len(units)))
+    lines = sum(len(ctx.line_changes(p)[0]) + len(ctx.line_changes(p)[1]) for p in units)
+    return Measured(value=float(lines))
+
+
+def _history(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    """Commits touching the units before the base: ``metric`` churn, bugfix or reverts."""
+    metric = str(params.get("metric", "bugfix"))
+    days = int(params.get("days", 365))
+    when = int(ctx.git("show", "-s", "--format=%ct", ctx.compare_sha).strip() or 0)
+    subjects = ctx.git("log", "--format=%s", f"--since={when - days * 86_400}", ctx.compare_sha,
+                       "--", *units).splitlines() if units else []  # fmt: skip
+    if metric == "reverts":
+        return Measured(value=float(sum(s.lower().startswith("revert") for s in subjects)))
+    if metric == "bugfix":
+        return Measured(value=float(sum(bool(BUGFIX.search(s)) for s in subjects)))
+    return Measured(value=float(len(subjects)))
+
+
+def _profile_criticality(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    profile = _profile(ctx)
+    note = "" if profile else "no reviewed risk profile; default criticality"
+    return Measured(value=max((criticality(profile, p) for p in units), default=0.0), note=note)
+
+
+def _requirement_ids(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    """Share of units traced to a requirement ID, in the PR's commit messages (all units)
+    or in the unit's added lines (that unit)."""
+    pattern = re.compile(str(params.get("pattern", r"REQ-[0-9]+")))
+    sources = set(params.get("source") or ["commits", "code_comments"])
+    note = "pr_description isn't available offline; not read" if "pr_description" in sources else ""
+    if not units:
+        return Measured(value=None, note=note)
+    if "commits" in sources:
+        log = ctx.git("log", "--format=%B", f"{ctx.compare_sha}..{ctx.head_sha}")
+        if pattern.search(log):
+            return Measured(value=1.0, note=note)
+    traced = 0
+    for path in units:
+        text = ctx.read("head", path) or ""
+        lines = text.splitlines()
+        added = ctx.line_changes(path)[0]
+        if "code_comments" in sources and any(
+            pattern.search(lines[n - 1]) for n in added if 0 < n <= len(lines)
+        ):
+            traced += 1
+    return Measured(value=traced / len(units), note=note)
+
+
+def _file_present(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    """1 when the PR also changes a file matching ``require_changed`` (or none was needed)."""
+    when = params.get("when_changed") or {}
+    floor = when.get("profile_min_criticality")
+    if floor is not None:
+        profile = _profile(ctx)
+        units = [p for p in units if criticality(profile, p) >= float(floor)]
+    if not units:
+        return Measured(value=1.0, note="not required by this change")
+    wanted = [str(p) for p in params.get("require_changed") or []]
+    done = any(globs.match_any(p, wanted) for p in ctx.changed)
+    return Measured(value=1.0 if done else 0.0)
+
+
+def _pattern(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    """Findings: added lines in the units that match ``pattern`` (``points`` each)."""
+    pattern = re.compile(str(params["pattern"]))
+    message = str(params.get("message", "matches a forbidden pattern"))
+    findings: list[Item] = []
+    for path in units:
+        lines = (ctx.read("head", path) or "").splitlines()
+        for n in sorted(ctx.line_changes(path)[0]):
+            if 0 < n <= len(lines) and pattern.search(lines[n - 1]):
+                findings.append(Item(signal="pattern", path=path, line=n, message=message))
+    return Measured(value=float(len(findings)), findings=findings)
+
+
+COLLECTORS: dict[str, Collector] = {
+    "diff_stats": _diff_stats,
+    "file_present": _file_present,
+    "history": _history,
+    "pattern": _pattern,
+    "profile_criticality": _profile_criticality,
+    "requirement_ids": _requirement_ids,
+}
+
+
+# --- scoring ---------------------------------------------------------------------------
+
+
+def _units(ctx: Context, applies: AppliesTo) -> list[str]:
+    units = [p for p in sorted(ctx.changed) if globs.match_any(p, applies.paths)]
+    if applies.languages:
+        units = [p for p in units if ctx.language_of(p) in applies.languages]
+    if applies.profile_min_criticality is not None:
+        profile = _profile(ctx)
+        units = [p for p in units if criticality(profile, p) >= applies.profile_min_criticality]
+    return units
+
+
+def _measure(ctx: Context, units: list[str], s: SignalSpec, result: DimensionResult) -> Measured:
+    collector = COLLECTORS.get(s.collector)
+    if collector is None:
+        result.incomplete.append(f"{s.id}: collector {s.collector!r} isn't built yet")
+        return Measured()
+    measured = collector(ctx, units, s.params)
+    if measured.note:
+        result.incomplete.append(f"{s.id}: {measured.note}")
+    return measured
+
+
+def score(ctx: Context, loaded: Loaded) -> DimensionResult:
+    spec = loaded.spec
+    result = DimensionResult(id=spec.id, title=spec.title, direction=spec.direction, score=None,
+                             spec_path=loaded.path, spec_version=spec.version,
+                             spec_sha256=loaded.sha256)  # fmt: skip
+    units = _units(ctx, spec.applies_to)
+    result.extra["units"] = len(units)
+    if not units:
+        result.reasons.append("doesn't apply to this change")
+        return result
+    measured = [(s, _measure(ctx, units, s, result)) for s in spec.scoring.signals]
+    if spec.scoring.method == "penalty":
+        _penalty(measured, result)
+    else:
+        signals = [Signal(id=s.id, label=s.label or s.id, raw=m.value, good=s.good, bad=s.bad,
+                          weight=s.weight) for s, m in measured]  # fmt: skip
+        result.signals = signals
+        result.score, _ = combine(signals, spec.direction)
+    if result.score is None:
+        result.gate = "review"
+        result.reasons.append("too few signals could be measured to score it")
+        return result
+    level, why = threshold_gate(result.score, spec.direction, spec.gates)
+    result.gate = worst(result.gate, level)
+    result.reasons += [why] if why else []
+    return result
+
+
+def _penalty(measured: list[tuple[SignalSpec, Measured]], result: DimensionResult) -> None:
+    """100 minus points: each finding costs its signal's ``params.points`` (default 10)."""
+    lost = Fraction(0)
+    for s, m in measured:
+        if m.value is None:
+            result.score = None
+            return
+        points = Fraction(str(s.params.get("points", 10)))
+        lost += points * len(m.findings) if m.findings else points * Fraction(str(m.value))
+        result.items += m.findings
+        cost = float(-points * len(m.findings))
+        result.signals.append(Signal(id=s.id, label=s.label or s.id, raw=m.value, good=0,
+                                     bad=1, weight=0, points=cost))  # fmt: skip
+    result.score = max(0, round_half_up(Fraction(100) - lost))
+
+
+def run_all(ctx: Context, built_in: set[str] | None = None) -> list[DimensionResult]:
+    """Score every active custom dimension. A file that doesn't parse, or reuses a built-in
+    id, fails closed (the policy's ``on_check_error``)."""
+    loaded, problems = load(ctx.policy_tree)
+    taken = built_in or set()
+    problems += [f"{i.path}: id {i.spec.id!r} is a built-in dimension" for i in loaded
+                 if i.spec.id in taken]  # fmt: skip
+    loaded = [i for i in loaded if i.spec.id not in taken]
+    results: list[DimensionResult] = []
+    for item in loaded:
+        enabled = ctx.policy.dimensions.get(item.spec.id)
+        if item.spec.status != "active" or (enabled is not None and not enabled.enabled):
+            continue
+        results.append(score(ctx, item))
+    if problems:
+        results.append(DimensionResult(id="custom_dimensions", title="Custom dimensions",
+                                       direction="higher_is_better", score=None,
+                                       gate=ctx.policy.gate.on_check_error,
+                                       reasons=["a custom dimension file can't be read"],
+                                       incomplete=problems))  # fmt: skip
+    return results

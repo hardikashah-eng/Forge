@@ -70,7 +70,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 8. Anti-gaming depth
 
-🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. ⬜ Mutation testing on changed lines; a tested loader for YAML-defined custom dimensions.
+🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. Custom dimensions: reviewed YAML files in `.forge/dimensions/`, read from the target branch, scored with `weighted` or `penalty` methods by built-in collectors (`profile_criticality`, `diff_stats`, `history`, `requirement_ids`, `file_present`, `pattern`); `forge dimensions check` validates them ([docs/dimensions.md](docs/dimensions.md)). ⬜ Mutation testing on changed lines; the remaining collectors (`coverage`, `rule_pack`, `reviewers`, `command`…); the fluff measure in [docs/design/fluff.md](docs/design/fluff.md).
 
 #### 9. Cross-repo enforcement and dashboard
 
