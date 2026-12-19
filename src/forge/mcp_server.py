@@ -24,8 +24,8 @@ from forge import (
     compliance,
     gitutil,
     integrity,
+    mcp_tools,
     meter,
-    outcomes,
     qualify,
     report,
     rulecheck,
@@ -316,21 +316,6 @@ def check_agent(registry_path: str, login: str, version: str | None = None) -> d
 
 
 @server.tool()
-def label_outcomes(
-    repo_path: str, head: str = "HEAD", window_days: int = 180, positives_only: bool = True
-) -> dict[str, Any]:
-    """What happened to each merged PR after it merged: reverted (L1), named as a
-    regression's cause (L2) or SZZ-traced by a later bug fix (L3), from git history alone."""
-    ledger = outcomes.label(Path(repo_path), head, window_days)
-    shown = [o for o in ledger if o.labels or not positives_only]
-    return {
-        "merged_prs": len(ledger),
-        "censored": sum(o.censored for o in ledger),
-        "outcomes": [o.model_dump(mode="json") for o in shown],
-    }
-
-
-@server.tool()
 def score_change_set(members: list[dict[str, Any]], link: str) -> dict[str, Any]:
     """Score linked PRs across repos as one change: each member's scorecard plus the
     aggregate (worst gate, risk added up, partial merges blocked).
@@ -396,6 +381,9 @@ def list_standards(language: str | None = None, repo_path: str | None = None) ->
         data["rules_not_enforced"] = rulecheck.not_enforced(lang, loaded.standards)
         out[lang] = data
     return out[language] if language else {"languages": out}
+
+
+mcp_tools.register_all(server)  # tools discovered in forge/mcp_tools/
 
 
 def main() -> None:
