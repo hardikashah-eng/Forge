@@ -62,7 +62,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 6. Provenance
 
-⬜ Agent Trace and Git AI line attribution; signed agent execution provenance (today identity comes from bot accounts and declared `Forge-Agent:` trailers).
+🟡 Who wrote each added line (AI, human, mixed or unknown, and which agent), read from Agent Trace records and Git AI notes and traced through later edits with `git blame`; `forge score --provenance`, MCP `provenance_report`; shown, never scored ([docs/provenance.md](docs/provenance.md)). ⬜ Fetching notes in the gate; signed agent execution provenance (designed in the doc; today identity comes from bot accounts and declared `Forge-Agent:` trailers).
 
 #### 7. Platforms
 
@@ -417,6 +417,7 @@ One tool per row, in alphabetical order:
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
+| `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
 | `score_change_set` | Linked PRs across repos scored as one change |
