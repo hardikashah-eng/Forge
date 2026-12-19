@@ -11,7 +11,9 @@ requests that add different features don't conflict. A module may define any of:
     add options to ``forge score``, act before scoring, and append Markdown to the
     scorecard (never to the score or the fingerprint);
 ``add_post_options(parser)`` / ``post_note(args, token, gate) -> str``
-    add options to ``forge post`` and a note at the top of the posted scorecard.
+    add options to ``forge post`` and a note at the top of the posted scorecard;
+``adjust_status(args, gate, state, description) -> (state, description)``
+    change the commit status ``forge post`` is about to set (e.g. shadow mode).
 
 Modules run in name order. See CONTRIBUTING.md.
 """
@@ -77,3 +79,12 @@ def score_extras(args: argparse.Namespace, card: Any) -> str:
 def post_note(args: argparse.Namespace, token: str, gate: str | None) -> str:
     """Notes the modules put at the top of the posted scorecard."""
     return "".join(str(hook(args, token, gate)) for hook in _each("post_note"))
+
+
+def adjust_status(
+    args: argparse.Namespace, gate: str | None, state: str, description: str
+) -> tuple[str, str]:
+    """Let modules change the status ``forge post`` sets, in name order."""
+    for hook in _each("adjust_status"):
+        state, description = hook(args, gate, state, description)
+    return state, description

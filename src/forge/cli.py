@@ -423,6 +423,7 @@ def _post(args: argparse.Namespace) -> int:
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
     if gate == "review" and "review" not in _EXIT_ON[args.fail_on]:
         state, description = _review_status(args, token, str(card.get("fingerprint", "")))
+    state, description = commands.adjust_status(args, gate, state, description)
     github.set_status(token, args.repository, args.sha, state, description, args.target_url)
     print(f"forge: status {state} ({description}) on {args.sha[:12]}", file=sys.stderr)
     return 0 if state in ("success", "pending") else 1  # pending: waiting for a person
