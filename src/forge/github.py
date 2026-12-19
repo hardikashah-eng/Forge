@@ -152,21 +152,3 @@ def approve(token: str, repository: str, pr: int, sha: str, body: str) -> None:
     """Submit an approving review of exactly ``sha``."""
     _request(token, "POST", f"{_API}/repos/{repository}/pulls/{pr}/reviews",
              {"commit_id": sha, "event": "APPROVE", "body": body})  # fmt: skip
-
-
-def pr_comments(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
-    return _paged(token, f"{_API}/repos/{repository}/issues/{pr}/comments")
-
-
-def merged_prs(token: str, repository: str, limit: int) -> list[dict[str, Any]]:
-    """The most recently updated merged PRs, newest first."""
-    out: list[dict[str, Any]] = []
-    for page in range(1, 51):
-        batch = _request(token, "GET", f"{_API}/repos/{repository}/pulls?state=closed"
-                         f"&sort=updated&direction=desc&per_page=100&page={page}")  # fmt: skip
-        if not batch:
-            break
-        out += [pr for pr in batch if pr.get("merged_at")]
-        if len(out) >= limit:
-            break
-    return out[:limit]
