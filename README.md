@@ -33,13 +33,16 @@ This table is kept current: every PR that changes what Forge can do updates it.
 | Trusted test evidence | The gate runs the PR's code against the target branch's tests and runner config, as an unprivileged sandbox user, at base and head; new failures block, an edited test that fails goes to review, a weakened one blocks | [docs/trust-model.md](docs/trust-model.md#trusted-test-evidence) |
 | Agent onboarding | `forge agent register` → `qualify` (known regressions, improvements, no-ops; tokens metered) → `onboard` into an append-only registry → track record; the gate checks PR authors against the registry when `FORGE_REGISTRY_REPO` is set | [docs/agents.md](docs/agents.md) |
 | Quality dimensions, 5 languages | Risk, breaks, maintainability, reusability, complexity, readability, structure and scope measure Go, Rust, TypeScript and C++ as well as Python (spec v2); Python results identical to v1 | [`spec/scoring/`](spec/scoring/) |
+| Approval-bound gate | REVIEW stays *pending* until a permitted person approves that exact commit (or verdict); a configured agent registry fails closed; onboarded agents' risk budgets are enforced; Risk says when no reviewed risk profile exists | [docs/trust-model.md](docs/trust-model.md#human-approval-of-review) |
 | Reproducibility | Same inputs, same fingerprint: 135 public PRs × 3 runs, 100% identical | [docs/baseline/](docs/baseline/) |
 
 ### In review
 
 | PR | What it adds |
 |---|---|
-| [#21](https://github.com/hardikashah-eng/Forge/pull/21) | **The gate can't pass by default.** REVIEW keeps the **Forge compliance gate** status *pending* until a permitted human approves that exact commit (or, with `review_approval.bind: verdict`, that exact verdict); a later push or "changes requested" resets it. A configured agent registry fails closed when it can't be reached, verified or read. Each onboarded agent's risk budget is enforced at the gate. Risk says it isn't enforced until a reviewed `.forge/risk-profile.yaml` exists, and `gate.require_risk_profile: true` sends such PRs to review. See [docs/trust-model.md](docs/trust-model.md#human-approval-of-review). |
+| #22 | **Roadmap re-ordered** after a positioning review: proof first, then risk-based auto-approval, evidence adapters, Agent Trace provenance, Bitbucket and GitLab |
+| #24 | **Outcome ledger and backtest:** `forge outcomes` labels merged PRs as reverted, regression-linked or SZZ-traced; `forge backtest` replays them as the gate would have and reports catch rate, review load, lift over size and churn |
+| this PR | **Risk-based auto-approval** (roadmap step 4, first slice), off by default: `dry_run` says on every scorecard whether Forge would approve and why not; `approve` submits an approving review of the exact head commit. Only PASS PRs from allowed authors (onboarded agents by default), touching only low-criticality, unprotected paths (CODEOWNERS included), under a size limit, with a reviewed risk profile. Decisions are recorded for grading against reviewers and reverts. See [docs/auto-approval.md](docs/auto-approval.md). |
 
 ### Not built yet
 

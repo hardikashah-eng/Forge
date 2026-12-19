@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 
-from forge import approval, cli_agents, compliance, github, report, scorecard, spec, testrun
+from forge import (
+    approval,
+    autoapprove,
+    cli_agents,
+    compliance,
+    github,
+    report,
+    scorecard,
+    spec,
+    testrun,
+)
 from forge.context import open_context
 from forge.gitutil import GitError
 from forge.policy import ApprovalPolicy
@@ -136,6 +146,7 @@ def _parser() -> argparse.ArgumentParser:
     post.add_argument("--fail-on", choices=sorted(_EXIT_ON), default="block")
     post.add_argument("--policy", type=Path,
                       help="trusted .forge/policy.yaml (review approval rules)")  # fmt: skip
+    post.add_argument("--author-type", help="GitHub user type of the PR author (User, Bot)")
     post.add_argument("--registry-required", action="store_true",
                       help="a registry is configured: a missing check result blocks")  # fmt: skip
     post.add_argument("--agent-check", type=Path,
@@ -385,6 +396,25 @@ def _approve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _auto_approval(args: argparse.Namespace, token: str, gate: str | None) -> str:
+    """The auto-approval note for the scorecard; approves too in ``approve`` mode."""
+    if args.policy is None or not args.policy.is_file():
+        return ""
+    trusted = args.policy.parent.parent
+    policy = load_policy(trusted).policy.auto_approve
+    if policy.mode == "off":
+        return ""
+    check = None
+    if args.agent_check and args.agent_check.is_file():
+        try:
+            check = json.loads(args.agent_check.read_text(encoding="utf-8"))
+        except ValueError:
+            check = None
+    note, _ = autoapprove.for_pr(token, args.repository, args.pr, args.sha, gate, policy,
+                                 trusted, check, args.author_type)  # fmt: skip
+    return note
+
+
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -403,6 +433,7 @@ def _post(args: argparse.Namespace) -> int:
     risk = next((d.get("score") for d in card.get("dimensions", []) if d.get("id") == "risk"),
                 None)  # fmt: skip
     gate, note = _agent_gate(args.agent_check, gate, args.registry_required, risk)
+    note += _auto_approval(args, token, gate)
     if args.markdown and args.markdown.is_file() and gate is not None:
         _comment(args, note + args.markdown.read_text(encoding="utf-8"), pr=args.pr)
     state, description = github.status_for(gate, _EXIT_ON[args.fail_on])
