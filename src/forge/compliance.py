@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, bypass, globs, rulecheck, testrun
+from forge import __version__, bypass, crosscheck, globs, rulecheck, testrun
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import check_tests
@@ -389,6 +389,11 @@ def _test_findings(
         out.test_evidence_problems.append(
             "tests didn't run at the merge base, so every failure is charged"
         )
+    errors, notes = crosscheck.review(
+        base.problems if base else [], head.problems, head.new_tests_not_run
+    )
+    out.check_errors += [f"tests: {e}" for e in errors]
+    out.test_evidence_problems += notes
     base_results = base.results if base else []
     base_failed = {r.name for r in base_results if r.outcome == "failed"}
     base_ran = {r.name for r in base_results if r.outcome != "skipped"}

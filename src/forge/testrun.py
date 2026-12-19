@@ -15,6 +15,9 @@ What makes the evidence trustworthy:
   untrusted.
 - **Base comparison.** The same is done at the merge base, so only failures the PR
   introduces are charged.
+- **Cross-checks.** The report is compared with what Forge sees from outside the sandbox
+  (``forge.crosscheck``): the exit status, the report file itself, and the tests the
+  source defines.
 
 What it can't rule out: the PR's own product code runs inside the test process, so code
 written to detect the test harness can still cheat. That is a review question;
@@ -37,7 +40,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, codemodel, globs
+from forge import __version__, codemodel, crosscheck, globs
 from forge.standards import Standards
 
 Outcome = Literal["passed", "failed", "skipped"]
@@ -78,6 +81,10 @@ DEFAULTS: dict[str, tuple[list[str], str]] = {
         "ctest --test-dir build --output-junit {report}/ctest.xml",
     ),
 }
+REPORT_FILES = {
+    "pytest": "junit.xml", "vitest": "junit.xml", "ctest": "ctest.xml",
+    "go-test": "go.json", "cargo-test": "cargo.txt", "jest": "jest.json",
+}  # fmt: skip
 _DEFAULT_TOOL = {"python": "pytest", "go": "go-test", "rust": "cargo-test", "cpp": "ctest"}
 
 
@@ -104,6 +111,9 @@ class Run(BaseModel):
     edited_tests: list[str] = Field(default_factory=list)  # in trusted files the PR edited
     restored: list[str] = Field(default_factory=list)  # files taken from the target branch
     ignored: list[str] = Field(default_factory=list)  # PR-only runner config left out
+    problems: list[crosscheck.Problem] = Field(default_factory=list)  # report vs reality
+    new_tests_not_run: list[str] = Field(default_factory=list)  # added by the PR, no result
+    report_sha256: str | None = None  # of the raw report the results were read from
     seconds: float = 0
 
 
@@ -118,10 +128,14 @@ class Evidence(BaseModel):
     fingerprint: str = ""
 
     def seal(self) -> Evidence:
-        """Return a copy with the fingerprint of its contents (timings excluded)."""
+        """Return a copy with the fingerprint of its contents (timings excluded).
+
+        The raw report holds timings too, so its hash is recorded but not sealed.
+        """
         payload = self.model_dump(mode="json", exclude={"fingerprint"})
         for run in payload["runs"]:
-            run.pop("seconds", None)  # timing is not part of the evidence's identity
+            for varies in ("seconds", "report_sha256"):  # not part of the evidence's identity
+                run.pop(varies, None)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -343,11 +357,25 @@ def run_tree(
             return out
     out.exit_code = sandbox.run(final, tree, home)
     out.seconds = round(time.monotonic() - started, 1)
-    out.results = parse(tool, report)
+    read_report(out, tool, report)
+    return out
+
+
+def read_report(out: Run, tool: str, report: Path) -> None:
+    """Fill in a finished run's results from its report, and cross-check them."""
+    file = report / REPORT_FILES[tool]
+    out.report_sha256, problem = crosscheck.digest(file)
+    if problem is None:
+        out.results = parse(tool, report)
+        problem = crosscheck.unchanged(file, out.report_sha256)
     out.ran = bool(out.results)
     if not out.ran:
-        out.error = f"the test run produced no results (exit {out.exit_code})"
-    return out
+        why = f": {problem.message}" if problem else ""
+        out.error = f"the test run produced no results (exit {out.exit_code}){why}"
+        return
+    failed = sum(1 for r in out.results if r.outcome == "failed")
+    status = crosscheck.exit_status(out.exit_code or 0, failed)
+    out.problems = [p for p in (problem, status) if p is not None]
 
 
 # ── reports ─────────────────────────────────────────────────────────────────────────
@@ -426,14 +454,9 @@ def _jest(path: Path) -> list[TestOutcome]:
 
 def parse(tool: str, report: Path) -> list[TestOutcome]:
     """Read a test runner's report from the report directory."""
-    results = {
-        "pytest": lambda: _junit(report / "junit.xml"),
-        "vitest": lambda: _junit(report / "junit.xml"),
-        "ctest": lambda: _junit(report / "ctest.xml"),
-        "go-test": lambda: _go(report / "go.json"),
-        "cargo-test": lambda: _cargo(report / "cargo.txt"),
-        "jest": lambda: _jest(report / "jest.json"),
-    }[tool]()
+    path = report / REPORT_FILES[tool]
+    reader = {"go-test": _go, "cargo-test": _cargo, "jest": _jest}.get(tool, _junit)
+    results = reader(path)
     return sorted(results, key=lambda r: (r.name, r.outcome))
 
 
@@ -467,6 +490,10 @@ def collect(
             head_run = run_tree(language, "head", head_copy, trusted, restored, ignored,
                                 standards, sandbox, work)  # fmt: skip
             head_run.edited_tests = tests_in(base_tree, restored)
+            if head_run.ran:
+                added = set(trusted_tests(head_tree, standards)) - set(trusted)
+                reported = {r.name for r in head_run.results}
+                head_run.new_tests_not_run = sorted(added - reported)
             runs.append(head_run)
         if sandbox_user:  # give the scratch space back so it can be removed
             subprocess.run(["sudo", "-n", "chown", "-R", f"{os.getuid()}", tmp], check=False)
