@@ -6,13 +6,13 @@ replay that produces Forge's published numbers scores **every labelled PR plus a
 sample of the rest**, can stop and resume, and runs PRs in parallel.
 
 ```sh
-forge backtest <clone> --controls-per-positive 10 --jobs 8 --runs 2 --out proof/<repo>
+forge replay <clone> --controls-per-positive 10 --jobs 8 --out proof/<repo>
 forge calibrate proof/*/backtest.jsonl --out proof/calibration
 ```
 
 ## Case-control sample
 
-With `--controls-per-positive N`, the replay scores:
+`forge replay` scores (with `--controls-per-positive N`, default 10):
 
 - every uncensored code PR labelled L1 (reverted) or L2 (regression-linked), weight 1;
 - N × (that count) other code PRs, sampled at random with `--seed` (default 20261219) and
@@ -25,7 +25,7 @@ baselines, AUC per dimension and the Risk deciles. `forge calibrate` uses the sa
 the fit, the review threshold and the test-split evaluation. AUC needs no correction for
 sampling within a year; the weights correct for years being sampled at different rates.
 
-Without `--controls-per-positive`, the replay scores the newest `--count` PRs, each weight 1.
+With `--controls-per-positive 0` it scores the newest `--count` PRs, each weight 1, like `forge backtest` but resumable and parallel.
 
 ## Resuming
 

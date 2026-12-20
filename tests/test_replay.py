@@ -100,7 +100,7 @@ def test_parallel_workers_give_the_same_rows(
 def test_cli_case_control_backtest(history: tuple[Path, dict[str, str]], tmp_path: Path) -> None:  # noqa: F811
     repo, _ = history
     out = tmp_path / "cc"
-    args = ["backtest", str(repo), "--controls-per-positive", "2", "--runs", "1", "--only",
+    args = ["replay", str(repo), "--controls-per-positive", "2", "--runs", "1", "--only",
             "complexity", "--window-days", "30", "--out", str(out)]  # fmt: skip
     assert cli.main(args) == 0
     rows = [Row.model_validate_json(x) for x in (out / "backtest.jsonl").read_text().splitlines()]

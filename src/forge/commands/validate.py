@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, outcomes, replay
+from forge import backtest, outcomes
 
 
 def add_parsers(sub: Any) -> None:
@@ -34,14 +34,7 @@ def add_parsers(sub: Any) -> None:
     bt.add_argument("--window-days", type=int, default=180)
     bt.add_argument("--include-censored", action="store_true",
                     help="include PRs too recent for their outcome to be known")  # fmt: skip
-    bt.add_argument("--out", type=Path, default=Path("backtest"),
-                    help="output directory; a rerun with the same plan resumes")  # fmt: skip
-    bt.add_argument("--controls-per-positive", type=int, default=None, metavar="N",
-                    help="case-control: all L1/L2 PRs plus N clean PRs each")  # fmt: skip
-    bt.add_argument("--seed", type=int, default=20261219, help="case-control sample seed")
-    bt.add_argument("--jobs", type=int, default=1, help="PRs scored in parallel")
-    bt.add_argument("--no-szz", action="store_true", help="label without SZZ (faster)")
-    bt.add_argument("--name", help="repo name recorded on each row (default: the argument)")
+    bt.add_argument("--out", type=Path, default=Path("backtest"), help="output directory")
 
 
 def _checkout(repo: str, work: Path) -> Path:
@@ -64,20 +57,14 @@ def run(args: argparse.Namespace) -> int | None:
                     continue
                 print(json.dumps(outcome.model_dump(mode="json"), sort_keys=True))
             return 0
-        name = args.name or args.repo.rstrip("/").removesuffix(".git").split("/")[-1]
         try:
-            p = replay.plan(repo, name, args.head, args.count, args.window_days,
-                            args.include_censored, args.controls_per_positive, args.seed,
-                            szz=not args.no_szz)  # fmt: skip
-            rows = replay.run(repo, p, args.out, args.runs, args.only, args.jobs,
-                              progress=lambda line: print(line, file=sys.stderr))  # fmt: skip
+            rows, m = backtest.run(
+                repo, args.count, args.head, args.runs, args.only, args.include_censored,
+                args.window_days, progress=lambda line: print(line, file=sys.stderr),
+            )  # fmt: skip
         except backtest.ReproducibilityError as err:
             print(f"forge: not reproducible, stopping: {err}", file=sys.stderr)
             return 1
-        except replay.PlanMismatch as err:
-            print(f"forge: {err}", file=sys.stderr)
-            return 2
-        m = backtest.metrics(rows)
         path = backtest.write(rows, m, args.out, args.repo)
         print(f"forge: {m.prs} PRs, {m.positives} positives, catch rate "
               f"{backtest._pct(m.catch_rate)} at review load {backtest._pct(m.review_load)}; "
