@@ -22,12 +22,16 @@ Nothing here changes a locked spec. Calibrated weights become **new spec version
 | B: the owner's GitHub repos | hardikashah-eng/AgentMesh, agent-tracer, AIInfraTools, earnest-agent-pay, LatticeReplay, Farm, forge, … | Mostly **agent-written** PRs, which is Forge's target population | Backtest slice "agent PRs"; not enough positives to fit weights alone |
 | C: work repos (optional) | Bitbucket repos, run on-premises only | Real target codebases (C++, safety-critical) | Only if approved; data stays on-prem |
 
-Phase 0 keeps a Tier A repo only if it has **at least 30 positive labels** (section 2) and at least 300 merged PRs in the window. Replacements are chosen the same way.
+Tier A repos are **pooled**: one calibration over all of them, with a language term (section 4). A repo needs at least 300 merged PRs in the window to be included; it doesn't need positives of its own.
+
+**Pilot, December 19.** `forge outcomes` on 11 Tier A repos (39,282 merged PRs, labels from git alone) found 128 reverted or regression-linked PRs, 0.33%. The most in one repo was 22 (tokio-rs/tokio), so the original rule (at least 30 positives per repo) would have kept none. Scoring runs at about 2.5 Python PRs and 0.3 Go PRs a minute on 2 cores, so replaying every PR to reach enough positives would take about 100 hours. Hence pooling and the case-control replay (section 3).
+
+Tier B repos are weeks old and fix forward rather than revert: they are judged in shadow mode ([shadow-mode.md](shadow-mode.md)) with the fixed-forward label and *Disagree* feedback, not by a backtest. Repos written mostly in JavaScript wait for roadmap step 2a.
 
 ### Window and size
 
 - PRs merged between **24 and 6 months before the data cutoff**. The last 6 months are excluded, because their regressions may not have been found yet (right-censoring).
-- Target: **≥ 3,000 merged PRs** in total, ≥ 1,000 of them non-Python, and ≥ 150 high-confidence positives.
+- Target: **every L1 + L2 PR** in the pooled window (about 130 today, more as repos are added) and **≥ 1,000 replayed PRs** in total, at least a third of them non-Python.
 
 ## 2. Ground truth: what counts as a regression
 
@@ -39,6 +43,7 @@ Every label keeps its provenance: source, link and confidence. Results are repor
 | **L2 Regression-linked** | An issue labelled regression or bug, or a fix PR, that names the introducing PR or commit ("regressed in #N", "introduced by <sha>", "caused by #N") | High |
 | **L3 SZZ** | Bug-fix PRs (they close an issue labelled bug, or are titled `fix…`) are traced back with blame-based SZZ (RA-SZZ: ignore whitespace, comments and refactor-only lines) to the PRs that introduced the changed lines, within 365 days | Medium. Raw SZZ has known noise. Fix commits touching > 10 files are dropped. |
 | **L4 Broke main** | The first CI run on the default branch after the merge failed, and the next fix commit touches the PR's files | Medium |
+| **Fixed forward** | A later PR titled as a fix changes lines this PR added, within 7 days. Agent-built repos usually break this way: nothing is reverted, the next PR repairs it | Medium. Reported with L3 and L4, never in the headline |
 | **Clean** | No L1–L4 within the window | Negative |
 
 The headline metrics use **L1 + L2**. L3 and L4 are a robustness check, because they give more positives but more noise.
@@ -49,12 +54,14 @@ The headline metrics use **L1 + L2**. L3 and L4 are a robustness check, because 
 - **No leakage.** Risk's history signals already use only commits up to the merge base (`git log <base>`, with "now" set to the base commit's time). A test will pin this. Labels come only from *after* the merge.
 - **Determinism.** Every PR is scored twice, and the fingerprints must match. Any mismatch stops the run.
 - **Dependencies.** For the backtest only (offline, no secrets), each repo's dependencies are installed into a cache, so the type check sees imports. This cuts evidence gaps that would otherwise blur Compliance.
+- **Case-control sample.** Every L1 + L2 PR is replayed, plus a seeded random sample of clean PRs (default 10 per positive, stratified by repo and merge year). Each sampled clean PR carries a weight (clean PRs in its stratum ÷ sampled), and review load, precision and calibrated thresholds use those weights; AUC and the decile ordering need none. The sample and seed are written with the results, so the replay is reproducible.
+- **Resumable and parallel.** A replay appends one JSON line per PR and skips PRs already in the file, so it can stop and resume; PRs are scored in parallel worker processes.
 - **Trusted test evidence.** It's expensive, so it runs on a stratified sample: every positive, plus an equal number of matched negatives. That's about 300 PRs.
 - **Output.** One JSON line per PR, kept in a separate data repo (it's too big for this one). Each line holds the PR, labels with provenance, every dimension's score, signals and gate, the baselines (lines and files changed, churn), the fingerprint and the Forge version.
 
 ## 4. Calibration method
 
-1. **Split by time**, per repo: the oldest 60% of PRs for training, the next 20% for validation, the newest 20% for the **test set**. The test set stays untouched until the final evaluation.
+1. **Split by time**, over the pooled PRs: the oldest 60% of PRs for training, the next 20% for validation, the newest 20% for the **test set**. The test set stays untouched until the final evaluation.
 2. **Measure each dimension on its own**, on training data:
    - its AUC for L1+L2;
    - the defect rate per score decile (it should be monotonic);
