@@ -148,6 +148,8 @@ def score_changeset(manifest: Manifest) -> Changeset:
         max_c = {r.member.name: float(d.extra.get("max_criticality", 0.0)) for r, d in present}
         value = _aggregate(method, scored, max_c, spec.params)
         gates = dict(dim_spec.params.get("gates", {})) if dim_spec else {}
+        if all(d.extra.get("informational") for _, d in present):
+            gates = {}  # every repo's policy demoted it, so the set's total can't gate either
         level, why = threshold_gate(value, sample.direction, gates)
         member_gate = worst("pass", *(d.gate for _, d in present))
         agg = AggregatedDimension(
