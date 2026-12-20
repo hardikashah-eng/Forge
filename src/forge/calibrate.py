@@ -65,9 +65,18 @@ def _riskiness(cell: dict[str, float | None]) -> float | None:
     return min(1.0, max(0.0, (raw - good) / (bad - good)))
 
 
-def _quantile(values: list[float], q: float) -> float:
-    ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, round(q * (len(ordered) - 1))))]
+def _quantile(values: list[float], q: float, weights: list[float] | None = None) -> float:
+    """The ``q`` quantile; with weights, the first value whose cumulative weight reaches it."""
+    if weights is None:
+        ordered = sorted(values)
+        return ordered[min(len(ordered) - 1, max(0, round(q * (len(ordered) - 1))))]
+    pairs = sorted(zip(values, weights, strict=True))
+    target, seen = q * sum(weights), 0.0
+    for value, w in pairs:
+        seen += w
+        if seen >= target - 1e-9:
+            return value
+    return pairs[-1][0]
 
 
 def _matrix(rows: Sequence[Row], dim: str, ids: list[str]) -> list[list[float]]:
@@ -83,7 +92,7 @@ def _matrix(rows: Sequence[Row], dim: str, ids: list[str]) -> list[list[float]]:
     return [list(x) for x in zip(*filled, strict=True)] if filled else [[] for _ in rows]
 
 
-def _logistic(x: list[list[float]], y: list[bool], size: list[float],
+def _logistic(x: list[list[float]], y: list[bool], size: list[float], sw: list[float],
               steps: int = 400, l2: float = 0.01) -> list[float]:  # fmt: skip
     """Non-negative signal weights from a logistic fit that also controls for PR size.
 
@@ -94,14 +103,14 @@ def _logistic(x: list[list[float]], y: list[bool], size: list[float],
     n, k = len(x), len(x[0]) if x else 0
     w, b, c = [0.0] * k, 0.0, 0.0
     rate = 0.5
-    pos = max(1, sum(y))
-    balance = (n - pos) / pos  # weight positives up: they are rare
+    pos = sum(w_ for w_, y_ in zip(sw, y, strict=True) if y_) or 1.0
+    balance = (sum(sw) - pos) / pos  # weight positives up: they are rare
     for _ in range(steps):
         gw, gb, gc = [0.0] * k, 0.0, 0.0
         for i in range(n):
             z = b + c * size[i] + sum(w[j] * x[i][j] for j in range(k))
             p = 1 / (1 + math.exp(-max(-30.0, min(30.0, z))))
-            err = (p - (1.0 if y[i] else 0.0)) * (balance if y[i] else 1.0)
+            err = (p - (1.0 if y[i] else 0.0)) * (balance if y[i] else 1.0) * sw[i]
             for j in range(k):
                 gw[j] += err * x[i][j]
             gb += err
@@ -121,7 +130,7 @@ def _score(x: list[list[float]], weights: list[float]) -> list[float]:
     return [sum(w * v for w, v in zip(weights, row, strict=True)) / total for row in x]
 
 
-def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool],
+def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool], sw: list[float],
                     rounds: int = 500) -> tuple[float, float] | None:  # fmt: skip
     """95% interval of AUC(scores) - AUC(size), by a paired bootstrap with a fixed seed."""
     rng = random.Random(20261219)  # noqa: S311 - a fixed seed, for a reproducible interval
@@ -129,8 +138,9 @@ def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool],
     diffs: list[float] = []
     for _ in range(rounds):
         idx = [rng.randrange(n) for _ in range(n)]
-        a = auc([scores[i] for i in idx], [y[i] for i in idx])
-        s = auc([size[i] for i in idx], [y[i] for i in idx])
+        ys, ws = [y[i] for i in idx], [sw[i] for i in idx]
+        a = auc([scores[i] for i in idx], ys, ws)
+        s = auc([size[i] for i in idx], ys, ws)
         if a is not None and s is not None:
             diffs.append(a - s)
     if len(diffs) < rounds // 2:
@@ -138,9 +148,13 @@ def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool],
     return round(_quantile(diffs, 0.025), 4), round(_quantile(diffs, 0.975), 4)
 
 
-def _threshold(scores: list[float], budget: float) -> float:
-    """The riskiness above which at most ``budget`` of PRs are flagged."""
-    return _quantile(scores, 1 - budget) if scores else 1.0
+def _threshold(scores: list[float], budget: float, sw: list[float]) -> float:
+    """The riskiness above which at most ``budget`` of PRs (by weight) are flagged."""
+    return _quantile(scores, 1 - budget, sw) if scores else 1.0
+
+
+def _w(rows: Sequence[Row]) -> list[float]:
+    return [r.weight for r in rows]
 
 
 def _fit_dimension(dim: str, fit: list[Row], pick: list[Row], test: list[Row],
@@ -153,7 +167,7 @@ def _fit_dimension(dim: str, fit: list[Row], pick: list[Row], test: list[Row],
     if not ids:
         return DimensionFit(id=dim)
     x_fit = _matrix(fit, dim, ids)
-    weights = _logistic(x_fit, [y_of(r) for r in fit], _size(fit))
+    weights = _logistic(x_fit, [y_of(r) for r in fit], _size(fit), _w(fit))
     total = sum(weights)
     every = fit + pick + test
     x_all = _matrix(every, dim, ids)
@@ -166,26 +180,29 @@ def _fit_dimension(dim: str, fit: list[Row], pick: list[Row], test: list[Row],
         rising = (first.get("bad") or 0.0) >= (first.get("good") or 0.0)
         lo, hi = (_quantile(present, 0.1), _quantile(present, 0.9)) if present else (None, None)
         signals.append(SignalFit(
-            id=sid, auc=auc([row[j] for row in x_all], y_all), weight=round(weights[j], 4),
+            id=sid, auc=auc([row[j] for row in x_all], y_all, _w(every)),
+            weight=round(weights[j], 4),
             proposed_weight=round(weights[j] / total, 3) if total else 0.0,
             good=lo if rising else hi, bad=hi if rising else lo,
         ))  # fmt: skip
     if not total:
         return DimensionFit(id=dim, signals=signals)
-    threshold = _threshold(_score(_matrix(pick, dim, ids), weights), budget)
+    threshold = _threshold(_score(_matrix(pick, dim, ids), weights), budget, _w(pick))
     test_scores = _score(_matrix(test, dim, ids), weights)
     y_test = [y_of(r) for r in test]
     flagged = [s >= threshold for s in test_scores]
-    positives = sum(y_test)
+    tw = _w(test)
+    positives = sum(w for w, y in zip(tw, y_test, strict=True) if y)
     size_test = _size(test)
-    a, s = auc(test_scores, y_test), auc(size_test, y_test)
+    a, s = auc(test_scores, y_test, tw), auc(size_test, y_test, tw)
     return DimensionFit(
         id=dim, signals=signals, threshold=round(threshold, 4), test_auc=a, size_auc=s,
         lift=round(a - s, 4) if a is not None and s is not None else None,
-        lift_ci=_bootstrap_lift(test_scores, size_test, y_test),
-        test_catch_rate=round(sum(f and y for f, y in zip(flagged, y_test, strict=True))
-                              / positives, 4) if positives else None,
-        test_review_load=round(sum(flagged) / len(test), 4) if test else None,
+        lift_ci=_bootstrap_lift(test_scores, size_test, y_test, tw),
+        test_catch_rate=round(sum(w for f, y, w in zip(flagged, y_test, tw, strict=True)
+                                  if f and y) / positives, 4) if positives else None,
+        test_review_load=round(sum(w for f, w in zip(flagged, tw, strict=True) if f)
+                               / sum(tw), 4) if test else None,
     )  # fmt: skip
 
 
@@ -236,8 +253,8 @@ def _diagnostics(dim: str, rows: list[Row], label: str) -> DimensionFit:
     x = _matrix(rows, dim, ids)
     y = [(r.positive_any if label == "any" else r.positive) for r in rows]
     return DimensionFit(
-        id=dim, size_auc=auc(_size(rows), y),
-        signals=[SignalFit(id=s, auc=auc([row[j] for row in x], y), weight=0.0,
+        id=dim, size_auc=auc(_size(rows), y, _w(rows)),
+        signals=[SignalFit(id=s, auc=auc([row[j] for row in x], y, _w(rows)), weight=0.0,
                            proposed_weight=0.0, good=None, bad=None)
                  for j, s in enumerate(ids)],
     )  # fmt: skip
