@@ -33,6 +33,9 @@ class Row(BaseModel):
     gate: str
     fingerprint: str
     risk_by_dimension: dict[str, int] = Field(default_factory=dict)  # higher = riskier
+    # per dimension, per signal: {"raw", "good", "bad"} as scored (for calibration)
+    signals: dict[str, dict[str, dict[str, float | None]]] = Field(default_factory=dict)
+    merged_at: int = 0
     positive: bool
     positive_any: bool
     labels: list[str] = Field(default_factory=list)
@@ -191,8 +194,11 @@ def run(
             d.id: (d.score if d.direction == "lower_is_better" else 100 - d.score)
             for d in card.dimensions if d.score is not None
         }  # fmt: skip
+        signals = {d.id: {s.id: {"raw": s.raw, "good": s.good, "bad": s.bad}
+                          for s in d.signals} for d in card.dimensions}  # fmt: skip
         rows.append(Row(
             sha=outcome.sha[:12], pr=outcome.pr, title=outcome.title, lines_changed=lines,
+            signals=signals, merged_at=outcome.merged_at,
             files_changed=files, churn=_churn(repo, parent, paths), gate=card.gate,
             fingerprint=card.fingerprint, risk_by_dimension=risk, positive=outcome.positive,
             positive_any=outcome.positive_any,
