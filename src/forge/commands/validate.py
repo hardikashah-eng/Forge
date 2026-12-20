@@ -10,18 +10,21 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, outcomes
+from forge import backtest, ci_history, outcomes
+from forge.commands.ci_history import add_outcome_options
 
 
 def add_parsers(sub: Any) -> None:
     out = sub.add_parser(
-        "outcomes", help="Label each merged PR as reverted, regression-linked or SZZ-traced"
+        "outcomes",
+        help="Label each merged PR: reverted, regression, SZZ, broke main, fixed forward",
     )
     out.add_argument("repo", help="a local clone (full history) or a git URL")
     out.add_argument("--head", default="HEAD")
     out.add_argument("--window-days", type=int, default=180)
     out.add_argument("--no-szz", action="store_true", help="skip blame-based SZZ (faster)")
     out.add_argument("--positives", action="store_true", help="only print labelled PRs")
+    add_outcome_options(out)
 
     bt = sub.add_parser(
         "backtest", help="Score merged PRs as the gate would have, against what happened after"
@@ -51,7 +54,9 @@ def run(args: argparse.Namespace) -> int | None:
     with tempfile.TemporaryDirectory(prefix="forge-validate-") as tmp:
         repo = _checkout(args.repo, Path(tmp))
         if args.command == "outcomes":
-            ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz)
+            ci = ci_history.load(args.ci_history) if args.ci_history else None
+            ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz,
+                                    fixed_forward_days=args.fixed_forward_days, ci=ci)  # fmt: skip
             for outcome in ledger:
                 if args.positives and not outcome.labels:
                     continue
