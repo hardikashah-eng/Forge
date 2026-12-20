@@ -32,8 +32,11 @@ runners are free; a full run takes roughly one to three hours of wall time.
 | Calibration proposal | `forge calibrate` on the same rows: fitted on the oldest 60%, evaluated once on the newest 20% |
 | Coverage | Planned versus scored PRs per repository |
 
-A dimension's verdict is **gating** only if its AUC beats size's by at least 0.05 and the 95%
-interval of the lift is above zero; otherwise it is **informational**. The verdicts are also
+A dimension's verdict is **gating** only if it is measured on at least 30 positives, its AUC
+beats size's by at least 0.05, and the 95% interval of the lift is above zero; otherwise it is
+**informational**, with the reason. (A local trial on pallets/flask alone had 2 positives: two
+dimensions looked far better than size with intervals above zero, which is exactly the noise
+the 30-positive floor is there to stop.) The verdicts are also
 written to `dimension-verdicts.json`, for the policy that will keep informational dimensions
 from gating.
 

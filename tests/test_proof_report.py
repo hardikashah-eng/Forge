@@ -79,3 +79,9 @@ def test_the_workflow_is_manual_read_only_and_runs_no_target_code() -> None:
     assert flow["permissions"] == {"contents": "read"}
     assert "compliance" not in flow["env"]["DIMENSIONS"]
     assert "${{ secrets." not in Path(".github/workflows/proof.yml").read_text()
+
+
+def test_a_handful_of_positives_proves_nothing() -> None:
+    result = proof.build(_rows("a/one", n=60))
+    assert {d.verdict for d in result.dimensions} == {"informational"}
+    assert all("not proven" in d.reason for d in result.dimensions)

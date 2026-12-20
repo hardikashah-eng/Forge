@@ -27,6 +27,7 @@ from forge import backtest, calibrate
 from forge.backtest import Row
 
 MIN_LIFT = 0.05
+MIN_POSITIVES = 30  # below this the interval is too wide to trust either way
 
 
 class DimensionVerdict(BaseModel):
@@ -36,7 +37,9 @@ class DimensionVerdict(BaseModel):
     size_auc: float | None
     lift: float | None
     lift_ci: tuple[float, float] | None
+    positives: int = 0
     verdict: Literal["gating", "informational"]
+    reason: str = ""
 
 
 class RepoLine(BaseModel):
@@ -80,9 +83,20 @@ def _dimension(dim: str, rows: list[Row]) -> DimensionVerdict:
     a, s = backtest.auc(scores, y, w), backtest.auc(size, y, w)
     lift = round(a - s, 4) if a is not None and s is not None else None
     ci = calibrate._bootstrap_lift(scores, size, y, w) if lift is not None else None
-    gating = lift is not None and lift >= MIN_LIFT and ci is not None and ci[0] > 0
+    positives = sum(y)
+    if positives < MIN_POSITIVES:
+        reason = f"only {positives} positives (needs {MIN_POSITIVES}): not proven"
+    elif lift is None or lift < MIN_LIFT:
+        reason = "doesn't beat PR size by enough"
+    elif ci is None or ci[0] <= 0:
+        reason = "the lift's interval includes zero"
+    else:
+        reason = "beats PR size"
+    verdict: Literal["gating", "informational"] = (
+        "gating" if reason == "beats PR size" else "informational"
+    )
     return DimensionVerdict(id=dim, prs=len(scored), auc=a, size_auc=s, lift=lift, lift_ci=ci,
-                            verdict="gating" if gating else "informational")  # fmt: skip
+                            positives=positives, reason=reason, verdict=verdict)  # fmt: skip
 
 
 def _repo(name: str, rows: list[Row]) -> RepoLine:
@@ -122,12 +136,14 @@ def markdown(p: Proof, title: str = "Forge proof report") -> str:
         "Positives are PRs later reverted or named as a regression's cause (L1 + L2). "
         "Forge's scores are today's, not fitted to these PRs.", "",
         "## Does each dimension beat \"flag the largest PRs\"?", "",
-        f"A dimension gates only if its AUC beats PR size's by at least {MIN_LIFT} and the "
-        "95% interval of that lift is above zero; otherwise it is informational.", "",
-        "| Dimension | PRs | AUC | Size AUC | Lift | 95% interval | Verdict |",
-        "|---|---|---|---|---|---|---|",
-        *[f"| {d.id} | {d.prs} | {_f(d.auc)} | {_f(d.size_auc)} | {_f(d.lift)} | "
-          f"{_f(d.lift_ci)} | {d.verdict} |" for d in p.dimensions], "",
+        f"A dimension gates only if it is measured on at least {MIN_POSITIVES} positives, its "
+        f"AUC beats PR size's by at least {MIN_LIFT}, and the 95% interval of that lift is "
+        "above zero; otherwise it is informational.", "",
+        "| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | Verdict | Why |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
+          f"{_f(d.lift)} | {_f(d.lift_ci)} | {d.verdict} | {d.reason} |"
+          for d in p.dimensions], "",
         "## Per repository", "",
         "| Repository | PRs replayed | Stand for | Positives | Catch rate | Review load "
         "| Risk AUC | Size AUC |", "|---|---|---|---|---|---|---|---|",
