@@ -1,0 +1,95 @@
+name: Proof replay
+
+# Replays merged PRs of the Tier A repos exactly as the gate would have scored them, then
+# publishes the pooled proof report (docs/proof-replay.md, docs/publishing-proof.md).
+# Manual only: it never runs on pull requests, reads only public repos, and needs no secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      controls_per_positive:
+        description: "Clean PRs sampled per reverted or regression-linked PR"
+        default: "10"
+      seed:
+        description: "Sample seed (recorded in each plan.json)"
+        default: "20261219"
+
+permissions:
+  contents: read
+
+env:
+  # Static dimensions only: the replay never builds or runs the target repos' code.
+  DIMENSIONS: risk breaks complexity scope maintainability reusability readability structure
+  SHARDS: "3"
+
+jobs:
+  replay:
+    name: Replay ${{ matrix.repo }} (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        repo: [pallets/flask, encode/httpx, Textualize/rich, psf/black, cli/cli, spf13/cobra,
+               vitejs/vite, colinhacks/zod, fmtlib/fmt, nlohmann/json, tokio-rs/tokio]
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Forge
+        run: python -m pip install --quiet .
+      - name: Clone the target with full history
+        env:
+          REPO: ${{ matrix.repo }}
+        run: git clone --quiet "https://github.com/${REPO}.git" target
+      - name: Replay
+        env:
+          REPO: ${{ matrix.repo }}
+          SHARD: ${{ matrix.shard }}
+          PER: ${{ inputs.controls_per_positive }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          # shellcheck disable=SC2086
+          forge replay target --name "$REPO" --controls-per-positive "$PER" --seed "$SEED" \
+            --jobs "$(nproc)" --runs 2 --shard "${SHARD}/${SHARDS}" --only $DIMENSIONS \
+            --out out
+      - name: Name the artifact
+        if: always()
+        env:
+          REPO: ${{ matrix.repo }}
+        run: echo "SLUG=${REPO//\//_}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ env.SLUG }}-${{ matrix.shard }}
+          path: out/
+          if-no-files-found: warn
+
+  report:
+    name: Proof report
+    needs: replay
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Forge
+        run: python -m pip install --quiet .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: replay-*
+          path: replays
+      - name: Pool and report
+        run: |
+          forge proof-report replays/*/backtest.jsonl --out proof
+          forge proof-coverage replays >> proof/proof.md
+          cat proof/proof.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proof
+          path: proof/
