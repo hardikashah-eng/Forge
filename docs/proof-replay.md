@@ -40,6 +40,9 @@ mismatch stops the replay.
 `--jobs N` scores N PRs at a time in separate processes. Rows are the same as with one worker;
 only the order they are appended in differs, and the final files are written in plan order.
 
+`--shard I/N` scores every N-th PR of the plan starting at I, so a CI matrix can split one
+repo's replay across machines; each shard writes its own directory with the same `plan.json`.
+
 ## Pooling repos
 
 Each row records its repository (`--name`, default the clone's directory name), and

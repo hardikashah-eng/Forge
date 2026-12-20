@@ -130,14 +130,15 @@ def _score(repo: str, outcome: Outcome, pick: Pick, runs: int, only: list[str] |
 
 
 def run(repo: Path, p: Plan, out: Path, runs: int = 2, only: list[str] | None = None,
-        jobs: int = 1,
-        progress: Callable[[str], None] | None = None) -> list[Row]:  # fmt: skip
-    """Score every PR in the plan not already in ``out/backtest.jsonl``, appending as it
-    goes; returns all rows in plan order."""
+        jobs: int = 1, progress: Callable[[str], None] | None = None,
+        shard: tuple[int, int] = (0, 1)) -> list[Row]:  # fmt: skip
+    """Score every PR in the plan (or in shard ``i`` of ``n``: every n-th pick) not already
+    in ``out/backtest.jsonl``, appending as it goes; returns the shard's rows in plan order."""
     _check_plan(out, p)
     path = out / "backtest.jsonl"
     done = _load(path)
-    todo = [k for k in p.picks if k.sha[:12] not in done]
+    mine = [k for idx, k in enumerate(p.picks) if idx % shard[1] == shard[0]]
+    todo = [k for k in mine if k.sha[:12] not in done]
     args = [(str(repo), p._outcomes[k.sha], k, runs, only, p.repo) for k in todo]
     with path.open("a", encoding="utf-8") as fh:
 
@@ -147,7 +148,7 @@ def run(repo: Path, p: Plan, out: Path, runs: int = 2, only: list[str] | None = 
             fh.flush()
             if progress:
                 progress(f"{row.sha} {row.gate} {'positive' if row.positive else ''}"
-                         f" ({len(done)}/{len(p.picks)})")  # fmt: skip
+                         f" ({len(done)}/{len(mine)})")  # fmt: skip
 
         if jobs <= 1:
             for a in args:
@@ -156,4 +157,4 @@ def run(repo: Path, p: Plan, out: Path, runs: int = 2, only: list[str] | None = 
             with ProcessPoolExecutor(max_workers=jobs) as pool:
                 for future in as_completed([pool.submit(_score, *a) for a in args]):
                     keep(future.result())
-    return [done[k.sha[:12]] for k in p.picks if k.sha[:12] in done]
+    return [done[k.sha[:12]] for k in mine if k.sha[:12] in done]

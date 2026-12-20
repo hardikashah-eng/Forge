@@ -95,6 +95,9 @@ def test_parallel_workers_give_the_same_rows(
     one = replay.run(repo, plan, tmp_path / "a", runs=1, only=["complexity"])
     two = replay.run(repo, plan, tmp_path / "b", runs=1, only=["complexity"], jobs=2)
     assert one == two
+    halves = [replay.run(repo, plan, tmp_path / f"s{i}", runs=1, only=["complexity"],
+                         shard=(i, 2)) for i in range(2)]  # fmt: skip
+    assert sorted(r.sha for h in halves for r in h) == sorted(r.sha for r in one)
 
 
 def test_cli_case_control_backtest(history: tuple[Path, dict[str, str]], tmp_path: Path) -> None:  # noqa: F811

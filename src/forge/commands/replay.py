@@ -29,6 +29,8 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--include-censored", action="store_true")
     p.add_argument("--no-szz", action="store_true", help="label without SZZ (faster)")
     p.add_argument("--name", help="repo name recorded on each row (default: from the argument)")
+    p.add_argument("--shard", default="0/1", metavar="I/N",
+                   help="every N-th PR of the plan from I (CI matrices)")  # fmt: skip
     p.add_argument("--out", type=Path, default=Path("replay"),
                    help="output directory; rerunning the same plan resumes")  # fmt: skip
 
@@ -44,8 +46,10 @@ def run(args: argparse.Namespace) -> int | None:
         try:
             p = replay.plan(repo, name, args.head, args.count, args.window_days,
                             args.include_censored, per, args.seed, szz=not args.no_szz)  # fmt: skip
+            i, n = (int(x) for x in args.shard.split("/"))
             rows = replay.run(repo, p, args.out, args.runs, args.only, args.jobs,
-                              progress=lambda line: print(line, file=sys.stderr))  # fmt: skip
+                              progress=lambda line: print(line, file=sys.stderr),
+                              shard=(i, n))  # fmt: skip
         except backtest.ReproducibilityError as err:
             print(f"forge: not reproducible, stopping: {err}", file=sys.stderr)
             return 1
