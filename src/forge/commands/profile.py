@@ -13,16 +13,21 @@ from forge import profiling
 LIVE = Path(".forge/risk-profile.yaml")
 
 
+def history_options(p: argparse.ArgumentParser) -> None:
+    """The options every command that scans a repository's history takes."""
+    p.add_argument("--repo", type=Path, default=Path("."))
+    p.add_argument("--rev", default="HEAD", help="revision to profile (history before it)")
+    p.add_argument("--window-days", type=int, default=365)
+    p.add_argument("--depth", type=int, default=2, help="directory levels per area")
+
+
 def add_parsers(sub: Any) -> None:
     for name, help_text in (
         ("scan-repo", "Measure history, churn, fan-in, tests and ownership for every code file"),
         ("propose-profile", "Draft .forge/risk-profile.proposed.yaml for a person to review"),
     ):
         p = sub.add_parser(name, help=help_text)
-        p.add_argument("--repo", type=Path, default=Path("."))
-        p.add_argument("--rev", default="HEAD", help="revision to profile (history before it)")
-        p.add_argument("--window-days", type=int, default=365)
-        p.add_argument("--depth", type=int, default=2, help="directory levels per area")
+        history_options(p)
         if name == "scan-repo":
             p.add_argument("--top", type=int, default=15)
             p.add_argument("--json", action="store_true")

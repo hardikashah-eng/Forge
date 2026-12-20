@@ -50,7 +50,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 3. Risk profiling
 
-🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. `forge scan-repo` and `forge propose-profile` (MCP `scan_repo`, `propose_profile`) draft it from history: bug fixes, churn, how many files use each one, sensitive names and CODEOWNERS, with a reason and a confidence per rule; a person reviews it before it's used ([docs/risk-profile.md](docs/risk-profile.md)). ⬜ `detect_drift`: propose updates when new hot spots or reverts appear.
+🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. `forge scan-repo` and `forge propose-profile` (MCP `scan_repo`, `propose_profile`) draft it from history: bug fixes, churn, how many files use each one, sensitive names and CODEOWNERS, with a reason and a confidence per rule; a person reviews it before it's used ([docs/risk-profile.md](docs/risk-profile.md)). `forge detect-drift` (MCP `detect_drift`) compares the reviewed profile with a fresh draft and with PRs reverted since the review, and proposes raises for new hot spots and reverted low-rated files; cooled areas are reported but never lowered, and the live profile is never written ([docs/drift.md](docs/drift.md)). ⬜ Adopting each repo's existing linter and type-check config when proposing standards.
 
 #### 4. Risk-based auto-approval
 
@@ -321,7 +321,6 @@ Linking also closes the PR-splitting loophole, where a risky change is cut into 
 
 | Tool | Purpose |
 |---|---|
-| `detect_drift` | Propose profile updates from new hot spots and reverts |
 | `propose_standard_change` / `render_standards` | Change and publish each language's best-practice rules |
 | `propose_dimension` / `backtest_dimension` | Add a custom dimension (e.g. regulatory) and test it on past PRs before enforcing it |
 
@@ -409,6 +408,7 @@ One tool per row, in alphabetical order:
 | `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
 | `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |
 | `compare_agents` | Agents side by side: qualification results, tokens, cost, time and track record |
+| `detect_drift` | Where the reviewed risk profile no longer fits: hot spots, reverts, stale rules, with a proposal |
 | `explain_score` | Why a dimension scored what it did, signal by signal |
 | `get_formula` | A dimension's locked 0–100 formula |
 | `label_outcomes` | What happened to each merged PR: reverted, regression-linked or SZZ-traced |

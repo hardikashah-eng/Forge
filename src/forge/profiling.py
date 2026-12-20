@@ -245,12 +245,15 @@ def propose(scan: Scan, default: float = 0.2, max_file_rules: int = 40) -> dict[
             "window_days": scan.window_days, "rules": rules}  # fmt: skip
 
 
-def to_yaml(profile: dict[str, Any]) -> str:
-    head = (
-        "# Proposed by `forge propose-profile`. Nothing uses this file until a person reviews\n"
-        "# it: check every rule (start with confidence: low), adjust scores, then save it as\n"
-        "# .forge/risk-profile.yaml on the default branch. See docs/risk-profile.md.\n"
-    )
+PROPOSAL_HEAD = (
+    "# Proposed by `forge propose-profile`. Nothing uses this file until a person reviews\n"
+    "# it: check every rule (start with confidence: low), adjust scores, then save it as\n"
+    "# .forge/risk-profile.yaml on the default branch. See docs/risk-profile.md.\n"
+)
+
+
+def to_yaml(profile: dict[str, Any], head: str = PROPOSAL_HEAD) -> str:
+    """A proposed profile as YAML, after a comment saying it needs review."""
     return head + yaml.safe_dump(profile, sort_keys=False, width=100)
 
 
