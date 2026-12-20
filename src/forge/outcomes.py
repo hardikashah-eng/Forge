@@ -10,8 +10,12 @@ the same ledger. See docs/validation-plan.md §2.
 - **L2 regression-linked** (high): a later message names it as the cause (``regressed in
   #N``, ``introduced by <sha>``, ``caused by #N``).
 - **L3 SZZ** (medium): a later bug-fix PR changed lines that ``git blame`` traces to it.
-
-L4 (the first CI run after the merge failed) needs CI history and isn't computed here.
+- **L4 broke main** (medium): CI on the default branch was green before the merge and red
+  after it, and a PR before CI turned green again touched the same files. Needs CI history
+  (``forge ci-history``); without it, no L4 labels.
+- **FF fixed forward** (medium): a PR titled as a fix changed lines that ``git blame`` traces
+  to it, within ``fixed_forward_days`` (default 7). Agent-built repos break this way: nothing
+  is reverted, the next PR repairs it. Computed with or without SZZ.
 A PR merged less than ``window_days`` before "now" is **censored**: its outcome may not be
 known yet, and the backtest leaves it out by default.
 """
@@ -42,7 +46,7 @@ _CAUSE = re.compile(
 _FIX = re.compile(r"\b(fix|fixes|fixed|bugfix|hotfix)\b", re.IGNORECASE)
 _COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--)")
 
-Level = Literal["L1", "L2", "L3"]
+Level = Literal["L1", "L2", "L3", "L4", "FF"]
 
 
 class Label(BaseModel):
@@ -158,7 +162,8 @@ class _Ledger:
             return
         self.labels[target.sha].append(
             Label(level=level, kind=kind, by=source.sha[:12], by_title=source.title[:100],
-                  days=round(delta / DAY, 2), confidence="medium" if level == "L3" else "high")
+                  days=round(delta / DAY, 2),
+                  confidence="high" if level in ("L1", "L2") else "medium")
         )  # fmt: skip
 
     def reverts_and_causes(self) -> None:
@@ -183,20 +188,54 @@ class _Ledger:
                 if target:
                     self._add(target, pr, "L1", "reverted", self.window)
 
-    def szz(self, max_files: int = 10) -> None:
-        for fix in self.prs:
-            if fix.parent is None or not _FIX.search(fix.title) or _REVERT_TITLE.match(fix.title):
+    def _fixes(self) -> list[_Pr]:
+        return [pr for pr in self.prs if pr.parent is not None and _FIX.search(pr.title)
+                and not _REVERT_TITLE.match(pr.title)]  # fmt: skip
+
+    def _blamed(self, fix: _Pr, max_files: int) -> set[str]:
+        """Commits that last touched the code lines ``fix`` changed (empty for big fixes)."""
+        parent = fix.parent or fix.sha
+        changed = [p for p in _changed(self.repo, fix) if p.endswith(CODE_SUFFIXES)]
+        if len(changed) > max_files:
+            return set()
+        return {sha for path in changed
+                for start, count in _old_hunks(self.repo, parent, fix.sha, path)
+                for sha in _blame(self.repo, parent, path, start, count)}  # fmt: skip
+
+    def trace_fixes(self, szz: bool = True, fixed_forward_days: int = 7,
+                    max_files: int = 10) -> None:  # fmt: skip
+        """L3 (SZZ, within ``szz_days``) and FF (within ``fixed_forward_days``) from one blame
+        pass over the bug-fix PRs."""
+        ff_window = fixed_forward_days * DAY
+        for fix in self._fixes():
+            recent = [p for p in self.prs if 0 < fix.time - p.time <= max(ff_window, 0)]
+            if not szz and not recent:
                 continue
-            changed = [p for p in _git(self.repo, "diff", "--name-only", fix.parent, fix.sha)
-                       .splitlines() if p.endswith(CODE_SUFFIXES)]  # fmt: skip
-            if not changed or len(changed) > max_files:
+            targets = {self.owner[s].sha: self.owner[s] for s in self._blamed(fix, max_files)
+                       if s in self.owner}  # fmt: skip
+            for target in targets.values():
+                if szz:
+                    self._add(target, fix, "L3", "szz", self.szz_window)
+                if fixed_forward_days > 0:
+                    self._add(target, fix, "FF", "fixed-forward", ff_window)
+
+    def broke_main(self, ci: dict[str, str], days: int = 7) -> None:
+        """L4: green before the merge, red after it, and a PR before CI was green again
+        touched the same files. ``ci`` maps a commit to ``success`` or ``failure``."""
+        ordered = sorted(self.prs, key=lambda p: p.time)
+        for i, pr in enumerate(ordered):
+            before = next((ci[p.sha] for p in reversed(ordered[:i]) if p.sha in ci), None)
+            if ci.get(pr.sha) != "failure" or before != "success":
                 continue
-            for path in changed:
-                for start, count in _old_hunks(self.repo, fix.parent, fix.sha, path):
-                    for blamed in _blame(self.repo, fix.parent, path, start, count):
-                        target = self.owner.get(blamed)
-                        if target:
-                            self._add(target, fix, "L3", "szz", self.szz_window)
+            files = set(_changed(self.repo, pr))
+            for later in ordered[i + 1 :]:
+                if later.time - pr.time > days * DAY:
+                    break
+                if files & set(_changed(self.repo, later)):
+                    self._add(pr, later, "L4", "broke-main", days * DAY)
+                    break
+                if ci.get(later.sha) == "success":
+                    break
 
     def outcomes(self) -> list[Outcome]:
         return [
@@ -205,6 +244,12 @@ class _Ledger:
                     labels=sorted(self.labels[pr.sha], key=lambda lab: (lab.level, lab.by)))
             for pr in self.prs
         ]  # fmt: skip
+
+
+def _changed(repo: Path, pr: _Pr) -> list[str]:
+    if pr.parent is None:
+        return []
+    return _git(repo, "diff", "--name-only", pr.parent, pr.sha).splitlines()
 
 
 def _old_hunks(repo: Path, old: str, new: str, path: str) -> list[tuple[int, int]]:
@@ -241,10 +286,12 @@ def _blame(repo: Path, rev: str, path: str, start: int, count: int) -> set[str]:
 
 
 def label(repo: Path, head: str = "HEAD", window_days: int = 180, szz_days: int = 365,
-          szz: bool = True) -> list[Outcome]:  # fmt: skip
+          szz: bool = True, fixed_forward_days: int = 7,
+          ci: dict[str, str] | None = None) -> list[Outcome]:  # fmt: skip
     """The outcome of every first-parent commit (merged PR) reachable from ``head``."""
     ledger = _Ledger(repo, head, window_days, szz_days)
     ledger.reverts_and_causes()
-    if szz:
-        ledger.szz()
+    ledger.trace_fixes(szz, fixed_forward_days)
+    if ci:
+        ledger.broke_main(ci)
     return ledger.outcomes()
