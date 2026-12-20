@@ -36,13 +36,17 @@ class Row(BaseModel):
     # per dimension, per signal: {"raw", "good", "bad"} as scored (for calibration)
     signals: dict[str, dict[str, dict[str, float | None]]] = Field(default_factory=dict)
     merged_at: int = 0
+    # case-control replay: clean PRs in this PR's stratum ÷ sampled (1 for full replays)
+    weight: float = 1.0
+    repo: str = ""
     positive: bool
     positive_any: bool
     labels: list[str] = Field(default_factory=list)
 
 
 class Metrics(BaseModel):
-    prs: int
+    prs: int  # PRs replayed
+    population: float = 0.0  # PRs they stand for (sum of weights); = prs for full replays
     positives: int
     flagged: int
     caught: int
@@ -89,67 +93,106 @@ def _churn(repo: Path, base: str, paths: list[str]) -> int:
     return len(log.split())
 
 
-def auc(scores: Sequence[float], labels: Sequence[bool]) -> float | None:
-    """Probability that a random positive scores riskier than a random negative (ties ½)."""
-    pos = [s for s, y in zip(scores, labels, strict=True) if y]
-    neg = [s for s, y in zip(scores, labels, strict=True) if not y]
-    if not pos or not neg:
+def auc(scores: Sequence[float], labels: Sequence[bool],
+        weights: Sequence[float] | None = None) -> float | None:  # fmt: skip
+    """Probability that a random positive scores riskier than a random negative (ties ½),
+    each PR counted by its weight."""
+    w = list(weights) if weights is not None else [1.0] * len(scores)
+    total_pos = sum(wi for wi, y in zip(w, labels, strict=True) if y)
+    total_neg = sum(wi for wi, y in zip(w, labels, strict=True) if not y)
+    if not total_pos or not total_neg:
         return None
-    wins = sum(1.0 if p > n else 0.5 if p == n else 0.0 for p in pos for n in neg)
-    return round(wins / (len(pos) * len(neg)), 4)
+    wins = below = 0.0
+    ordered = sorted(zip(scores, labels, w, strict=True), key=lambda t: t[0])
+    i = 0
+    while i < len(ordered):
+        j = i
+        pos = neg = 0.0
+        while j < len(ordered) and ordered[j][0] == ordered[i][0]:
+            pos += ordered[j][2] if ordered[j][1] else 0.0
+            neg += 0.0 if ordered[j][1] else ordered[j][2]
+            j += 1
+        wins += pos * (below + 0.5 * neg)
+        below += neg
+        i = j
+    return round(wins / (total_pos * total_neg), 4)
 
 
-def _top_k_catch(
-    rows: list[Row], key: Callable[[Row], int], k: int, bad: Callable[[Row], bool]
-) -> float | None:
-    positives = sum(bad(r) for r in rows)
+def _top_k_catch(rows: list[Row], key: Callable[[Row], int], k: float,
+                 bad: Callable[[Row], bool]) -> float | None:  # fmt: skip
+    """Share of positives (by weight) among the riskiest rows by ``key``, taken until their
+    weight reaches ``k``."""
+    positives = sum(r.weight for r in rows if bad(r))
     if not positives:
         return None
-    ranked = sorted(rows, key=lambda r: (-key(r), r.sha))[:k]
-    return round(sum(bad(r) for r in ranked) / positives, 4)
+    taken = caught = 0.0
+    for r in sorted(rows, key=lambda r: (-key(r), r.sha)):
+        if taken >= k - 1e-9:
+            break
+        taken += r.weight
+        caught += r.weight if bad(r) else 0.0
+    return round(caught / positives, 4)
 
 
 def _diff(a: float | None, b: float | None) -> float | None:
     return round(a - b, 4) if a is not None and b is not None else None
 
 
+def _deciles(rows: list[Row], bad: Callable[[Row], bool]) -> list[tuple[int, int, int]]:
+    """Rows ordered by Risk, cut into ten parts of equal weight: (decile, PRs, positives),
+    with PRs and positives counted by weight and rounded."""
+    ranked = sorted((r for r in rows if "risk" in r.risk_by_dimension),
+                    key=lambda r: (r.risk_by_dimension["risk"], r.sha))  # fmt: skip
+    total = sum(r.weight for r in ranked)
+    parts: dict[int, list[float]] = {}
+    seen = 0.0
+    for r in ranked:
+        d = min(9, int(10 * (seen + r.weight / 2) / total)) if total else 0
+        cell = parts.setdefault(d + 1, [0.0, 0.0])
+        cell[0] += r.weight
+        cell[1] += r.weight if bad(r) else 0.0
+        seen += r.weight
+    return [(d, round(n), round(p)) for d, (n, p) in sorted(parts.items())]
+
+
+def _share(part: float, whole: float) -> float | None:
+    return round(part / whole, 4) if whole else None
+
+
 def metrics(rows: list[Row], any_label: bool = False) -> Metrics:
-    """Headline metrics use L1 + L2; ``any_label`` also counts SZZ (L3) as positive."""
+    """Headline metrics use L1 + L2; ``any_label`` also counts L3, L4 and FF as positive.
+    Rates are weighted, so a case-control replay reports what the full history would show."""
 
     def bad(r: Row) -> bool:
         return r.positive_any if any_label else r.positive
 
-    n = len(rows)
-    positives = sum(bad(r) for r in rows)
+    population = sum(r.weight for r in rows)
     flagged = [r for r in rows if r.gate in ("review", "block")]
-    caught = sum(bad(r) for r in flagged)
-    catch = round(caught / positives, 4) if positives else None
-    size = _top_k_catch(rows, lambda r: r.lines_changed, len(flagged), bad)
-    churn = _top_k_catch(rows, lambda r: r.churn, len(flagged), bad)
+    flagged_w = sum(r.weight for r in flagged)
+    caught_w = sum(r.weight for r in flagged if bad(r))
+    positives_w = sum(r.weight for r in rows if bad(r))
+    catch = _share(caught_w, positives_w)
+    size = _top_k_catch(rows, lambda r: r.lines_changed, flagged_w, bad)
+    churn = _top_k_catch(rows, lambda r: r.churn, flagged_w, bad)
     labels = [bad(r) for r in rows]
-    dims = sorted({d for r in rows for d in r.risk_by_dimension})
+    weights = [r.weight for r in rows]
     aucs: dict[str, float | None] = {
-        "size (lines changed)": auc([r.lines_changed for r in rows], labels),
-        "churn": auc([r.churn for r in rows], labels),
+        "size (lines changed)": auc([r.lines_changed for r in rows], labels, weights),
+        "churn": auc([r.churn for r in rows], labels, weights),
     }
-    for dim in dims:
-        scored = [(r.risk_by_dimension[dim], bad(r)) for r in rows if dim in r.risk_by_dimension]
-        aucs[dim] = auc([s for s, _ in scored], [y for _, y in scored])
-    deciles: list[tuple[int, int, int]] = []
-    risk_rows = sorted((r for r in rows if "risk" in r.risk_by_dimension),
-                       key=lambda r: (r.risk_by_dimension["risk"], r.sha))  # fmt: skip
-    for d in range(10):
-        part = risk_rows[d * len(risk_rows) // 10 : (d + 1) * len(risk_rows) // 10]
-        if part:
-            deciles.append((d + 1, len(part), sum(bad(r) for r in part)))
+    for dim in sorted({d for r in rows for d in r.risk_by_dimension}):
+        scored = [r for r in rows if dim in r.risk_by_dimension]
+        aucs[dim] = auc([r.risk_by_dimension[dim] for r in scored], [bad(r) for r in scored],
+                        [r.weight for r in scored])  # fmt: skip
     return Metrics(
-        prs=n, positives=positives, flagged=len(flagged), caught=caught, catch_rate=catch,
-        review_load=round(len(flagged) / n, 4) if n else 0.0,
-        precision=round(caught / len(flagged), 4) if flagged else None,
-        reviewed_per_catch=round(len(flagged) / caught, 2) if caught else None,
+        prs=len(rows), population=round(population, 1), positives=sum(labels),
+        flagged=len(flagged), caught=sum(bad(r) for r in flagged), catch_rate=catch,
+        review_load=_share(flagged_w, population) or 0.0,
+        precision=_share(caught_w, flagged_w),
+        reviewed_per_catch=round(flagged_w / caught_w, 2) if caught_w else None,
         size_catch_rate=size, churn_catch_rate=churn,
         lift_over_size=_diff(catch, size), lift_over_churn=_diff(catch, churn),
-        auc=aucs, risk_deciles=deciles,
+        auc=aucs, risk_deciles=_deciles(rows, bad),
     )  # fmt: skip
 
 
@@ -162,6 +205,34 @@ def _changes_code(repo: Path, outcome: Outcome) -> str | None:
     return parents[0] if any(p.endswith(CODE_SUFFIXES) for p in changed) else None
 
 
+def score_one(repo: Path, outcome: Outcome, parent: str, runs: int = 2,
+              only: list[str] | None = None, weight: float = 1.0,
+              name: str = "") -> Row:  # fmt: skip
+    """Score one merged PR as the gate would have, ``runs`` times (fingerprints must match)."""
+    cards = [scorecard.score(repo, parent, outcome.sha, only=only, use_merge_base=False)
+             for _ in range(max(runs, 1))]  # fmt: skip
+    prints = {c.fingerprint for c in cards}
+    if len(prints) > 1:
+        raise ReproducibilityError(f"{outcome.sha[:12]}: {len(prints)} different fingerprints")
+    card = cards[0]
+    files, lines, paths = _size(repo, parent, outcome.sha)
+    risk = {
+        d.id: (d.score if d.direction == "lower_is_better" else 100 - d.score)
+        for d in card.dimensions if d.score is not None
+    }  # fmt: skip
+    signals = {d.id: {s.id: {"raw": s.raw, "good": s.good, "bad": s.bad}
+                      for s in d.signals} for d in card.dimensions}  # fmt: skip
+    return Row(
+        sha=outcome.sha[:12], pr=outcome.pr, title=outcome.title, lines_changed=lines,
+        signals=signals, merged_at=outcome.merged_at, weight=weight, repo=name,
+        files_changed=files, churn=_churn(repo, parent, paths), gate=card.gate,
+        fingerprint=card.fingerprint, risk_by_dimension=risk, positive=outcome.positive,
+        positive_any=outcome.positive_any,
+        labels=[f"{lab.level} {lab.kind} by {lab.by} after {lab.days:g}d"
+                for lab in outcome.labels],
+    )  # fmt: skip
+
+
 def run(
     repo: Path,
     count: int,
@@ -172,7 +243,8 @@ def run(
     window_days: int = 180,
     progress: Callable[[str], None] | None = None,
 ) -> tuple[list[Row], Metrics]:
-    """Score the newest ``count`` merged code PRs whose outcome is known, newest first."""
+    """Score the newest ``count`` merged code PRs whose outcome is known, newest first.
+    (``forge.replay`` adds case-control sampling, resuming and parallel workers.)"""
     ledger = outcomes.label(repo, head, window_days=window_days)
     rows: list[Row] = []
     for outcome in reversed(ledger):
@@ -183,30 +255,10 @@ def run(
         parent = _changes_code(repo, outcome)
         if parent is None:
             continue
-        cards = [scorecard.score(repo, parent, outcome.sha, only=only, use_merge_base=False)
-                 for _ in range(max(runs, 1))]  # fmt: skip
-        prints = {c.fingerprint for c in cards}
-        if len(prints) > 1:
-            raise ReproducibilityError(f"{outcome.sha[:12]}: {len(prints)} different fingerprints")
-        card = cards[0]
-        files, lines, paths = _size(repo, parent, outcome.sha)
-        risk = {
-            d.id: (d.score if d.direction == "lower_is_better" else 100 - d.score)
-            for d in card.dimensions if d.score is not None
-        }  # fmt: skip
-        signals = {d.id: {s.id: {"raw": s.raw, "good": s.good, "bad": s.bad}
-                          for s in d.signals} for d in card.dimensions}  # fmt: skip
-        rows.append(Row(
-            sha=outcome.sha[:12], pr=outcome.pr, title=outcome.title, lines_changed=lines,
-            signals=signals, merged_at=outcome.merged_at,
-            files_changed=files, churn=_churn(repo, parent, paths), gate=card.gate,
-            fingerprint=card.fingerprint, risk_by_dimension=risk, positive=outcome.positive,
-            positive_any=outcome.positive_any,
-            labels=[f"{lab.level} {lab.kind} by {lab.by} after {lab.days:g}d"
-                    for lab in outcome.labels],
-        ))  # fmt: skip
+        rows.append(score_one(repo, outcome, parent, runs, only))
         if progress:
-            progress(f"{outcome.sha[:12]} {card.gate} {'positive' if outcome.positive else ''}")
+            progress(f"{outcome.sha[:12]} {rows[-1].gate} "
+                     f"{'positive' if outcome.positive else ''}")  # fmt: skip
     return rows, metrics(rows)
 
 
@@ -221,7 +273,7 @@ def _section(m: Metrics, heading: str) -> list[str]:
         "| Metric | Value |",
         "|---|---|",
         f"| Catch rate | {_pct(m.catch_rate)} ({m.caught} of {m.positives}) |",
-        f"| Review load | {_pct(m.review_load)} ({m.flagged} of {m.prs}) |",
+        f"| Review load | {_pct(m.review_load)} ({m.flagged} of {m.prs} replayed) |",
         f"| Precision | {_pct(m.precision)} |",
         f"| PRs reviewed per regression caught | {m.reviewed_per_catch or 'n/a'} |",
         f'| Catch rate of "flag the {m.flagged} largest PRs" | {_pct(m.size_catch_rate)} |',
@@ -247,10 +299,21 @@ def report(rows: list[Row], m: Metrics, title: str, m_any: Metrics | None = None
         f'{m.prs} merged PRs scored as the gate would have scored them. "Flagged" means '
         "REVIEW or BLOCK: sent to a person before merge.",
         "",
+        *(
+            [
+                f"Case-control replay: every labelled PR plus a sample of clean ones, weighted to "
+                f"stand for {m.population:g} merged PRs; rates and AUCs are weighted.",
+                "",
+            ]
+            if abs(m.population - m.prs) > 0.5
+            else []
+        ),
         *_section(m, "Headline: reverted or regression-linked (L1 + L2)"),
     ]
     if m_any is not None:
-        lines += _section(m_any, "Robustness: any label, including SZZ (L1 + L2 + L3)")
+        lines += _section(
+            m_any, "Robustness: any label, including SZZ and other medium-confidence labels"
+        )
     lines += [
         "## Labelled PRs",
         "",

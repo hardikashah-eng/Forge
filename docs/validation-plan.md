@@ -120,7 +120,9 @@ First pilot (pallets/click, the newest 40 code PRs with a known outcome, Risk, B
 - `forge calibrate <backtest.jsonl>...`: the section 4 fit, pooled over any number of repos. Rows are ordered by merge time and split 60 / 20 / 20. Per dimension, a logistic fit on the oldest 60% controls for PR size and keeps signal weights non-negative, so a signal that adds nothing beyond size ends at weight 0; proposed anchors are the 10th and 90th percentiles. The review threshold is chosen on the middle 20% within the review budget, and the newest 20% is scored once: AUC against size with a paired-bootstrap 95% interval, catch rate, review load and the go / no-go checks. It refuses to fit with fewer than 30 positives in the fit split (and 7 in the test split) and reports per-signal AUCs instead. The output is a proposal; adopting it means new spec versions in a reviewed PR. Backtest rows now carry every signal's raw value and the merge time for this.
 - Shadow mode on live repos with a *Disagree* link: see [shadow-mode.md](shadow-mode.md).
 
-Not built yet: resumable and parallel backtest runs, and the leakage test for Risk.
+- `forge replay --controls-per-positive N --jobs N`: the case-control, resumable, parallel replay ([proof-replay.md](proof-replay.md)).
+
+Not built yet: the leakage test for Risk.
 
 **Compute.** Static scoring takes about 20–60 s per PR, so 3,000 PRs is roughly 17–50 CPU-hours. That's a few hours on a 20-job Actions matrix. Test evidence takes about 5–10 minutes per PR across both trees, so the 300-PR sample is roughly 25–50 runner-hours.
 
