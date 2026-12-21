@@ -30,6 +30,7 @@ from pydantic import BaseModel, PrivateAttr
 from forge import backtest, outcomes
 from forge.backtest import Row
 from forge.outcomes import Outcome
+from forge.review_history import Review
 
 
 class Pick(BaseModel):
@@ -93,9 +94,9 @@ def case_control(eligible: list[tuple[Outcome, str]], per_positive: int,
 def plan(repo: Path, name: str, head: str = "HEAD", count: int = 200,
          window_days: int = 180, include_censored: bool = False,
          per_positive: int | None = None, seed: int = 20261219,
-         szz: bool = True) -> Plan:  # fmt: skip
+         szz: bool = True, reviews: dict[str, Review] | None = None) -> Plan:  # fmt: skip
     """Which PRs to score: the newest ``count``, or a case-control sample."""
-    ledger = outcomes.label(repo, head, window_days=window_days, szz=szz)
+    ledger = outcomes.label(repo, head, window_days=window_days, szz=szz, reviews=reviews)
     eligible = _eligible(repo, ledger, include_censored)
     if per_positive is None:
         picks = [Pick(sha=o.sha, parent=p, weight=1.0) for o, p in reversed(eligible)][:count]
