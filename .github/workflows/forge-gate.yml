@@ -209,17 +209,30 @@ jobs:
           score_status=$?
           set -e
           cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || true
-          if [ "$spec_status" -ne 0 ]; then
-            # a locked spec was edited: block regardless of the scores
+          # forge spec verify exits 0 (specs unchanged), 1 (a locked spec was edited) or
+          # 2 (it couldn't check, e.g. the base isn't in this checkout). Only 1 is about
+          # the PR; anything else is the gate's own setup, and blocks too.
+          case "$spec_status" in
+            0) blocked="" ;;
+            1) blocked="this PR edits a locked scoring spec." ;;
+            *) blocked="the gate could not check the locked scoring specs (forge spec verify exited ${spec_status}). This is a misconfiguration of the gate, not a finding about this PR."
+               echo "::error title=Forge gate misconfigured::forge spec verify exited ${spec_status}; see out/spec.txt" ;;
+          esac
+          if [ -n "$blocked" ]; then
+            # block regardless of the scores
             python - <<'PY'
           import json, pathlib
           p = pathlib.Path("out/scorecard.json")
-          card = json.loads(p.read_text())
-          card["gate"] = "block"
-          p.write_text(json.dumps(card))
+          try:
+              card = json.loads(p.read_text())
+          except (OSError, ValueError):
+              card = None  # no scorecard: the report job sets an error status
+          if isinstance(card, dict):
+              card["gate"] = "block"
+              p.write_text(json.dumps(card))
           PY
-            { echo; echo "**Blocked:** this PR edits a locked scoring spec."; echo;
-              echo '```'; cat out/spec.txt; echo '```'; } >> out/scorecard.md
+            { echo; echo "**Blocked:** ${blocked}"; echo;
+              echo '```'; cat out/spec.txt; echo '```'; } | tee -a out/scorecard.md >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$score_status"
 
@@ -256,10 +269,18 @@ jobs:
             url="https://x-access-token:${REGISTRY_TOKEN}@github.com/${REGISTRY}.git"
           fi
           git clone -q --depth 1 "$url" registry || fail "the agent registry ${REGISTRY} could not be reached"
-          forge registry verify --registry registry || fail "the agent registry failed verification"
+          # forge exits 1 for a "no" and 2 for bad input. The step runs under bash -e, so
+          # capture each status instead of letting a 1 end the step before agent.json is written.
+          status=0
+          forge registry verify --registry registry || status=$?
+          case "$status" in
+            0) ;;
+            1) fail "the agent registry failed verification" ;;
+            *) fail "the agent registry could not be read (forge registry verify exited ${status})" ;;
+          esac
+          status=0
           forge agent check --registry registry --login "$AUTHOR" \
-            ${version:+--version "$version"} --json > out/agent.json.tmp
-          status=$?
+            ${version:+--version "$version"} --json > out/agent.json.tmp || status=$?
           if [ "$status" -gt 1 ] || ! python -c 'import json,sys; json.load(open(sys.argv[1]))' out/agent.json.tmp; then
             fail "the agent registry check failed"
           fi
