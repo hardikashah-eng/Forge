@@ -54,7 +54,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 4. Risk-based auto-approval
 
-⬜ Off / dry run / approve / merge for PRs that pass every gate, come from an allowed author, and touch only low-criticality, unprotected paths; agreement with reviewers; automatic stop on reverts.
+🟡 Off by default. `dry_run` says on every scorecard whether Forge would approve and every reason it wouldn't; `approve` submits an approving review of the exact head commit, and a person merges. Only PASS PRs from allowed authors (onboarded agents by default) that touch only low-criticality, unprotected paths (CODEOWNERS included), under a size limit, with a reviewed risk profile ([docs/auto-approval.md](docs/auto-approval.md)). ⬜ Merge mode, the agreement report and the automatic stop on reverts.
 
 #### 5. Evidence adapters
 

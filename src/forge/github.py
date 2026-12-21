@@ -137,3 +137,14 @@ def current_review_verdict(entries: list[dict[str, Any]]) -> str | None:
         start = description.index(VERDICT_TAG) + len(VERDICT_TAG)
         return description[start : start + 12]
     return None
+
+
+def pr_files(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
+    """The PR's changed files (filename, previous_filename, additions, deletions)."""
+    return _paged(token, f"{_API}/repos/{repository}/pulls/{pr}/files")
+
+
+def approve(token: str, repository: str, pr: int, sha: str, body: str) -> None:
+    """Submit an approving review of exactly ``sha``."""
+    _request(token, "POST", f"{_API}/repos/{repository}/pulls/{pr}/reviews",
+             {"commit_id": sha, "event": "APPROVE", "body": body})  # fmt: skip

@@ -94,6 +94,38 @@ class DimensionPolicy(BaseModel):
     gates: dict[str, Any] = Field(default_factory=dict)
 
 
+DEFAULT_PROTECTED = [
+    ".github/**",
+    ".forge/**",
+    "CODEOWNERS",
+    "**/CODEOWNERS",
+    "spec/**",
+    "**/*.lock",
+    "**/Dockerfile",
+    "**/migrations/**",
+]
+
+
+class AutoApprovePolicy(BaseModel):
+    """Approve low-risk PRs without a person. Off unless a repo turns it on.
+
+    A PR qualifies only if every gate passes, its author is allowed (``authors``), a
+    reviewed risk profile exists and puts every changed path at or below
+    ``max_criticality``, it is at most ``max_lines`` changed lines, and no changed path is
+    protected (``protected_paths``, plus every path CODEOWNERS covers when
+    ``codeowners_protected``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["off", "dry_run", "approve"] = "off"
+    authors: Literal["onboarded_agents", "people", "anyone"] = "onboarded_agents"
+    max_criticality: float = 0.3
+    max_lines: int = 400
+    protected_paths: list[str] = Field(default_factory=lambda: list(DEFAULT_PROTECTED))
+    codeowners_protected: bool = True
+
+
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -102,6 +134,7 @@ class Policy(BaseModel):
     caps: Caps = Field(default_factory=Caps)
     repeats: Repeats = Field(default_factory=Repeats)
     dimensions: dict[str, DimensionPolicy] = Field(default_factory=dict)
+    auto_approve: AutoApprovePolicy = Field(default_factory=AutoApprovePolicy)
 
 
 class LoadedPolicy(BaseModel):
