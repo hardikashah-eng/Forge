@@ -17,14 +17,19 @@ _GATE_LABEL = {"pass": "✅ PASS", "review": "⚠️ REVIEW", "block": "⛔ BLOC
 _MAX_ROWS = 50
 
 
+def _cell(text: str) -> str:
+    """Text made safe for one Markdown table cell: a ``|`` ends a cell even inside backticks
+    in GitHub's tables, and a line break ends the row."""
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
 def _rows(findings: list[ScoredFinding]) -> list[str]:
     lines = ["| Points | Kind | Where | Code | Message |", "|---|---|---|---|---|"]
     for s in findings[:_MAX_ROWS]:
         f = s.finding
-        where = f"`{f.path}:{f.line}`" if f.line else f"`{f.path}`"
-        code = f"{f.code} ({f.rule_id})" if f.rule_id else f.code
-        message = f.message.replace("|", "\\|")
-        lines.append(f"| −{s.penalty} | {f.kind} | {where} | `{code}` | {message} |")
+        where = f"`{_cell(f.path)}:{f.line}`" if f.line else f"`{_cell(f.path)}`"
+        code = _cell(f"{f.code} ({f.rule_id})" if f.rule_id else f.code)
+        lines.append(f"| −{s.penalty} | {f.kind} | {where} | `{code}` | {_cell(f.message)} |")
     if len(findings) > _MAX_ROWS:
         lines.append(f"| | | | | …and {len(findings) - _MAX_ROWS} more |")
     return lines
@@ -140,8 +145,8 @@ def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
     if d.items:
         lines += ["", "| Signal | Where | What |", "|---|---|---|"]
         for item in d.items[:_MAX_ROWS]:
-            where = f"`{item.path}:{item.line}`" if item.line else f"`{item.path}`"
-            lines.append(f"| {item.signal} | {where} | {item.message.replace('|', '\\|')} |")
+            where = f"`{_cell(item.path)}:{item.line}`" if item.line else f"`{_cell(item.path)}`"
+            lines.append(f"| {item.signal} | {where} | {_cell(item.message)} |")
         if len(d.items) > _MAX_ROWS:
             lines.append(f"| | | …and {len(d.items) - _MAX_ROWS} more |")
     if d.spec_path:
@@ -165,7 +170,7 @@ def scorecard_markdown(card: Scorecard) -> str:
         why = "; ".join(d.reasons[:2]) or ("partial: " + d.incomplete[0] if d.incomplete else "")
         lines.append(
             f"| {d.title} | {score} | {_BETTER[d.direction]} | {_GATE_LABEL[d.gate]} "
-            f"| {why.replace('|', '\\|')} |"
+            f"| {_cell(why)} |"
         )
     for d in card.dimensions:
         lines += [
@@ -202,8 +207,8 @@ def advisory_markdown(reports: list[Path], limit: int = 30) -> str:
              f"{len(findings)}</summary>", "", "| Tool | Where | Rule | Finding |",
              "|---|---|---|---|"]  # fmt: skip
     for f in sorted(findings, key=lambda f: (f.path, f.start, f.rule))[:limit]:
-        message = f.message.replace("|", "\\|")
-        lines.append(f"| {f.tool} | `{f.path}:{f.start}` | {f.rule} | {message} |")
+        lines.append(f"| {_cell(f.tool)} | `{_cell(f.path)}:{f.start}` | {_cell(f.rule)} "
+                     f"| {_cell(f.message)} |")  # fmt: skip
     if len(findings) > limit:
         lines.append(f"| | | | …and {len(findings) - limit} more |")
     lines += [f"- could not read {p}" for p in problems]
