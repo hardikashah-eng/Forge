@@ -82,8 +82,26 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _require_tree(repo: Path, rev: str, role: str) -> None:
+    """Fail with an input error unless ``rev`` names a commit, tag or tree in ``repo``.
+
+    Without this, a ``--head`` that doesn't resolve (a typo, a ref the CI job never
+    fetched) makes every ``<head>:<path>`` lookup miss, so every locked spec reads as
+    deleted and the gate trips as if someone had removed them.
+    """
+    found = _git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}")
+    if found.returncode != 0:
+        raise SpecError(f"{role} revision {rev!r} does not resolve to a commit or tree in {repo}")
+
+
 def verify_immutable(repo: Path, base: str, head: str) -> list[str]:
-    """Return every spec file that exists at ``base`` and was edited or deleted at ``head``."""
+    """Return every spec file that exists at ``base`` and was edited or deleted at ``head``.
+
+    Raises ``SpecError`` when ``base`` or ``head`` doesn't resolve, so a bad revision is an
+    input error rather than a report that every spec was deleted.
+    """
+    _require_tree(repo, base, "base")
+    _require_tree(repo, head, "head")
     listing = _git(repo, "ls-tree", "-r", "--format=%(objectname) %(path)", base, "--", "spec")
     if listing.returncode != 0:
         raise SpecError(f"cannot list spec files at {base}: {listing.stderr.strip()}")
