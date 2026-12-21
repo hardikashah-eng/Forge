@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from forge import gitdiff
+
 Kind = str  # "ai", "human", "mixed" or "unknown", as in Agent Trace
 DEFAULT_NOTES = ("refs/notes/ai", "refs/notes/agent-trace")
 
@@ -216,7 +218,7 @@ def load_files(paths: Iterable[Path], sources: Sources | None = None) -> Sources
 
 def _added_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
-    diff = _git(repo, "diff", "--no-renames", "-U0", "--no-color", base, head)
+    diff = gitdiff.patch(repo, "--no-renames", "-U0", base, head)
     path = ""
     for line in diff.splitlines():
         if line.startswith("+++ "):
