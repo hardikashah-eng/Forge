@@ -224,6 +224,8 @@ Each dimension is aggregated on its own. Nothing is averaged across dimensions.
 | Scope | Recomputed on the union: lines added up, modules de-duplicated |
 | Maintainability, Reusability, Complexity, Readability | Average of the PR scores, weighted by changed lines |
 
+The set's verdict says whether it may merge; [`forge linked-merge`](linked-merge.md) holds every member's merge until all of them are approved, green and mergeable at the scored commits, so they merge together or not at all.
+
 ---
 
 ## 12. Calibrating the anchors
