@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import yaml
 
-from forge import globs
+from forge import codeowners, globs
 from forge.dimensions.risk import criticality
 from forge.policy import AutoApprovePolicy
 
@@ -42,25 +42,15 @@ def load_profile(root: Path) -> dict[str, Any] | None:
 
 
 def codeowners_patterns(root: Path) -> list[str]:
-    """CODEOWNERS paths as Forge globs (any owned path is protected)."""
-    for rel in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
+    """CODEOWNERS paths as Forge globs (any owned path is protected).
+
+    Reads the file GitHub uses: the first of ``.github/``, the root and ``docs/``.
+    """
+    for rel in codeowners.LOCATIONS:
         path = root / rel
         if path.is_file():
-            break
-    else:
-        return []
-    patterns: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line or len(line.split()) < 2:
-            continue
-        pattern = line.split()[0]
-        anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
-        pattern = pattern.strip("/")
-        if not anchored:
-            pattern = f"**/{pattern}"
-        patterns += [pattern, f"{pattern}/**"]
-    return patterns
+            return codeowners.globs(path.read_text(encoding="utf-8"))
+    return []
 
 
 def decide(

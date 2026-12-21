@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+# Where GitHub looks for CODEOWNERS, in its order; it uses the first file it finds.
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-file-location
+LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+
 
 def globs(text: str) -> list[str]:
     """Every owned path in a CODEOWNERS file, as globs that also cover a directory's files."""
