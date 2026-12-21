@@ -157,7 +157,7 @@ def _module(path: str, text: str) -> cm.Module | None:
     model.path = path
     model.src = text.encode()
     model.lines = text.splitlines()
-    model.tree = SimpleNamespace(root_node=_tree(text))
+    model.tree = cast(Any, SimpleNamespace(root_node=_tree(text)))
     return model.module()
 
 
