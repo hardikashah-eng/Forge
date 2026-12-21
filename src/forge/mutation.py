@@ -38,11 +38,11 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, globs, testrun
+from forge import __version__, covmap, testrun
 from forge.standards import Standards
 
 if TYPE_CHECKING:
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
 Outcome = Literal["killed", "survived", "timeout", "not_run"]
 Status = Literal["measured", "n/a", "none"]
+Selection = Literal["coverage", "full"]
 
 # Operators in priority order: when a line has more candidates than ``per_line`` allows,
 # the earliest operators win. Boundary and comparison changes come first because they are
@@ -104,6 +105,9 @@ class Mutant(BaseModel):
     replacement: str
     outcome: Outcome = "not_run"
     killed_by: list[str] = Field(default_factory=list)  # tests that failed on this mutant
+    # With a coverage map: how many tests ran (0: no test executes this line, so it can't
+    # be caught). None: the whole suite ran. Not part of the fingerprint.
+    tests_run: int | None = None
 
     @property
     def key(self) -> str:
@@ -138,12 +142,23 @@ class MutationEvidence(BaseModel):
     not_measured: list[str] = Field(default_factory=list)  # changed code in other languages
     seconds: float = 0
     mutant_timeout: int = 0
+    # How mutants ran: "coverage" (only the tests that execute each mutated line, from a
+    # per-test coverage map) or "full" (the whole suite), and why not "coverage". Like
+    # timings, not part of the fingerprint: both give the same verdicts.
+    test_selection: Selection = "full"
+    selection_reason: str | None = None
+    coverage_map: str | None = None  # fingerprint of the map used
     fingerprint: str = ""
 
     def seal(self) -> MutationEvidence:
-        """Return a copy with the fingerprint of its contents (timings excluded)."""
-        payload = self.model_dump(mode="json", exclude={"fingerprint", "seconds",
-                                                         "mutant_timeout"})  # fmt: skip
+        """Return a copy with the fingerprint of its contents (timings and how tests were
+        selected excluded)."""
+        exclude: Any = {
+            "fingerprint": True, "seconds": True, "mutant_timeout": True,
+            "test_selection": True, "selection_reason": True, "coverage_map": True,
+            "mutants": {"__all__": {"tests_run"}},
+        }  # fmt: skip
+        payload = self.model_dump(mode="json", exclude=exclude)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -332,27 +347,10 @@ def _compiles(source: str, path: str) -> bool:
 def targets(ctx: Context) -> tuple[dict[str, set[int]], list[str]]:
     """(changed Python source files -> their added or modified lines, other changed code).
 
-    Test files and test-runner config are never mutated: they are the oracle.
+    Test files and test-runner config are never mutated: they are the oracle. The selection
+    lives in covmap (which this module already imports) so the two don't import each other.
     """
-    out: dict[str, set[int]] = {}
-    other: list[str] = []
-    python = ctx.standards.get("python")
-    for path in ctx.changed:
-        language = ctx.language_of(path)
-        if language is None:
-            continue
-        if language != "python" or python is None:
-            other.append(path)
-            continue
-        if not path.endswith(".py") or globs.match_any(path, testrun.RUNNER_CONFIG):
-            continue
-        tests = python.tests
-        if globs.match_any(path, tests.paths) or globs.match_any(path, tests.trusted_paths()):
-            continue
-        added, _ = ctx.line_changes(path)
-        if added:
-            out[path] = added
-    return out, sorted(other)
+    return covmap.targets(ctx)
 
 
 def plan(head_tree: Path, changed: dict[str, set[int]], per_line: int) -> list[Mutant]:
@@ -379,18 +377,28 @@ class _Runner:
         self.tool, self.command = tool, command
         self.home = work / "home"
         self.runs = 0
+        self.report = work
 
-    def test(self, timeout: int | None = None) -> tuple[testrun.Run, bool]:
-        """Run the tests once; returns the run and whether it timed out."""
+    def test(
+        self, timeout: int | None = None, env: dict[str, str] | None = None
+    ) -> tuple[testrun.Run, bool]:
+        """Run the tests once; returns the run and whether it timed out.
+
+        ``env`` adds variables (the coverage plugin's), with ``{report}`` replaced by this
+        run's report directory, which is kept in ``self.report``.
+        """
         self.runs += 1
         report = self.work / f"report-{self.runs:04d}"
         report.mkdir()
         self.sandbox.own(report)
+        self.report = report
         run = testrun.Run(language="python", tree="head", tool=self.tool, commands=[],
                           isolation=self.sandbox.isolation, ran=False)  # fmt: skip
+        extra = {"PYTHONDONTWRITEBYTECODE": "1"}
+        extra.update({k: v.replace("{report}", str(report)) for k, v in (env or {}).items()})
         run.exit_code = self.sandbox.run(
             self.command.replace("{report}", str(report)), self.tree, self.home,
-            extra_env={"PYTHONDONTWRITEBYTECODE": "1"}, timeout=timeout,
+            extra_env=extra, timeout=timeout,
         )  # fmt: skip
         self.sandbox.reclaim(report)
         testrun.read_report(run, self.tool, report)
@@ -452,12 +460,18 @@ def run(
     budget: Budget | None = None,
     not_measured: list[str] | None = None,
     mutant_timeout: int | None = None,
+    selection: Selection = "coverage",
+    coverage_map: covmap.CoverageMap | None = None,
 ) -> MutationEvidence:
     """Mutate the changed lines and run the trusted tests once per mutant.
 
     ``changed`` maps changed Python source files to their added or modified lines.
     ``timeout`` bounds setup and the unmutated run; each mutant gets ``mutant_timeout``
     seconds (default: four times the unmutated run, at least 30).
+
+    With ``selection="coverage"`` each mutant runs only the tests that execute its line,
+    from ``coverage_map`` or, without one, from a map collected during the unmutated run.
+    When no usable map is available, the whole suite runs; the verdicts are the same.
     """
     budget = budget or Budget()
     started = time.monotonic()
@@ -481,11 +495,95 @@ def run(
             work.chmod(0o755)
         try:
             _run_all(evidence, base_tree, head_tree, standards, sandbox, work, budget,
-                     started, mutant_timeout)  # fmt: skip
+                     started, mutant_timeout, selection, coverage_map)  # fmt: skip
         finally:
             if sandbox_user:  # give the scratch space back so it can be removed
                 sandbox.reclaim(work)
     return _finish(evidence, started)
+
+
+# ── test selection from a coverage map ──────────────────────────────────────────────
+
+
+def function_body_lines(source: str) -> set[int]:
+    """Lines inside function bodies: they only run when the function is called.
+
+    Everything else (module and class bodies, ``def`` lines, decorators, default values)
+    runs on import, so a mutant there can affect any test.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
+            lines.update(range(node.body[0].lineno, (node.end_lineno or 0) + 1))
+    return lines
+
+
+class _Selector:
+    """Which tests a mutant needs, from a coverage map; None means the whole suite."""
+
+    def __init__(self, cmap: covmap.CoverageMap, tree: Path, mutants: list[Mutant]) -> None:
+        self.cmap = cmap
+        self.names = {t.node_id: t.name for t in cmap.tests}
+        self.spawned = {t.node_id for t in cmap.tests if t.spawned}
+        self.bodies = {
+            path: function_body_lines((tree / path).read_text(encoding="utf-8", errors="replace"))
+            for path in sorted({m.path for m in mutants})
+        }
+
+    def tests_for(self, mutant: Mutant) -> list[str] | None:
+        span = range(mutant.line, mutant.end_line + 1)
+        if not set(span) <= self.bodies.get(mutant.path, set()):
+            return None  # runs on import: any test may depend on it
+        if self.cmap.runs_outside_tests(mutant.path, span):
+            return None  # ran in a wide fixture or on import
+        # Tests that start another process always run: their child's lines aren't traced.
+        return sorted(set(self.cmap.covering(mutant.path, span)) | self.spawned)
+
+
+def _usable(cmap: covmap.CoverageMap | None, head: str, oracle: set[str]) -> str | None:
+    """Why a map can't select tests, or None when it can."""
+    if cmap is None:
+        return "no coverage map"
+    if cmap.head != head:
+        return f"the coverage map is for commit {cmap.head[:12]}, not this head"
+    if cmap.status != "measured":
+        return f"coverage map {cmap.status}: {cmap.reason}"
+    if cmap.spawned_outside_tests:
+        return "a process was started outside any test, so its lines can't be mapped"
+    missing = oracle - {t.name for t in cmap.tests}
+    if missing:
+        return f"{len(missing)} passing test(s) missing from the coverage map"
+    return None
+
+
+def _clean_run(
+    runner: _Runner,
+    evidence: MutationEvidence,
+    standards: Standards,
+    selection: Selection,
+    given: covmap.CoverageMap | None,
+) -> tuple[testrun.Run, covmap.CoverageMap | None]:
+    """The unmutated run, collecting a coverage map in it when one is wanted."""
+    if selection == "full" or given is not None:
+        clean, _ = runner.test()
+        return clean, given
+    plugin = covmap.install_plugin(runner.work)
+    out = Path("{report}") / "coverage.jsonl"
+    clean, _ = runner.test(env=covmap.plugin_env(plugin, out, root=runner.tree))
+    cmap = covmap.CoverageMap(base=evidence.base, head=evidence.head,
+                              policy_revision=evidence.policy_revision, status="n/a",
+                              isolation=evidence.isolation, tool=runner.tool,
+                              commands=evidence.commands)  # fmt: skip
+    _, session = covmap.read_records(runner.report / out.name)
+    covmap.fill(cmap, runner.report / out.name, clean, runner.tree, standards,
+                runner.sandbox.timeout)  # fmt: skip
+    if not clean.ran and session is None and clean.exit_code != 124:
+        clean, _ = runner.test()  # the plugin may be what broke the run: once without it
+    return clean, cmap.seal()
 
 
 def _run_all(
@@ -498,6 +596,8 @@ def _run_all(
     budget: Budget,
     started: float,
     mutant_timeout: int | None,
+    selection: Selection = "full",
+    given: covmap.CoverageMap | None = None,
 ) -> None:
     tree = work / "tree"
     testrun.prepare(base_tree, head_tree, tree, standards)
@@ -519,8 +619,11 @@ def _run_all(
         if code != 0:
             evidence.reason = f"setup failed ({code}): {step}"
             return
+    if tool != "pytest" and selection == "coverage":
+        selection = "full"
+        evidence.selection_reason = f"test selection needs pytest; the test runner is {tool}"
     clean_started = time.monotonic()
-    clean, _ = runner.test()
+    clean, cmap = _clean_run(runner, evidence, standards, selection, given)
     oracle = _passed(clean)
     if not clean.ran or not oracle:
         evidence.reason = "no test passed on the unmutated head, so nothing can catch a mutant"
@@ -528,19 +631,40 @@ def _run_all(
     evidence.oracle_tests = sorted(oracle)
     per_mutant = mutant_timeout or max(30, int((time.monotonic() - clean_started) * 4) + 10)
     evidence.mutant_timeout = per_mutant
+    selector: _Selector | None = None
+    if selection == "coverage":
+        why = _usable(cmap, evidence.head, oracle)
+        if why is None and cmap is not None:
+            selector = _Selector(cmap, tree, evidence.mutants)
+            evidence.test_selection, evidence.coverage_map = "coverage", cmap.fingerprint
+        evidence.selection_reason = why
+    plugin = covmap.install_plugin(work) if selector is not None else None
     originals = {m.path: (tree / m.path).read_bytes() for m in evidence.mutants}
     for index, mutant in enumerate(evidence.mutants):
         if time.monotonic() - started > budget.max_seconds:
             evidence.reason = (f"stopped at the {budget.max_seconds}s safety cap after "
                                f"{index} of {len(evidence.mutants)} mutants")  # fmt: skip
             return
+        chosen = selector.tests_for(mutant) if selector is not None else None
+        judged = oracle
+        env: dict[str, str] | None = None
+        if chosen is not None and selector is not None and plugin is not None:
+            judged = oracle & {selector.names[n] for n in chosen}
+            mutant.tests_run = len(chosen) if judged else 0
+            if not judged:  # no passing test executes this line: nothing can catch it
+                mutant.outcome = "survived"
+                continue
+            picks = covmap.write_selection(work / f"select-{index:04d}.json", chosen)
+            env = covmap.plugin_env(plugin, Path("{report}") / "selection.jsonl", select=picks)
         source = originals[mutant.path].decode("utf-8", errors="replace")
         runner.write(mutant.path, apply(source, mutant).encode("utf-8"))
         try:
-            result, timed_out = runner.test(per_mutant)
+            result, timed_out = runner.test(per_mutant, env=env)
         finally:
             runner.write(mutant.path, originals[mutant.path])
-        _judge(mutant, result, timed_out, oracle)
+        if env is not None and not _selection_applied(runner.report):
+            judged, mutant.tests_run = oracle, None  # the plugin didn't load: a full run
+        _judge(mutant, result, timed_out, judged)
     evidence.status = "measured"
     added = set(testrun.trusted_tests(head_tree, standards))
     added -= set(testrun.trusted_tests(base_tree, standards))
@@ -549,12 +673,19 @@ def _run_all(
     evidence.new_tests_killing_nothing = sorted(set(evidence.new_tests) - killers)
 
 
+def _selection_applied(report: Path) -> bool:
+    _, session = covmap.read_records(report / "selection.jsonl")
+    return session is not None and session.get("selected") is not None
+
+
 def collect(
     ctx: Context,
     sandbox_user: str | None = None,
     timeout: int = 1800,
     budget: Budget | None = None,
     mutant_timeout: int | None = None,
+    selection: Selection = "coverage",
+    coverage_map: covmap.CoverageMap | None = None,
 ) -> MutationEvidence:
     """Mutation evidence for the PR a scoring context describes."""
     changed, other = targets(ctx)
@@ -562,6 +693,7 @@ def collect(
         ctx.base_tree, ctx.head_tree, ctx.standards["python"], changed,
         (ctx.compare_sha, ctx.head_sha, ctx.policy_sha), sandbox_user=sandbox_user,
         timeout=timeout, budget=budget, not_measured=other, mutant_timeout=mutant_timeout,
+        selection=selection, coverage_map=coverage_map,
     )  # fmt: skip
 
 
@@ -600,13 +732,17 @@ def markdown(evidence: MutationEvidence, head: str | None = None, limit: int = 2
     lines.append(f"**{summary(evidence)}**")
     if evidence.isolation == "none" and evidence.status == "measured":
         lines.append("_Ran without the sandbox user: treat as a local preview._")
+    if evidence.test_selection == "coverage" and evidence.status == "measured":
+        lines.append("_Each mutant ran only the tests that execute its line "
+                     "(per-test coverage map)._")  # fmt: skip
     survivors = evidence.surviving()
     if survivors:
         lines += ["", "<details><summary>Mutants no test caught: "
                   f"{len(survivors)}</summary>", "", "| Where | Change |", "|---|---|"]  # fmt: skip
         for m in survivors[:limit]:
             change = f"`{m.original}` → `{m.replacement}`".replace("|", "\\|")
-            lines.append(f"| `{m.path}:{m.line}` | {change} ({m.operator}) |")
+            unrun = "; no test executes this line" if m.tests_run == 0 else ""
+            lines.append(f"| `{m.path}:{m.line}` | {change} ({m.operator}{unrun}) |")
         if len(survivors) > limit:
             lines.append(f"| | …and {len(survivors) - limit} more |")
         lines += ["", "</details>"]

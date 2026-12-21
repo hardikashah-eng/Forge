@@ -45,6 +45,20 @@ The same way `forge tests run` does ([trust-model.md](trust-model.md#trusted-tes
 
 New tests the PR adds that pass but catch **no** mutant are listed: a test that catches nothing on the changed lines isn't evidence for them (the [anti-gaming](trust-model.md) row for meaningless tests).
 
+## Test selection
+
+By default (`--test-selection coverage`) the unmutated run also collects a [per-test coverage map](coverage-map.md), and each mutant runs against only the tests that can notice it:
+
+| The mutated line | Tests run |
+|---|---|
+| inside a function body, executed by some tests | those tests, plus every test that starts another process |
+| inside a function body, executed by no passing test | none: the mutant survives without a run (shown as "no test executes this line") |
+| outside function bodies (module or class code, `def` lines, decorators, defaults), or executed on import or in a fixture wider than one test | the whole suite |
+
+A map from `forge coverage-map` for the same head can be passed with `--coverage-map`. The whole suite runs for every mutant when the map is missing or `n/a`, is for another head, misses a test that passed, or saw a process started outside any test; `selection_reason` in the evidence says why. `--test-selection full` turns selection off.
+
+Selection only skips runs that can't change a verdict (barring order-dependent tests, see [Limits](#limits)), so the verdicts, and the evidence's fingerprint, are the same either way (`test_mutate_with_the_map_gives_the_same_verdicts_as_the_whole_suite`). How tests were picked (`test_selection`, `selection_reason`, `coverage_map` and each mutant's `tests_run`) is recorded but left out of the fingerprint, like timings.
+
 ## Budget and n/a
 
 | Setting | Default | Over it |
@@ -66,6 +80,6 @@ A survivor is a question, not a verdict. Either a test is missing (e.g. no test 
 ## Limits
 
 - Python and pytest only, for now.
-- The whole trusted suite runs per mutant. Per-test coverage (FRG-06a) will let each mutant run only the tests that execute its line.
+- With test selection, a test that fails only because another test left state behind isn't linked to the mutated line, so a mutant it alone would catch can survive. `--test-selection full` rules this out.
 - Product code must be imported from the working tree (the default setup's editable install does this). A setup that installs a copy elsewhere would make every mutant survive.
 - A flaky test that fails on a mutant run counts as a kill.
