@@ -14,6 +14,7 @@ from forge import (
     commands,
     compliance,
     github,
+    netiso,
     platform_post,
     report,
     scorecard,
@@ -130,6 +131,32 @@ def _parser() -> argparse.ArgumentParser:
     run_p.add_argument("--sandbox-user", help="run everything as this unprivileged user")
     run_p.add_argument("--language", action="append", help="only these languages")
     run_p.add_argument("--timeout", type=int, default=1800, help="seconds per command")
+    run_p.add_argument(
+        "--network",
+        choices=["isolated", "open"],
+        default="isolated",
+        help="isolated (default): the tests run with no network; open: the old behaviour",
+    )
+    run_p.add_argument(
+        "--setup-network",
+        choices=["allowlist", "none", "open"],
+        default="allowlist",
+        help="setup's network: package indexes only (default), none, or open",
+    )
+    run_p.add_argument(
+        "--setup-allow-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="another host setup may reach on port 443 (*.example.com: its subdomains)",
+    )
+    run_p.add_argument(
+        "--network-fallback",
+        choices=["auto", "refuse", "warn"],
+        default="auto",
+        help="with no namespace: refuse, or run as untrusted evidence (warn); "
+        "auto refuses with --sandbox-user and warns without",
+    )
 
     post = sub.add_parser(
         "post",
@@ -301,6 +328,16 @@ def _evidence(args: argparse.Namespace) -> testrun.Evidence | None:
     return testrun.load(path) if path else None
 
 
+def _network_policy(args: argparse.Namespace) -> netiso.NetworkPolicy:
+    """The sandbox's network policy from ``forge tests run``'s options."""
+    return netiso.NetworkPolicy(
+        tests="none" if args.network == "isolated" else "open",
+        setup=args.setup_network,
+        extra_hosts=args.setup_allow_host,
+        fallback=args.network_fallback,
+    )
+
+
 def _tests_run(args: argparse.Namespace) -> int:
     if not args.allow_exec:
         print("forge: tests run the PR's code; pass --allow-exec (in a sandbox job)",
@@ -320,12 +357,15 @@ def _tests_run(args: argparse.Namespace) -> int:
             (ctx.compare_sha, ctx.head_sha, ctx.policy_sha),
             sandbox_user=args.sandbox_user,
             timeout=args.timeout,
+            network=_network_policy(args),
         )
     args.out.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
     for run in evidence.runs:
         counts = {o: sum(1 for r in run.results if r.outcome == o) for o in ("passed", "failed")}
         state = "ran" if run.ran else f"did not run: {run.error}"
-        print(f"forge: {run.language} {run.tree}: {state}; {counts}", file=sys.stderr)
+        box = run.sandbox
+        net = f"; network: tests {box.tests_network} ({box.method})" if box else ""
+        print(f"forge: {run.language} {run.tree}: {state}; {counts}{net}", file=sys.stderr)
     return 0
 
 
