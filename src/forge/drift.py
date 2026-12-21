@@ -10,7 +10,9 @@ was last changed. It reports four kinds of finding:
   it touched files the profile rates below ``REVERT_FLOOR``;
 - **cooled**: the history scores it at least ``threshold`` below the profile. Reported only;
   history can't see why someone rated code as critical, so drift never proposes lowering;
-- **stale**: a rule that matches no file any more.
+- **stale**: a rule that matches no file any more. Every tracked file counts, not only the
+  code files the draft scores: Risk applies the profile to schema, CI and build files too
+  (``.sql``, ``.proto``, ``migrations/``, ``.github/``), so a rule for them is live.
 
 The result is a *proposal*: the live profile with hot spots and reverted files raised and
 stale rules marked, every change ``status: proposed`` with its evidence. Like
@@ -124,10 +126,17 @@ def _reverted(repo: Path, rev: str, live: dict[str, Any], since: int,
                     reason="; ".join(why)) for p, why in sorted(hits.items())]  # fmt: skip
 
 
+def _tracked(repo: Path, rev: str) -> list[str]:
+    """Every file in the tree at ``rev``, as git stores its name (NUL-separated, unquoted)."""
+    listing = gitutil.run_git(repo, "ls-tree", "-r", "-z", "--name-only", rev)
+    return [p for p in listing.split("\0") if p]
+
+
 def _stale(live: dict[str, Any], files: list[str]) -> list[Finding]:
+    """Rules that match none of ``files`` (every tracked file at the revision)."""
     rules = [r for r in live.get("rules") or [] if not _covered(str(r.get("path")), files)]
     return [Finding(kind="stale", path=str(r.get("path")), live=float(r.get("score", 0)),
-                    proposed=None, reason="matches no code file at this revision")
+                    proposed=None, reason="matches no file at this revision")
             for r in rules]  # fmt: skip
 
 
@@ -161,7 +170,8 @@ def detect(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2
     files = [f.path for f in scan.files]
     since = _changed_at(repo, rev) if since is None else since
     findings = (_compare(live, profiling.propose(scan), files, threshold)
-                + _reverted(repo, rev, live, since, set(files)) + _stale(live, files))  # fmt: skip
+                + _reverted(repo, rev, live, since, set(files))
+                + _stale(live, _tracked(repo, scan.revision)))  # fmt: skip
     return Drift(revision=scan.revision, since=since, threshold=threshold, findings=findings,
                  profile=_apply(live, findings, scan.revision))  # fmt: skip
 
