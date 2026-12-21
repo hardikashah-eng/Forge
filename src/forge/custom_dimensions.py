@@ -89,6 +89,10 @@ class Measured(BaseModel):
     value: float | None = None
     findings: list[Item] = Field(default_factory=list)
     note: str = ""
+    # For penalty scoring: how many violations this is. None means ``value`` is the count,
+    # as for lines, files or commits. A collector whose value is good when high (a share
+    # traced, a required file present) counts its violations here instead.
+    violations: int | None = None
 
 
 def load(policy_tree: Path) -> tuple[list[Loaded], list[str]]:
@@ -171,17 +175,21 @@ def _requirement_ids(ctx: Context, units: list[str], params: dict[str, Any]) -> 
     if "commits" in sources:
         log = ctx.git("log", "--format=%B", f"{ctx.compare_sha}..{ctx.head_sha}")
         if pattern.search(log):
-            return Measured(value=1.0, note=note)
-    traced = 0
+            return Measured(value=1.0, note=note, violations=0)
+    untraced: list[Item] = []
     for path in units:
         text = ctx.read("head", path) or ""
         lines = text.splitlines()
         added = ctx.line_changes(path)[0]
-        if "code_comments" in sources and any(
+        cited = "code_comments" in sources and any(
             pattern.search(lines[n - 1]) for n in added if 0 < n <= len(lines)
-        ):
-            traced += 1
-    return Measured(value=traced / len(units), note=note)
+        )
+        if not cited:
+            untraced.append(Item(signal="requirement_ids", path=path,
+                                 message="not traced to a requirement"))  # fmt: skip
+    traced = len(units) - len(untraced)
+    return Measured(value=traced / len(units), findings=untraced, note=note,
+                    violations=len(untraced))  # fmt: skip
 
 
 def _file_present(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
@@ -192,10 +200,13 @@ def _file_present(ctx: Context, units: list[str], params: dict[str, Any]) -> Mea
         profile = _profile(ctx)
         units = [p for p in units if criticality(profile, p) >= float(floor)]
     if not units:
-        return Measured(value=1.0, note="not required by this change")
+        return Measured(value=1.0, note="not required by this change", violations=0)
     wanted = [str(p) for p in params.get("require_changed") or []]
-    done = any(globs.match_any(p, wanted) for p in ctx.changed)
-    return Measured(value=1.0 if done else 0.0)
+    if any(globs.match_any(p, wanted) for p in ctx.changed):
+        return Measured(value=1.0, violations=0)
+    needed = ", ".join(wanted) or "a required file"
+    missing = Item(signal="file_present", path=units[0], message=f"needs a change to {needed}")
+    return Measured(value=0.0, findings=[missing], violations=1)
 
 
 def _pattern(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
@@ -208,7 +219,7 @@ def _pattern(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured
         for n in sorted(ctx.line_changes(path)[0]):
             if 0 < n <= len(lines) and pattern.search(lines[n - 1]):
                 findings.append(Item(signal="pattern", path=path, line=n, message=message))
-    return Measured(value=float(len(findings)), findings=findings)
+    return Measured(value=float(len(findings)), findings=findings, violations=len(findings))
 
 
 COLLECTORS: dict[str, Collector] = {
@@ -274,16 +285,19 @@ def score(ctx: Context, loaded: Loaded) -> DimensionResult:
 
 
 def _penalty(measured: list[tuple[SignalSpec, Measured]], result: DimensionResult) -> None:
-    """100 minus points: each finding costs its signal's ``params.points`` (default 10)."""
+    """100 minus points: each violation costs its signal's ``params.points`` (default 10).
+    A violation is a finding, a missing required file or an untraced unit; for a count
+    (lines, files, commits) each one is a violation. The signal shows what it cost."""
     lost = Fraction(0)
     for s, m in measured:
         if m.value is None:
             result.score = None
             return
         points = Fraction(str(s.params.get("points", 10)))
-        lost += points * len(m.findings) if m.findings else points * Fraction(str(m.value))
+        count = Fraction(m.violations) if m.violations is not None else Fraction(str(m.value))
+        lost += points * count
         result.items += m.findings
-        cost = float(-points * len(m.findings))
+        cost = float(-points * count)
         result.signals.append(Signal(id=s.id, label=s.label or s.id, raw=m.value, good=0,
                                      bad=1, weight=0, points=cost))  # fmt: skip
     result.score = max(0, round_half_up(Fraction(100) - lost))
