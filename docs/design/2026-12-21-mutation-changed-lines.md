@@ -126,7 +126,7 @@ The validation criterion says "on a real PR". The tests use real git history and
 ## Follow-ups
 
 1. **Wire it into the gate workflow** as a step of the sandboxed tests job, passing `mutation.json` to the score job like the test evidence. Needs a change to `forge-gate.yml` with a `Forge-Test-Change:` trailer and owner review; left out of this PR.
-2. **FRG-06a** per-test coverage map: run only the tests that execute a mutant's line, skip mutants on unexecuted lines (report them as "not covered" instead of survived).
+2. **FRG-06a** per-test coverage map: run only the tests that execute a mutant's line, skip mutants on unexecuted lines (report them as "not covered" instead of survived). *Built:* [2026-12-21-per-test-coverage-map.md](2026-12-21-per-test-coverage-map.md). Mutants no passing test executes still count as survived (so the verdicts match a full run) and are marked "no test executes this line".
 3. **FRG-06f** fluff confidence from `MutationEvidence.score` and the executed-line ratio.
 4. **Calibration evidence.** Add the changed-line mutation score as a column in `forge replay` rows so the proof can test whether low scores predict reverts or fix-forwards. Only if it beats PR size there would a locked spec (e.g. a `test-strength` signal) be proposed, in its own PR.
 5. Confirmation run for the oracle (drop flaky tests), incremental reuse of verdicts across pushes, and more languages (Go and TypeScript next).

@@ -70,7 +70,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 8. Anti-gaming depth
 
-🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. Custom dimensions: reviewed YAML files in `.forge/dimensions/`, read from the target branch, scored with `weighted` or `penalty` methods by built-in collectors (`profile_criticality`, `diff_stats`, `history`, `requirement_ids`, `file_present`, `pattern`); `forge dimensions check` validates them ([docs/dimensions.md](docs/dimensions.md)). Mutation testing on changed Python lines: `forge mutate` (MCP `mutation_report`) runs the trusted tests once per mutant, reports a changed-line mutation score, the mutants no test caught and new tests that catch none; `forge score --mutation-evidence` shows it, never scored or gated ([docs/mutation-testing.md](docs/mutation-testing.md)). ⬜ Mutation testing in the gate's sandbox job and for other languages; the remaining collectors (`coverage`, `rule_pack`, `reviewers`, `command`…); the fluff measure in [docs/design/fluff.md](docs/design/fluff.md).
+🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. Custom dimensions: reviewed YAML files in `.forge/dimensions/`, read from the target branch, scored with `weighted` or `penalty` methods by built-in collectors (`profile_criticality`, `diff_stats`, `history`, `requirement_ids`, `file_present`, `pattern`); `forge dimensions check` validates them ([docs/dimensions.md](docs/dimensions.md)). Mutation testing on changed Python lines: `forge mutate` (MCP `mutation_report`) runs the trusted tests once per mutant, reports a changed-line mutation score, the mutants no test caught and new tests that catch none; `forge score --mutation-evidence` shows it, never scored or gated ([docs/mutation-testing.md](docs/mutation-testing.md)). Per-test coverage map: `forge coverage-map` (MCP `coverage_map`) records which repo lines each pytest test executes, sealed and identical from run to run, and `forge mutate` uses it to run each mutant against only the tests that execute its line, with the same verdicts ([docs/coverage-map.md](docs/coverage-map.md)). ⬜ Mutation testing in the gate's sandbox job and for other languages; the remaining collectors (`coverage`, `rule_pack`, `reviewers`, `command`…); the fluff measure in [docs/design/fluff.md](docs/design/fluff.md).
 
 #### 9. Cross-repo enforcement and dashboard
 
@@ -408,6 +408,7 @@ One tool per row, in alphabetical order:
 | `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
 | `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |
 | `compare_agents` | Agents side by side: qualification results, tokens, cost, time and track record |
+| `coverage_map` | Which lines each Python test executes, and the changed lines no test executes; shown, never scored ([docs/coverage-map.md](docs/coverage-map.md)) |
 | `detect_drift` | Where the reviewed risk profile no longer fits: hot spots, reverts, stale rules, with a proposal |
 | `explain_score` | Why a dimension scored what it did, signal by signal |
 | `get_formula` | A dimension's locked 0–100 formula |
