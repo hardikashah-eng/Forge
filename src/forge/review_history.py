@@ -23,6 +23,8 @@ MIN_ROUNDS = 2  # reviewed at two or more head commits: a reviewer looked again 
 
 
 class Review(BaseModel):
+    """One merged PR's review history: was it sent back before it merged?"""
+
     sha: str  # the PR's merge commit on the default branch
     pr: int
     changes_requested: bool
@@ -64,6 +66,7 @@ def fetch_github(token: str, repository: str, limit: int = 1000) -> list[Review]
 
 
 def save(records: list[Review], path: Path) -> None:
+    """Write one JSON line per PR, ordered by merge commit."""
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = sorted(records, key=lambda r: r.sha)
     path.write_text("".join(r.model_dump_json() + "\n" for r in ordered), encoding="utf-8")
@@ -77,3 +80,8 @@ def load(path: Path) -> dict[str, Review]:
             record = Review.model_validate(json.loads(line))
             out[record.sha] = record
     return out
+
+
+def load_optional(path: Path | None) -> dict[str, Review] | None:
+    """``load``, or None when no review history was given (R1 is then never set)."""
+    return load(path) if path else None

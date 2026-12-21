@@ -8,8 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, replay
-from forge.commands.review_history import add_review_option, load_option
+from forge import backtest, replay, review_history
+from forge.commands.ci_history import add_review_option
 from forge.commands.validate import _checkout
 
 
@@ -48,7 +48,7 @@ def run(args: argparse.Namespace) -> int | None:
         try:
             p = replay.plan(repo, name, args.head, args.count, args.window_days,
                             args.include_censored, per, args.seed, szz=not args.no_szz,
-                            reviews=load_option(args))  # fmt: skip
+                            reviews=review_history.load_optional(args.review_history))  # fmt: skip
             i, n = (int(x) for x in args.shard.split("/"))
             rows = replay.run(repo, p, args.out, args.runs, args.only, args.jobs,
                               progress=lambda line: print(line, file=sys.stderr),

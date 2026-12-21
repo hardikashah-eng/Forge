@@ -1,4 +1,5 @@
-"""``forge ci-history``: fetch default-branch CI results for the L4 outcome label."""
+"""``forge ci-history`` and ``forge review-history``: fetch the GitHub history that the
+L4 (broke main) and R1 (sent back in review) outcome labels read."""
 
 from __future__ import annotations
 
@@ -8,17 +9,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import ci_history
+from forge import ci_history, review_history
 
 
 def add_parsers(sub: Any) -> None:
-    """Register ``forge ci-history``."""
-    p = sub.add_parser("ci-history", help="Fetch CI results on the default branch (for L4)")
-    p.add_argument("repository", help="owner/name on GitHub")
-    p.add_argument("--branch", default="main")
-    p.add_argument("--workflow", help="only this workflow (by name); default: all")
-    p.add_argument("--pages", type=int, default=30, help="pages of 100 runs to read")
-    p.add_argument("--out", type=Path, default=Path("ci-history.jsonl"))
+    """Register ``forge ci-history`` and ``forge review-history``."""
+    ci = sub.add_parser("ci-history", help="Fetch CI results on the default branch (for L4)")
+    ci.add_argument("--branch", default="main")
+    ci.add_argument("--workflow", help="only this workflow (by name); default: all")
+    ci.add_argument("--pages", type=int, default=30, help="pages of 100 runs to read")
+    rv = sub.add_parser("review-history", help="Fetch merged PRs' reviews (for the R1 label)")
+    rv.add_argument("--limit", type=int, default=1000, help="most recently updated merged PRs")
+    for p, name in ((ci, "ci-history"), (rv, "review-history")):
+        p.add_argument("repository", help="owner/name on GitHub")
+        p.add_argument("--out", type=Path, default=Path(f"{name}.jsonl"))
 
 
 def add_outcome_options(parser: argparse.ArgumentParser) -> None:
@@ -27,20 +31,32 @@ def add_outcome_options(parser: argparse.ArgumentParser) -> None:
                         help="file from `forge ci-history`; adds L4 broke-main labels")  # fmt: skip
     parser.add_argument("--fixed-forward-days", type=int, default=7,
                         help="fix window for the fixed-forward label (0: off)")  # fmt: skip
+    add_review_option(parser)
+
+
+def add_review_option(parser: argparse.ArgumentParser) -> None:
+    """``--review-history`` for commands that label outcomes."""
+    parser.add_argument("--review-history", type=Path,
+                        help="file from `forge review-history`; adds R1 labels")  # fmt: skip
 
 
 def run(args: argparse.Namespace) -> int | None:
-    """Run ``forge ci-history``; None for other commands."""
-    if args.command != "ci-history":
+    """Run ``forge ci-history`` or ``forge review-history``; None for other commands."""
+    if args.command not in ("ci-history", "review-history"):
         return None
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
-        print("forge: set GITHUB_TOKEN to read Actions runs", file=sys.stderr)
+        print(f"forge: set GITHUB_TOKEN to read the {args.command}", file=sys.stderr)
         return 2
-    results = ci_history.fetch_github(token, args.repository, args.branch, args.pages,
-                                      args.workflow)  # fmt: skip
-    ci_history.save(results, args.out)
-    failed = sum(v == "failure" for v in results.values())
-    print(f"forge: {len(results)} commits ({failed} failed) written to {args.out}",
-          file=sys.stderr)  # fmt: skip
+    if args.command == "ci-history":
+        results = ci_history.fetch_github(token, args.repository, args.branch, args.pages,
+                                          args.workflow)  # fmt: skip
+        ci_history.save(results, args.out)
+        flagged = sum(v == "failure" for v in results.values())
+        what = f"{len(results)} commits ({flagged} failed)"
+    else:
+        records = review_history.fetch_github(token, args.repository, args.limit)
+        review_history.save(records, args.out)
+        what = f"{len(records)} merged PRs ({sum(r.sent_back for r in records)} sent back)"
+    print(f"forge: {what} written to {args.out}", file=sys.stderr)
     return 0

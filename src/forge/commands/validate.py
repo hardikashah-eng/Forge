@@ -10,9 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, ci_history, outcomes
+from forge import backtest, ci_history, outcomes, review_history
 from forge.commands.ci_history import add_outcome_options
-from forge.commands.review_history import add_review_option, load_option
 
 
 def add_parsers(sub: Any) -> None:
@@ -26,7 +25,6 @@ def add_parsers(sub: Any) -> None:
     out.add_argument("--no-szz", action="store_true", help="skip blame-based SZZ (faster)")
     out.add_argument("--positives", action="store_true", help="only print labelled PRs")
     add_outcome_options(out)
-    add_review_option(out)
 
     bt = sub.add_parser(
         "backtest", help="Score merged PRs as the gate would have, against what happened after"
@@ -57,9 +55,10 @@ def run(args: argparse.Namespace) -> int | None:
         repo = _checkout(args.repo, Path(tmp))
         if args.command == "outcomes":
             ci = ci_history.load(args.ci_history) if args.ci_history else None
+            reviews = review_history.load_optional(args.review_history)
             ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz,
                                     fixed_forward_days=args.fixed_forward_days, ci=ci,
-                                    reviews=load_option(args))  # fmt: skip
+                                    reviews=reviews)  # fmt: skip
             for outcome in ledger:
                 if args.positives and not outcome.labels:
                     continue

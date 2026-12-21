@@ -153,11 +153,7 @@ def markdown(p: Proof, title: str = "Forge proof report") -> str:
         f"A dimension gates only if it is measured on at least {MIN_POSITIVES} positives, its "
         f"AUC beats PR size's by at least {MIN_LIFT}, and the 95% interval of that lift is "
         "above zero; otherwise it is informational.", "",
-        "| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | Verdict | Why |",
-        "|---|---|---|---|---|---|---|---|---|",
-        *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
-          f"{_f(d.lift)} | {_f(d.lift_ci)} | {d.verdict} | {d.reason} |"
-          for d in p.dimensions], "",
+        *_table(p.dimensions, "Verdict | Why", lambda d: f"{d.verdict} | {d.reason}"), "",
         "## Per repository", "",
         "| Repository | PRs replayed | Stand for | Positives | Catch rate | Review load "
         "| Risk AUC | Size AUC |", "|---|---|---|---|---|---|---|---|",
@@ -171,6 +167,15 @@ def markdown(p: Proof, title: str = "Forge proof report") -> str:
     return "\n".join(lines)
 
 
+def _table(dims: list[DimensionVerdict], last: str,
+           cells: Callable[[DimensionVerdict], str]) -> list[str]:  # fmt: skip
+    """Each dimension's AUC against PR size, with ``last`` columns filled by ``cells``."""
+    head = f"| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | {last} |"
+    return [head, "|---" * head.count(" | ") + "|---|",
+            *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
+              f"{_f(d.lift)} | {_f(d.lift_ci)} | {cells(d)} |" for d in dims]]  # fmt: skip
+
+
 def _review_section(p: Proof) -> list[str]:
     """The same check against R1 (sent back in review), never a verdict that gates."""
     if not p.review_dimensions:
@@ -180,11 +185,7 @@ def _review_section(p: Proof) -> list[str]:
         "PRs where a reviewer requested changes or reviewed again after a push. Far more common "
         "than reverts, but a different question: whether review found something, not whether "
         "the PR later broke. Shown for comparison; it never changes a verdict above.", "",
-        "| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | Would be |",
-        "|---|---|---|---|---|---|---|---|",
-        *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
-          f"{_f(d.lift)} | {_f(d.lift_ci)} | {d.verdict} ({d.reason}) |"
-          for d in p.review_dimensions], "",
+        *_table(p.review_dimensions, "Would be", lambda d: f"{d.verdict} ({d.reason})"), "",
     ]  # fmt: skip
 
 
