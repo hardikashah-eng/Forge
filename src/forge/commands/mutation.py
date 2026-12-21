@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import mutation
+from forge import covmap, mutation
 from forge.context import open_context
 from forge.gitutil import GitError
 
@@ -41,6 +41,13 @@ def add_parsers(sub: Any) -> None:
                    help="mutants per changed line, by operator priority")  # fmt: skip
     p.add_argument("--max-seconds", type=int, default=defaults.max_seconds,
                    help="wall-clock safety cap; tripping it makes the score n/a")  # fmt: skip
+    p.add_argument("--test-selection", choices=["coverage", "full"], default="coverage",
+                   help="coverage (default): run each mutant against only the tests that "
+                   "execute its line, from a per-test coverage map; full: the whole suite. "
+                   "The verdicts are the same")  # fmt: skip
+    p.add_argument("--coverage-map", type=Path,
+                   help="JSON from `forge coverage-map` for this head (default: collected "
+                   "during the unmutated run)")  # fmt: skip
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -58,10 +65,17 @@ def run(args: argparse.Namespace) -> int | None:
     budget = mutation.Budget(max_mutants=args.max_mutants, per_line=args.per_line,
                              max_seconds=args.max_seconds)  # fmt: skip
     try:
+        given = covmap.load(args.coverage_map) if args.coverage_map else None
+    except (OSError, ValueError) as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
+    try:
         with open_context(args.repo, args.base, args.head, args.policy_ref) as ctx:
             evidence = mutation.collect(ctx, sandbox_user=args.sandbox_user,
                                         timeout=args.timeout, budget=budget,
-                                        mutant_timeout=args.mutant_timeout)  # fmt: skip
+                                        mutant_timeout=args.mutant_timeout,
+                                        selection=args.test_selection,
+                                        coverage_map=given)  # fmt: skip
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
