@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
+from typing import Any
 
+import yaml
 from pydantic import BaseModel
 
 from forge import __version__, codemodel, custom_dimensions, demotion
+from forge import spec as spec_mod
 from forge.context import Context, open_context
 from forge.dimensions import DimensionResult, registry, worst
 from forge.policy import GateLevel
@@ -30,6 +34,42 @@ class Scorecard(BaseModel):
 
 def available() -> list[str]:
     return [d.id for d in registry()]
+
+
+def is_custom(spec_path: str) -> bool:
+    """Whether a result's ``spec_path`` names a custom dimension's file (``.forge/dimensions/``
+    in the policy revision) rather than a built-in's locked spec under ``spec/``."""
+    parts = Path(spec_path).parts
+    return parts[: len(custom_dimensions.DIRECTORY.parts)] == custom_dimensions.DIRECTORY.parts
+
+
+def definition(repo: Path, policy_revision: str, result: DimensionResult) -> str:
+    """The text that defines how ``result`` was scored: a built-in's locked spec, or a custom
+    dimension's YAML file as it is at the policy revision that scored it. The file must be
+    the one the result recorded (same SHA-256), or this raises ``SpecError``."""
+    if not is_custom(result.spec_path):
+        return spec_mod.read_bytes(result.spec_path).decode("utf-8")
+    where = f"{policy_revision}:{Path(result.spec_path).as_posix()}"
+    proc = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", where],
+                          capture_output=True, check=False)  # fmt: skip
+    if proc.returncode != 0 or hashlib.sha256(proc.stdout).hexdigest() != result.spec_sha256:
+        raise spec_mod.SpecError(
+            f"{result.spec_path} at {policy_revision[:12]} isn't the file that scored "
+            f"{result.id} (sha256 {result.spec_sha256[:12]})"
+        )
+    return proc.stdout.decode("utf-8")
+
+
+def declared(repo: Path, policy_revision: str, result: DimensionResult) -> dict[str, Any]:
+    """A dimension's own settings, such as its ``aggregate`` method and ``gates``: the
+    params of a built-in's locked spec, or the fields of a custom dimension's file."""
+    if not result.spec_path:
+        return {}
+    if not is_custom(result.spec_path):
+        return dict(spec_mod.load(result.spec_path, result.spec_sha256).params)
+    text = definition(repo, policy_revision, result)
+    loaded = custom_dimensions.DimensionFile.model_validate(yaml.safe_load(text) or {})
+    return loaded.model_dump(mode="json")
 
 
 def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:

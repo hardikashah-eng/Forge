@@ -11,7 +11,7 @@ from pathlib import Path
 from forge import sarif
 from forge.compliance import LanguageResult, ScoredFinding, Verdict
 from forge.dimensions import DimensionResult
-from forge.scorecard import Scorecard
+from forge.scorecard import Scorecard, is_custom
 
 _GATE_LABEL = {"pass": "✅ PASS", "review": "⚠️ REVIEW", "block": "⛔ BLOCK"}
 _MAX_ROWS = 50
@@ -145,12 +145,16 @@ def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
         if len(d.items) > _MAX_ROWS:
             lines.append(f"| | | …and {len(d.items) - _MAX_ROWS} more |")
     if d.spec_path:
-        lines += [
-            "",
-            f"<sub>Formula: `spec/{d.spec_path}` (v{d.spec_version}, "
-            f"sha256 `{d.spec_sha256[:12]}`), locked.</sub>",
-        ]
+        lines += ["", _defined_by(d)]
     return "\n".join(lines) + "\n"
+
+
+def _defined_by(d: DimensionResult) -> str:
+    """Where the formula lives: a built-in's locked spec, or a custom dimension's file."""
+    version = f"v{d.spec_version}, sha256 `{d.spec_sha256[:12]}`"
+    if is_custom(d.spec_path):
+        return f"<sub>Defined in `{d.spec_path}` ({version}) in the policy revision.</sub>"
+    return f"<sub>Formula: `spec/{d.spec_path}` ({version}), locked.</sub>"
 
 
 def scorecard_markdown(card: Scorecard) -> str:

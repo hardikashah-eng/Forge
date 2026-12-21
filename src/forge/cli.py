@@ -278,7 +278,7 @@ def _explain(args: argparse.Namespace) -> int:
         return 0
     print(report.explain_markdown(result, heading="##"))
     if args.formula and result.spec_path:
-        print(spec.read_bytes(result.spec_path).decode("utf-8"))
+        print(scorecard.definition(args.repo, card.policy_revision, result))
     return 0
 
 

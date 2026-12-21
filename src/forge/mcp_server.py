@@ -192,7 +192,7 @@ def explain_score(
 ) -> dict[str, Any]:
     """Explain one dimension's score: each signal's measured value, its good and bad
     anchors, weight, normalized value and the points it moved, plus the items behind it
-    and the locked spec that defines the formula."""
+    and the locked spec (or the custom dimension's file) that defines the formula."""
     card = scorecard.score(
         Path(repo_path),
         base,
@@ -209,7 +209,7 @@ def explain_score(
         "markdown": report.explain_markdown(result, heading="##"),
     }
     if include_formula and result.spec_path:
-        out["formula"] = spec_mod.read_bytes(result.spec_path).decode("utf-8")
+        out["formula"] = scorecard.definition(Path(repo_path), card.policy_revision, result)
     return out
 
 
