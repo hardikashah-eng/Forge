@@ -6,6 +6,7 @@ helpers give the other four languages the same measurements from ``forge.codemod
 
 from __future__ import annotations
 
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
@@ -104,3 +105,39 @@ def references(ctx: Context, tree: Path, skip: set[str] | None = None
         for name in mod.names:
             refs[lang].setdefault(name, set()).add(rel)
     return refs, test_names
+
+
+def changed_prototypes(base: Module, head: Module | None) -> list[tuple[Function, Function | None]]:
+    """C++ prototypes in a base header that the head doesn't keep as they were, each with
+    its counterpart at the head, or None when it's gone.
+
+    A prototype is kept when the head header declares or defines a public function with the
+    same name and parameters. What's left of one name pairs only when exactly one head
+    function of that name is left over (its parameters changed, or it became an inline
+    definition with other parameters); otherwise it has no counterpart. Prototypes of a
+    function the base header also defines are left to the definitions' check."""
+    defined = {f.qualname for f in base.functions if f.is_public}
+    old = [f for f in base.declarations if f.qualname not in defined]
+    heads = [f for f in (head.declarations + head.functions if head else []) if f.is_public]
+    kept = {(f.qualname, f.params) for f in heads}
+    left = [f for f in old if (f.qualname, f.params) not in kept]
+    taken = {(f.qualname, f.params) for f in old}
+    spare: dict[str, list[Function]] = {}
+    for f in heads:
+        if (f.qualname, f.params) not in taken:
+            spare.setdefault(f.qualname, []).append(f)
+    names = Counter(f.qualname for f in left)
+    pairs: list[tuple[Function, Function | None]] = []
+    for f in left:
+        single = names[f.qualname] == 1 and len(spare.get(f.qualname, [])) == 1
+        pairs.append((f, spare[f.qualname][0] if single else None))
+    return pairs
+
+
+def lost_and_required(old: Function, new: Function) -> tuple[list[str], list[str]]:
+    """Parameters of ``old`` that ``new`` lacks, and required parameters of ``new`` that
+    ``old`` didn't have. Counted as multisets: an unnamed prototype parameter stands for its
+    type, so in ``f(int, int)`` becoming ``f(int)`` one ``int`` is lost."""
+    lost = Counter(old.params) - Counter(new.params)
+    required = Counter(new.required) - Counter(old.params)
+    return list(lost.elements()), list(required.elements())

@@ -162,6 +162,38 @@ class Breaks(Dimension):
                 counts[kind] += 1
                 weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
                 result.items.append(Item(signal=kind, path=path, line=func.start, message=message))
+        return weighted + self._prototypes(ctx, files, refs, points, default_c, counts, result)
+
+    def _prototypes(
+        self, ctx: Context, files: list[str], refs: dict[str, dict[str, set[str]]],
+        points: dict[str, int], default_c: float, counts: dict[str, int], result: DimensionResult,
+    ) -> Fraction:  # fmt: skip
+        """C++ functions declared in headers (prototypes, defined in a source file): removed,
+        or changed so existing calls break, scored like definitions."""
+        weighted = Fraction(0)
+        for path in sorted(p for p in files if _langs.language(p) == "cpp"):
+            base = _langs.module(ctx, "base", path)
+            if base is None or not base.declarations:
+                continue
+            factor = Fraction(1, 2) + Fraction(str(criticality(ctx, path, default_c)))
+            for func, after in _langs.changed_prototypes(base, _langs.module(ctx, "head", path)):
+                used = refs["cpp"].get(func.name, set()) - {path}
+                where = f" (used in {sorted(used)[0]})" if used else ""
+                label = f"{func.qualname}({', '.join(func.params)})"
+                if after is None:
+                    kind, message = "removed", f"public {label} was removed{where}"
+                else:
+                    lost, required = _langs.lost_and_required(func, after)
+                    if not lost and not required:
+                        continue
+                    kind = "signature"
+                    notes = [f"removed parameter {p}" for p in lost]
+                    notes += [f"new required parameter {p}" for p in required]
+                    message = f"{label}: {', '.join(notes)}{where}"
+                kind += "_used" if used else "_unused"
+                counts[kind] += 1
+                weighted += points[kind] * factor
+                result.items.append(Item(signal=kind, path=path, line=func.start, message=message))
         return weighted
 
     def _references(self, ctx: Context) -> dict[str, set[str]]:
