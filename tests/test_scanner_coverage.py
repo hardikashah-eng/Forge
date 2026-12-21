@@ -7,7 +7,17 @@ from typing import Any
 import pytest
 
 from forge import cli, scanner_coverage
-from forge.scanner_coverage import area_of, from_ci, from_reports, parse_extra
+from forge.scanner_coverage import (
+    AREAS,
+    SCANNERS,
+    Coverage,
+    area_of,
+    ci_texts,
+    from_ci,
+    from_reports,
+    known,
+    parse_extra,
+)
 from tests.test_compliance import _commit, _repo
 
 CODEQL_WORKFLOW = """\
@@ -88,6 +98,21 @@ def test_unknown_tools_cover_only_what_they_reported_on(tmp_path: Path) -> None:
     assert unknown == []
 
 
+def test_scanner_table_names_only_known_areas() -> None:
+    assert all(scanner.covers and scanner.covers <= set(AREAS) for scanner in SCANNERS)
+    assert len({scanner.name for scanner in SCANNERS}) == len(SCANNERS)
+
+
+@pytest.mark.parametrize(("driver", "name"), [
+    ("Semgrep OSS", "Semgrep"), ("osv-scanner", "osv-scanner"), ("Gitleaks", "gitleaks"),
+    ("Trivy", "Trivy"), ("pip_audit", "pip-audit"), ("SnykCode", "Snyk Code"),
+    ("markdownlint", None),
+])  # fmt: skip
+def test_known_matches_driver_names(driver: str, name: str | None) -> None:
+    found = known(driver, {})
+    assert (found[0] if found else None) == name
+
+
 def test_semgrep_driver_names_are_recognised(tmp_path: Path) -> None:
     oss = _sarif(tmp_path, "s.sarif", "Semgrep OSS", [])
     covers, _ = from_reports([oss], {})
@@ -149,6 +174,13 @@ def test_collect_reads_ci_at_the_trusted_ref(pr: tuple[Path, str, str], tmp_path
     assert (go.status, go.configured, go.reports) == ("configured", ["gosec"], [])
 
 
+def test_ci_texts_reads_ci_files_only(pr: tuple[Path, str, str]) -> None:
+    repo, base, head = pr
+    assert list(ci_texts(repo, base)) == [".github/workflows/codeql.yml"]
+    assert sorted(ci_texts(repo, head)) == [".github/workflows/codeql.yml",
+                                            ".github/workflows/gosec.yml"]  # fmt: skip
+
+
 def test_markdown_names_gaps_and_says_it_is_not_gated(pr: tuple[Path, str, str]) -> None:
     repo, base, head = pr
     text = scanner_coverage.markdown(scanner_coverage.collect(repo, base, head, []))
@@ -160,7 +192,8 @@ def test_markdown_names_gaps_and_says_it_is_not_gated(pr: tuple[Path, str, str])
 
 def test_empty_pr_has_no_areas() -> None:
     cov = scanner_coverage.analyse([], {}, {})
-    assert cov.areas == [] and cov.gaps == []
+    assert cov == Coverage(areas=[], tools=[], ci_scanners=[], unrecognized=[])
+    assert cov.gaps == []
     assert scanner_coverage.summary(cov) == "no changed files a scanner would cover"
 
 

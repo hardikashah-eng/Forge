@@ -62,6 +62,7 @@ def run(args: argparse.Namespace) -> int | None:
 
 
 def add_score_options(parser: argparse.ArgumentParser) -> None:
+    """Add ``--scanner-coverage`` and ``--scanner-covers`` to ``forge score``."""
     parser.add_argument("--scanner-coverage", action="store_true",
                         help="show file kinds no scanner covers; never scored")  # fmt: skip
     parser.add_argument("--scanner-covers", action="append", default=[], metavar="NAME=AREAS",

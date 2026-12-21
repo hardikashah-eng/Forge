@@ -17,9 +17,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import gitutil
+from forge import gitutil, sarif
 
 Status = Literal["covered", "configured", "uncovered"]
+Covers = dict[str, set[str]]  # scanner name -> file kinds it covers
 
 SECRETS = "secrets"  # every changed file can hold a secret, whatever its language
 
@@ -130,6 +131,8 @@ CI_FILES = (".gitlab-ci.yml", "bitbucket-pipelines.yml", ".circleci/config.yml")
 
 
 class Area(BaseModel):
+    """One file kind the PR changes and what covers it."""
+
     area: str
     files: list[str]
     reports: list[str] = Field(default_factory=list, description="scanners that ran on it")
@@ -185,12 +188,11 @@ def parse_extra(specs: list[str]) -> dict[str, frozenset[str]]:
 
 def _uris(run: dict[str, Any]) -> list[str]:
     """Files a run says it looked at: its artifacts and its results' locations."""
-    uris = [str((a.get("location") or {}).get("uri") or "") for a in run.get("artifacts") or []]
+    places = [a.get("location") or {} for a in run.get("artifacts") or []]
     for res in run.get("results") or []:
-        for loc in res.get("locations") or []:
-            uris.append(str(((loc.get("physicalLocation") or {}).get("artifactLocation")
-                             or {}).get("uri") or ""))  # fmt: skip
-    return [u for u in uris if u]
+        places += [(loc.get("physicalLocation") or {}).get("artifactLocation") or {}
+                   for loc in res.get("locations") or []]  # fmt: skip
+    return [sarif._norm(str(p["uri"])) for p in places if p.get("uri")]
 
 
 def _codeql_run(run: dict[str, Any]) -> set[str]:
@@ -205,13 +207,6 @@ def _codeql_run(run: dict[str, Any]) -> set[str]:
     return found
 
 
-def _uri_path(uri: str) -> str:
-    uri = uri.removeprefix("file://")
-    while uri.startswith("./"):
-        uri = uri[2:]
-    return uri
-
-
 def _run_covers(name: str, run: dict[str, Any],
                 extra: dict[str, frozenset[str]]) -> tuple[str, set[str], bool]:  # fmt: skip
     """The scanner behind one SARIF run, what it covers, and whether Forge knows it.
@@ -220,16 +215,13 @@ def _run_covers(name: str, run: dict[str, Any],
     reporting on a .py file doesn't analyse Python). An unknown one covers only the kinds
     of files it reported on, since that much is shown by the report itself."""
     if _norm(name) == "codeql":
-        seen = {area_of(_uri_path(u)) for u in _uris(run)} - {None, SECRETS}
+        seen = {area_of(u) for u in _uris(run)} - {None, SECRETS}
         return "CodeQL", _codeql_run(run) | {a for a in seen if a}, True
     found = known(name, extra)
     if found is not None:
         return found[0], set(found[1]), True
-    seen = {area_of(_uri_path(u)) for u in _uris(run)}
+    seen = {area_of(u) for u in _uris(run)}
     return name, {a for a in seen if a}, False
-
-
-Covers = dict[str, set[str]]
 
 
 def from_reports(reports: list[Path],
@@ -259,17 +251,22 @@ def _codeql_ci(text: str) -> set[str]:
     return found
 
 
-def from_ci(texts: dict[str, str]) -> tuple[dict[str, set[str]], list[str]]:
+def _codeql_setup(path: str, text: str, covers: Covers, notes: list[str]) -> None:
+    if "codeql-action/" not in text:
+        return
+    langs = _codeql_ci(text)
+    covers.setdefault("CodeQL", set()).update(langs)
+    if not langs:
+        notes.append(f"CodeQL is set up in {path} but its languages couldn't be read")
+
+
+def from_ci(texts: dict[str, str]) -> tuple[Covers, list[str]]:
     """Scanners the CI files set up and what they'd cover, plus notes on what's unclear."""
-    covers: dict[str, set[str]] = {}
+    covers: Covers = {}
     notes: list[str] = []
     for path, raw in sorted(texts.items()):
         text = raw.lower()
-        if "codeql-action/" in text:
-            langs = _codeql_ci(text)
-            covers.setdefault("CodeQL", set()).update(langs)
-            if not langs:
-                notes.append(f"CodeQL is set up in {path} but its languages couldn't be read")
+        _codeql_setup(path, text, covers, notes)
         for scanner in SCANNERS:
             if any(re.search(pattern, text) for pattern in scanner.ci):
                 covers.setdefault(scanner.name, set()).update(scanner.covers)
@@ -330,6 +327,7 @@ _STATUS = {"covered": "scanned", "configured": "set up in CI, no report", "uncov
 
 
 def summary(cov: Coverage) -> str:
+    """One line: how many changed file kinds have no scanner, and which."""
     if not cov.areas:
         return "no changed files a scanner would cover"
     gaps = cov.gaps
