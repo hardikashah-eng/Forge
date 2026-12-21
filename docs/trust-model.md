@@ -48,7 +48,7 @@ Agents will optimize for whatever they are scored on. Each known shortcut needs 
 | Skipping tests | Test integrity: `skip`/`xfail`, `t.Skip`, `#[ignore]`, `.skip`/`.todo`, `DISABLED_`, `GTEST_SKIP` added | ✅ all five |
 | Weakening assertions | Test integrity: fewer assertions in a test, or an assertion that can never fail | ✅ all five |
 | Switching tests off without touching them | Test bypass: CI test steps removed or ignoring failure, test filters, runner exclusions, Go build tags on tests, lower coverage thresholds; blocked unless declared with `Forge-Test-Change:` | ✅ |
-| Adding meaningless tests | New tests that assert nothing are flagged now; mutation testing on the changed lines comes next (a test that kills no mutants is not evidence) | 🟡 partly |
+| Adding meaningless tests | New tests that assert nothing are flagged; mutation testing on the changed lines (`forge mutate`) lists surviving mutants and new tests that kill none, shown but not gated ([mutation-testing.md](mutation-testing.md)) | 🟡 Python; not yet in the gate's sandbox job |
 | Running PR code inside the scorer | Static checks only by default; Rust's clippy (build scripts, proc-macros) runs only with `--allow-exec` in a sandbox job, otherwise reported as needing the sandbox | ✅ |
 | Splitting a risky change into small PRs | Change-set aggregation by ticket, agent session or branch, plus cumulative risk per ticket | ⬜ Days 76–90 |
 | Unnecessary abstraction or fluff | Scope and reusability analysis on the syntax tree (incidental lines, dead additions, clones) | ⬜ Days 31–45 |

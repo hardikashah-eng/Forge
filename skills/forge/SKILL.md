@@ -22,4 +22,5 @@ Forge gives every PR the same scorecard no matter which agent wrote it. The CI g
 - Rust type check and lint compile the crate, which runs its build scripts and proc-macros. Only pass `allow_exec: true` where running this repo's code is safe. Without it, Rust is reported as needing a sandbox run, not as passing.
 - "Incomplete evidence" (a tool missing or at the wrong version, a check that couldn't run) is never a pass. Report it; don't try to work around it.
 - Linked PRs across repos: `score_change_set`.
+- To see whether your new tests actually check your changed Python lines, call `mutation_report`. A surviving mutant means no test fails when that line is wrong: add a test for that case (often a boundary value) unless the change makes no difference. It runs the tests once per mutant and is shown, never scored.
 - Never edit `spec/scoring/*`, `.forge/` or `.github/workflows/` to change a score. `verify_specs` fails any edit to a locked spec, and the gate ignores `.forge/` changes in the PR itself.
