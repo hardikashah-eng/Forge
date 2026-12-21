@@ -129,7 +129,7 @@ First pilot (pallets/click, the newest 40 code PRs with a known outcome, Risk, B
 
 - `forge replay --controls-per-positive N --jobs N`: the case-control, resumable, parallel replay ([proof-replay.md](proof-replay.md)).
 
-Not built yet: the leakage test for Risk.
+- The leakage test for Risk (`tests/test_risk_leakage.py`): after a PR is scored, later history (the merge, fixes and a revert of the same file, other branches, commits dated in the future or backdated into the window) leaves its Risk result, signals and fingerprint unchanged, for the gate against a moving `main` and for the replay of a merged PR. It fails if Risk counts any commit that isn't an ancestor of the merge base.
 
 **Compute.** Static scoring takes about 20–60 s per PR, so 3,000 PRs is roughly 17–50 CPU-hours. That's a few hours on a 20-job Actions matrix. Test evidence takes about 5–10 minutes per PR across both trees, so the 300-PR sample is roughly 25–50 runner-hours.
 
