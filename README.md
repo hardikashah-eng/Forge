@@ -66,7 +66,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 7. Platforms
 
-✅ GitHub. 🟡 Bitbucket Cloud: `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch ([docs/bitbucket.md](docs/bitbucket.md)). GitLab (gitlab.com and self-managed): `forge post-gitlab` posts an MR note and a commit status the same way ([docs/gitlab.md](docs/gitlab.md)). ⬜ Auto-approval and trusted evidence jobs on Bitbucket and GitLab; fork PRs.
+✅ GitHub. 🟡 Bitbucket Cloud: `forge post-bitbucket` posts the same scorecard as a PR comment and sets a *Forge compliance gate* build status; REVIEW stays in progress until people approve after the head commit; the registry check works as on GitHub. The gate runs from a separate trusted repository, because Bitbucket runs PR pipelines from the PR's branch ([docs/bitbucket.md](docs/bitbucket.md)). GitLab (gitlab.com and self-managed): `forge post-gitlab` posts an MR note and a commit status the same way ([docs/gitlab.md](docs/gitlab.md)). Opt-in GitHub App auth for the gate: `forge app-token` trades the report job's Actions OIDC token, at an exchange service the owner runs, for a one-repository, one-hour installation token with two permissions, so no App key is stored in the repo ([docs/github-app-auth.md](docs/github-app-auth.md)). ⬜ Auto-approval and trusted evidence jobs on Bitbucket and GitLab; fork PRs.
 
 #### 8. Anti-gaming depth
 
