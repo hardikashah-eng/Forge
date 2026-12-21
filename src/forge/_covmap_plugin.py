@@ -47,12 +47,14 @@ class _Recorder:
         self.prefix = os.path.realpath(root) + os.sep
         self.venv = self.prefix + ".forge-venv" + os.sep
         self.rel: dict[str, str | None] = {}  # co_filename -> path in the tree, or None
+        self.local: dict[CodeType, Any] = {}  # settrace: code -> its line tracer, or None
         self.shared: dict[str, set[int]] = {}
         self.current = self.shared
         self.stack: list[dict[str, set[int]]] = []
         self.spawned = False  # by the current test
         self.spawned_outside = False  # outside any test: tests may share that process
         self.tool: int | None = None
+        self.lost = False  # another tool replaced the settrace tracer: lines are missing
         self.tracer = self._start(force_settrace)
 
     # ── tracing ──
@@ -79,8 +81,10 @@ class _Recorder:
                 except ValueError:
                     continue
                 self.tool = tool
-                monitoring.register_callback(tool, monitoring.events.LINE, self._line)
-                monitoring.set_events(tool, monitoring.events.LINE)
+                events = monitoring.events
+                monitoring.register_callback(tool, events.LINE, self._line)
+                monitoring.register_callback(tool, events.PY_START, self._start_code)
+                monitoring.set_events(tool, events.LINE | events.PY_START)
                 return "sys.monitoring"
         sys.settrace(self._global)
         threading.settrace(self._global)
@@ -93,22 +97,42 @@ class _Recorder:
         # Once per location per context; ``_switch`` turns the events back on.
         return sys.monitoring.DISABLE
 
-    def _global(self, frame: FrameType, event: str, arg: Any) -> Any:
-        if self._path(frame.f_code.co_filename) is None:
-            return None
-        return self._local
+    def _start_code(self, code: CodeType, offset: int) -> Any:
+        # On Forge's own suite some one-line lambdas (pydantic default factories) got no
+        # LINE event, while settrace always reports their line: record it when a lambda
+        # starts, so both tracers agree. Other code needs no start event.
+        if code.co_name == "<lambda>":
+            self._line(code, code.co_firstlineno)
+        return sys.monitoring.DISABLE
 
-    def _local(self, frame: FrameType, event: str, arg: Any) -> Any:
-        if event == "line":
-            rel = self._path(frame.f_code.co_filename)
-            if rel is not None:
-                self.current.setdefault(rel, set()).add(frame.f_lineno)
-        return self._local
+    def _global(self, frame: FrameType, event: str, arg: Any) -> Any:
+        code = frame.f_code
+        try:
+            return self.local[code]
+        except KeyError:
+            pass
+        rel = self._path(code.co_filename)
+        tracer = None if rel is None else self._tracer_for(rel)
+        self.local[code] = tracer
+        return tracer
+
+    def _tracer_for(self, rel: str) -> Any:
+        def local(frame: FrameType, event: str, arg: Any) -> Any:
+            if event == "line":
+                lines = self.current.get(rel)
+                if lines is None:
+                    lines = self.current[rel] = set()
+                lines.add(frame.f_lineno)
+            return local
+
+        return local
 
     def _switch(self, lines: dict[str, set[int]]) -> None:
         self.current = lines
         if self.tool is not None:
             sys.monitoring.restart_events()
+        elif sys.gettrace() != self._global:
+            self.lost = True
 
     def stop(self) -> None:
         if self.tool is not None:
@@ -230,7 +254,8 @@ class _Plugin:
         if self.recorder is not None:
             self.recorder.stop()
             record.update(tracer=self.recorder.tracer, lines=_sorted(self.recorder.shared),
-                          spawned=self.recorder.spawned_outside)  # fmt: skip
+                          spawned=self.recorder.spawned_outside,
+                          lost=self.recorder.lost)  # fmt: skip
         self._write(record)
 
 

@@ -185,7 +185,10 @@ def name_of(node_id: str) -> str:
 
 def measured_file(tree: Path, standards: Standards, rel: str) -> bool:
     """Whether a file's lines belong in the map: Python code in the repo, not tests."""
-    if not rel.endswith(".py") or rel.startswith("../") or not (tree / rel).is_file():
+    parts = Path(rel).parts
+    if not rel.endswith(".py") or Path(rel).is_absolute() or ".." in parts:
+        return False  # the record comes from the PR's process: stay inside the tree
+    if not (tree / rel).is_file():
         return False
     tests = standards.tests
     return not (
@@ -207,7 +210,11 @@ def _lines(
         if rel not in keep:
             keep[rel] = measured_file(tree, standards, rel)
         if keep[rel]:
-            out.setdefault(rel, set()).update(n for n in lines if isinstance(n, int) and n > 0)
+            out.setdefault(rel, set()).update(
+                n
+                for n in lines
+                if type(n) is int and n > 0  # not bool, not float
+            )
     return out
 
 
@@ -285,6 +292,9 @@ def fill(
         cmap.status = "n/a"
         cmap.reason = ("the coverage plugin didn't report: the test command may not run "
                        f"pytest in this process (exit {run.exit_code})")  # fmt: skip
+    elif session.get("lost"):
+        cmap.status = "n/a"
+        cmap.reason = "another tool replaced the tracer during the run (sys.settrace)"
     elif not cmap.tests:
         cmap.status = "none"
         cmap.reason = "no tests ran"

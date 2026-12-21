@@ -7,12 +7,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from forge import cli, covmap, mutation
+from forge import cli, covmap, mutation, standards
 from forge.context import open_context
 from tests.test_compliance import _commit, _repo
+from tests.test_mutation import _can_sandbox
 
 LIB = "def add(a: int, b: int) -> int:\n    return a + b\n"
 LIB_TEST = "from lib import add\n\n\ndef test_add() -> None:\n    assert add(2, 3) == 5\n"
@@ -73,6 +75,31 @@ def test_only_function_bodies_can_use_test_selection() -> None:
     assert {2, 9, 13, 14, 15, 19} <= body
     assert not body & {1, 5, 8, 12, 18}  # def lines, decorators, defaults, module code
     assert mutation.function_body_lines("def f(:\n") == set()
+
+
+def test_records_from_the_test_process_are_checked(tmp_path: Path) -> None:
+    """The plugin's output is written by the PR's process: Forge keeps only real repo
+    files, sane line numbers, and merges a node id seen twice (a rerun plugin)."""
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("x = 1\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_mod.py").write_text("")
+    python = standards.load("python").standards
+    lines = {"pkg/mod.py": [3, 1, True, -2, "4", 2.0], "../escape.py": [1],
+             "pkg/../../escape.py": [1], "/etc/passwd.py": [1], "tests/test_mod.py": [1],
+             "pkg/missing.py": [1], "notes.txt": [1]}  # fmt: skip
+    records: list[dict[str, Any]] = [
+        {"test": "tests/test_mod.py::test_x", "outcome": "passed", "lines": lines},
+        {"test": "tests/test_mod.py::test_x", "outcome": "failed", "spawned": True,
+         "lines": {"pkg/mod.py": [7]}},
+        {"test": "tests/test_mod.py::test_y", "outcome": "weird", "lines": "nope"},
+    ]  # fmt: skip
+    tests, shared = covmap.assemble(records, {"lines": {"pkg/mod.py": [1]}}, tmp_path, python)
+    assert [(t.node_id, t.outcome, t.spawned, t.lines) for t in tests] == [
+        ("tests/test_mod.py::test_x", "failed", True, {"pkg/mod.py": [1, 3, 7]}),
+        ("tests/test_mod.py::test_y", "failed", False, {}),
+    ]
+    assert shared == {"pkg/mod.py": [1]}
 
 
 # ── the map ─────────────────────────────────────────────────────────────────────────
@@ -185,10 +212,12 @@ def test_settrace_fallback_gives_the_same_lines(tmp_path: Path) -> None:
     """Pythons before 3.12 have no sys.monitoring; the fallback must agree with it."""
     project = tmp_path / "project"
     (project / "tests").mkdir(parents=True)
-    (project / "lib.py").write_text(GRADE)
-    (project / "tests" / "test_grade.py").write_text(GRADE_TEST)
+    # a lambda called from a test, away from the line that defines it
+    (project / "lib.py").write_text(GRADE + '\n\nHANDLERS = {"neg": lambda x: -x}\n')
+    neg = "\n\ndef test_neg() -> None:\n    assert lib.HANDLERS['neg'](2) == -2\n"
+    (project / "tests" / "test_grade.py").write_text(GRADE_TEST + neg)
     plugin = covmap.install_plugin(tmp_path)
-    records = {}
+    records: dict[str, tuple[list[dict[str, Any]], Any]] = {}
     for tracer in ("", "settrace"):
         out = tmp_path / f"out-{tracer or 'default'}.jsonl"
         env = {**os.environ, **covmap.plugin_env(plugin, out, root=project),
@@ -200,6 +229,26 @@ def test_settrace_fallback_gives_the_same_lines(tmp_path: Path) -> None:
         records[session["tracer"]] = (tests, session["lines"])
     assert set(records) == {"sys.monitoring", "settrace"}
     assert records["sys.monitoring"] == records["settrace"]
+    by_test = {r["test"]: r["lines"] for r in records["settrace"][0]}
+    assert by_test["tests/test_grade.py::test_neg"]["lib.py"] == [22]
+
+
+def test_a_replaced_settrace_tracer_is_reported(tmp_path: Path) -> None:
+    """Another tool taking sys.settrace (pytest-cov before 3.12) would hide lines."""
+    project = tmp_path / "project"
+    (project / "tests").mkdir(parents=True)
+    (project / "lib.py").write_text(LIB)
+    thief = "import sys\n\nfrom lib import add\n\n\ndef test_thief() -> None:\n"
+    thief += "    sys.settrace(None)\n    assert add(1, 1) == 2\n\n\ndef test_after() -> None:\n"
+    thief += "    assert add(2, 2) == 4\n"
+    (project / "tests" / "test_thief.py").write_text(thief)
+    out = tmp_path / "out.jsonl"
+    env = {**os.environ, **covmap.plugin_env(covmap.install_plugin(tmp_path), out, root=project),
+           "FORGE_COVMAP_TRACER": "settrace"}  # fmt: skip
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                   cwd=project, env=env, capture_output=True, check=False)  # fmt: skip
+    _, session = covmap.read_records(out)
+    assert session is not None and session["lost"] is True
 
 
 # ── the evidence file and the CLI ───────────────────────────────────────────────────
@@ -314,3 +363,20 @@ def test_a_process_started_outside_tests_means_the_whole_suite(tmp_path: Path) -
     assert mapped.test_selection == "full"
     assert mapped.selection_reason is not None and "outside any test" in mapped.selection_reason
     assert all(m.tests_run is None for m in mapped.mutants)
+
+
+@pytest.mark.skipif(not _can_sandbox(), reason="needs passwordless sudo")
+def test_the_map_and_selection_work_as_the_sandbox_user(tmp_path: Path) -> None:
+    user = "forge-sandbox-test"
+    subprocess.run(["sudo", "-n", "useradd", "-M", user], capture_output=True, check=False)
+    tmp_path.chmod(0o755)
+    repo, base, head = _pr(tmp_path, {"lib.py": GRADE, "tests/test_grade.py": GRADE_TEST})
+    with open_context(repo, base, head) as ctx:
+        cmap = covmap.collect(ctx, sandbox_user=user, timeout=300)
+        sandboxed = mutation.collect(ctx, sandbox_user=user, timeout=300, mutant_timeout=60)
+    assert cmap.isolation == "user"
+    assert cmap.status == "measured", cmap.reason
+    assert cmap.fingerprint != _map(repo, base, head).fingerprint  # isolation is recorded
+    assert _by_node(cmap) == _by_node(_map(repo, base, head))
+    assert sandboxed.test_selection == "coverage", sandboxed.selection_reason
+    assert _verdicts(sandboxed) == _verdicts(_mutate(repo, base, head, "full"))
