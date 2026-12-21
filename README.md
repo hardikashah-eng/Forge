@@ -62,7 +62,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 6. Provenance
 
-🟡 Who wrote each added line (AI, human, mixed or unknown, and which agent), read from Agent Trace records and Git AI notes and traced through later edits with `git blame`; `forge score --provenance`, MCP `provenance_report`; shown, never scored ([docs/provenance.md](docs/provenance.md)). ⬜ Fetching notes in the gate; signed agent execution provenance (designed in the doc; today identity comes from bot accounts and declared `Forge-Agent:` trailers).
+🟡 Who wrote each added line (AI, human, mixed or unknown, and which agent), read from Agent Trace records and Git AI notes and traced through later edits with `git blame`; `forge score --provenance`, MCP `provenance_report`; shown, never scored ([docs/provenance.md](docs/provenance.md)). Which commits in a PR an agent made (agent, mixed, bot or unknown, with the evidence: commit identity, `Co-authored-by:` and `Forge-Agent:` trailers, line records), so agent fix commits in a person's PR are visible; `--rescore` scores Compliance after each agent commit and its parent and lists the findings it added; `forge agent-commits`, `forge score --agent-commits`, MCP `agent_commits`; shown, never scored or gated ([docs/agent-commits.md](docs/agent-commits.md)). ⬜ Fetching notes in the gate; applying the registry check to every agent that made a commit, not only the PR author; signed agent execution provenance (designed in the doc; today identity comes from bot accounts and declared `Forge-Agent:` trailers).
 
 #### 7. Platforms
 
@@ -403,6 +403,7 @@ One tool per row, in alphabetical order:
 
 | Tool | What it does |
 |---|---|
+| `agent_commits` | Which commits in a change an agent made, with the evidence, and Compliance after each agent commit; shown, never scored ([docs/agent-commits.md](docs/agent-commits.md)) |
 | `agent_record` | An agent's registry history: qualifications, decisions, track record ([docs/agents.md](docs/agents.md)) |
 | `check_agent` | Whether PRs from an account may merge: onboarded, current, the qualified version |
 | `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
