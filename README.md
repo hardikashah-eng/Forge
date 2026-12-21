@@ -74,7 +74,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 9. Cross-repo enforcement and dashboard
 
-🟡 Change-set scoring and `forge agent compare`. ⬜ Linked PRs merge together or not at all; governance dashboard.
+🟡 Change-set scoring and `forge agent compare`. Linked PRs merge together or not at all: `forge linked-merge` holds every member's *Forge linked merge* status (GitHub and GitLab) until the whole set is approved, green and mergeable at the scored commits; a push to any member resets all, the status names the member that blocks and the merge order, and a member merged alone flags the set as broken on the others. Forge never merges ([docs/linked-merge.md](docs/linked-merge.md)). ⬜ Bitbucket members and a reference gate workflow for linked merges; governance dashboard.
 
 ---
 
@@ -309,7 +309,7 @@ flowchart LR
 - Each extra critical repo touched raises the score.
 - Shared libraries and safety-critical repos set org-wide floors.
 - Caps apply to the set as a whole and to each PR.
-- Partial merges are blocked.
+- Partial merges are blocked: every member's *Forge linked merge* status stays pending until the whole set can merge ([docs/linked-merge.md](docs/linked-merge.md)).
 
 Linking also closes the PR-splitting loophole, where a risky change is cut into small PRs to slip under the cap.
 
