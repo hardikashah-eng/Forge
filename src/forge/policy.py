@@ -88,9 +88,43 @@ class Repeats(BaseModel):
     then: int = 1
 
 
+# The only keys a threshold gate reads. ``*_below`` gates a higher-is-better score and
+# ``*_above`` a lower-is-better one; ``null`` drops a gate the spec sets.
+GATE_KEYS = ("review_below", "block_below", "review_above", "block_above")
+
+
+def gate_problems(gates: dict[str, Any]) -> list[str]:
+    """What in a ``gates`` map would never act as written: a key no gate reads, or a
+    threshold that isn't a whole number (a gate reads it with ``int``, so 59.5 would act as 59)."""
+    problems: list[str] = []
+    for key, value in gates.items():
+        if key not in GATE_KEYS:
+            problems.append(f"unknown gate {key!r}; gates are {', '.join(GATE_KEYS)}")
+        elif value is not None and not _whole(value):
+            problems.append(f"gate {key}: {value!r} isn't a whole number; scores are whole numbers")
+    return problems
+
+
+def _whole(value: Any) -> bool:
+    """Whether a threshold gate reads ``value`` as the number it says (it calls ``int``)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return value.is_integer()
+    try:
+        int(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(value, int | str)
+
+
 class DimensionPolicy(BaseModel):
     """Per-dimension switches. Gate thresholds may be tightened or loosened here; the
-    formula itself lives in the dimension's locked spec and can't be changed by policy."""
+    formula itself lives in the dimension's locked spec and can't be changed by policy.
+
+    A gate key Forge doesn't read is refused here, so a typo can't look like a tightened
+    gate. A key for the other direction (``review_below`` on Risk) is caught when the
+    dimension is scored, where its direction is known, and fails closed there."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -98,6 +132,13 @@ class DimensionPolicy(BaseModel):
     # Scored and shown, but never gates: for dimensions that don't beat PR size in the proof.
     informational: bool = False
     gates: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _gates_that_act(self) -> DimensionPolicy:
+        problems = gate_problems(self.gates)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
 
 
 DEFAULT_PROTECTED = [
