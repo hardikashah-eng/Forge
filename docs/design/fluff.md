@@ -29,6 +29,7 @@ The result is a **lower bound**: Forge never claims code is fluff unless a check
   - a new function, method or class *together with* every hunk that calls or imports it;
   - otherwise, all added hunks inside one existing function (or one file, outside functions).
   Groups are ordered by path, then first line. The order is part of the spec, so results are reproducible.
+  Built by `forge fluff-groups` (FRG-06b): see [fluff-groups.md](../fluff-groups.md) and its [design record](2026-12-21-fluff-groups.md).
 - **Oracle**: what must still pass with a group removed:
   - the build and type check of the affected packages, with the pinned toolchain;
   - the **stable selected tests**: tests whose per-test coverage touches the group, that passed at the head in both the gate's normal test run and one confirmation run. A test that flips between the two runs is dropped from the oracle and listed as flaky.
