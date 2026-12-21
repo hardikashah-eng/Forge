@@ -345,7 +345,9 @@ def _approve(args: argparse.Namespace) -> int:
     if not token:
         print("forge: approve needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
         return 2
-    verdict = github.current_review_verdict(github.statuses(token, args.repository, args.sha))
+    creators = _approval_policy(args.policy).status_creators
+    entries = github.statuses(token, args.repository, args.sha)
+    verdict = github.current_review_verdict(entries, creators)
     if verdict is None:
         print("forge: the gate's current verdict for this commit isn't REVIEW; nothing to do",
               file=sys.stderr)  # fmt: skip

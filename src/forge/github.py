@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from collections.abc import Collection
 from typing import Any
 
 from forge import http
@@ -124,15 +125,24 @@ def review_description(fingerprint: str, decision_reason: str, approved: bool) -
     return f"{head} {'approved: ' if approved else ''}{decision_reason}"[:140]
 
 
-def current_review_verdict(entries: list[dict[str, Any]]) -> str | None:
+# Who may have set the gate's status when nothing else is configured: GitHub Actions'
+# own GITHUB_TOKEN. Policy (``review_approval.status_creators``) can name others.
+DEFAULT_STATUS_CREATORS = ("github-actions[bot]",)
+
+
+def current_review_verdict(
+    entries: list[dict[str, Any]], creators: Collection[str] = DEFAULT_STATUS_CREATORS
+) -> str | None:
     """The verdict fingerprint (12 characters) of the gate's newest status, if it is REVIEW
-    and was set by GitHub Actions; None otherwise."""
+    and was set by one of ``creators`` (GitHub logins, compared case-insensitively); None
+    otherwise. ``creators`` comes from the trusted target branch's policy, never the PR."""
+    trusted = {login.casefold() for login in creators}
     for entry in entries:
         if entry.get("context") != STATUS_CONTEXT:
             continue
         creator = str((entry.get("creator") or {}).get("login", ""))
         description = str(entry.get("description") or "")
-        if creator != "github-actions[bot]" or not description.startswith("Forge: REVIEW ("):
+        if creator.casefold() not in trusted or not description.startswith("Forge: REVIEW ("):
             return None
         start = description.index(VERDICT_TAG) + len(VERDICT_TAG)
         return description[start : start + 12]
