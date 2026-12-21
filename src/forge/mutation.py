@@ -344,9 +344,13 @@ def _compiles(source: str, path: str) -> bool:
 # ── what to mutate ─────────────────────────────────────────────────────────────────
 
 
-# Changed-line selection lives in covmap (which mutation already imports), so the two
-# modules don't import each other; kept here under its old name for callers.
-targets = covmap.targets
+def targets(ctx: Context) -> tuple[dict[str, set[int]], list[str]]:
+    """(changed Python source files -> their added or modified lines, other changed code).
+
+    Test files and test-runner config are never mutated: they are the oracle. The selection
+    lives in covmap (which this module already imports) so the two don't import each other.
+    """
+    return covmap.targets(ctx)
 
 
 def plan(head_tree: Path, changed: dict[str, set[int]], per_line: int) -> list[Mutant]:
