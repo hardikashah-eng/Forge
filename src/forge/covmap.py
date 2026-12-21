@@ -406,12 +406,36 @@ def _run(
     fill(cmap, out, result, tree, standards, timeout)
 
 
+def targets(ctx: Context) -> tuple[dict[str, set[int]], list[str]]:
+    """(changed Python source files -> their added or modified lines, other changed code).
+
+    Test files and test-runner config are never mutated: they are the oracle.
+    """
+    out: dict[str, set[int]] = {}
+    other: list[str] = []
+    python = ctx.standards.get("python")
+    for path in ctx.changed:
+        language = ctx.language_of(path)
+        if language is None:
+            continue
+        if language != "python" or python is None:
+            other.append(path)
+            continue
+        if not path.endswith(".py") or globs.match_any(path, testrun.RUNNER_CONFIG):
+            continue
+        tests = python.tests
+        if globs.match_any(path, tests.paths) or globs.match_any(path, tests.trusted_paths()):
+            continue
+        added, _ = ctx.line_changes(path)
+        if added:
+            out[path] = added
+    return out, sorted(other)
+
+
 def collect(
     ctx: Context, sandbox_user: str | None = None, timeout: int = 1800, overhead: bool = False
 ) -> CoverageMap:
     """The coverage map for the PR a scoring context describes."""
-    from forge.mutation import targets  # mutation reads maps; this avoids an import cycle
-
     changed, other = targets(ctx)
     return run(
         ctx.base_tree, ctx.head_tree, ctx.standards["python"],

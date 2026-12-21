@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, covmap, globs, testrun
+from forge import __version__, covmap, testrun
 from forge.standards import Standards
 
 if TYPE_CHECKING:
@@ -344,30 +344,9 @@ def _compiles(source: str, path: str) -> bool:
 # ── what to mutate ─────────────────────────────────────────────────────────────────
 
 
-def targets(ctx: Context) -> tuple[dict[str, set[int]], list[str]]:
-    """(changed Python source files -> their added or modified lines, other changed code).
-
-    Test files and test-runner config are never mutated: they are the oracle.
-    """
-    out: dict[str, set[int]] = {}
-    other: list[str] = []
-    python = ctx.standards.get("python")
-    for path in ctx.changed:
-        language = ctx.language_of(path)
-        if language is None:
-            continue
-        if language != "python" or python is None:
-            other.append(path)
-            continue
-        if not path.endswith(".py") or globs.match_any(path, testrun.RUNNER_CONFIG):
-            continue
-        tests = python.tests
-        if globs.match_any(path, tests.paths) or globs.match_any(path, tests.trusted_paths()):
-            continue
-        added, _ = ctx.line_changes(path)
-        if added:
-            out[path] = added
-    return out, sorted(other)
+# Changed-line selection lives in covmap (which mutation already imports), so the two
+# modules don't import each other; kept here under its old name for callers.
+targets = covmap.targets
 
 
 def plan(head_tree: Path, changed: dict[str, set[int]], per_line: int) -> list[Mutant]:
