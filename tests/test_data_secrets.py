@@ -103,7 +103,7 @@ def test_finds(path: str, text: str, rule: str) -> None:
         (".env.example", "AWS_ACCESS_KEY_ID=AK" + "IAIOSFODNN7EXAMPLE\n"),
         (".env.example", f"GITHUB_TOKEN={'gh' + 'p_' + 'x' * 36}\n"),
         (".env", "PASSWORD=hunter2\nDB_PASSWORD=password123\n"),
-        (".env", "SESSION_TOKEN=3f2504e0-4f89-11d3-9a0c-0305e82c3301\n"),
+        (".env", "SESSION_TOKEN=" + "3f2504e0-4f89-11d3" + "-9a0c-0305e82c3301\n"),
         (".env", f"TOKEN_URL=https://auth.acme.io/{RANDOM}\nAPI_KEY_ID={RANDOM}\n"),
         (".env", f"COMMIT_SHA={RANDOM}\nBUILD={RANDOM}\n"),
         ("a.yaml", "password: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"),
