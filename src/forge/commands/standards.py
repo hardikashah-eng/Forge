@@ -1,0 +1,68 @@
+"""``forge propose-standards``: draft standards from the repo's own linter configs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from forge import adopt
+
+OUT_DIR = Path(".forge/standards")
+
+
+def add_parsers(sub: Any) -> None:
+    p = sub.add_parser(
+        "propose-standards",
+        help="Draft .forge/standards/<language>.proposed.yaml from the repo's linter configs",
+    )
+    p.add_argument("--repo", type=Path, default=Path("."))
+    p.add_argument("--rev", default="HEAD", help="revision whose configs to read")
+    p.add_argument("--out-dir", type=Path, default=OUT_DIR,
+                   help="where to write the proposals ('-' to print them)")  # fmt: skip
+    p.add_argument("--json", action="store_true", help="print everything found as JSON")
+
+
+def _table(proposal: adopt.Proposal) -> list[str]:
+    lines = ["| Language | Setting | Value | Source | Status |", "|---|---|---|---|---|"]
+    for language, lang in proposal.languages.items():
+        for e in lang.entries:
+            value = json.dumps(e.value) if not isinstance(e.value, str) else e.value
+            lines.append(f"| {language} | `{e.setting}` | `{value[:60]}` | `{e.source}` | "
+                         f"{e.status} |")  # fmt: skip
+    for f in proposal.configs.files:
+        if f.status != "read":
+            lines.append(f"| | `{f.path}` | {f.status} | {f.linter} | {f.note} |")
+    return lines
+
+
+def run(args: argparse.Namespace) -> int | None:
+    if args.command != "propose-standards":
+        return None
+    proposal = adopt.propose(args.repo, args.rev)
+    if args.json:
+        print(json.dumps(adopt.summary(proposal), indent=2, default=str))
+        return 0
+    if not proposal.languages:
+        print("forge: no linter settings found; Forge's default standards apply",
+              file=sys.stderr)  # fmt: skip
+        for line in _table(proposal)[2:]:
+            print(line, file=sys.stderr)
+        return 0
+    to_stdout = str(args.out_dir) == "-"
+    out_dir = args.out_dir if to_stdout or args.out_dir.is_absolute() else args.repo / args.out_dir
+    for language, lang in proposal.languages.items():
+        text = adopt.to_yaml(lang, proposal.revision)
+        if to_stdout:
+            print(text, end="")
+            continue
+        out = out_dir / f"{language}.proposed.yaml"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        print(f"forge: {out}: review it, then save it as .forge/standards/{language}.yaml",
+              file=sys.stderr)  # fmt: skip
+    for line in _table(proposal):
+        print(line, file=sys.stderr)
+    return 0

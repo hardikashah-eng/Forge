@@ -13,6 +13,7 @@
 - A read-only token and no secrets. A pull request from a fork gets the same checks.
 - Actions are pinned to commit hashes and the tools to versions; the gitleaks download is checked against its published SHA-256.
 - The dependency audit reads `pyproject.toml` as data. Nothing from the checkout is built or run.
+- Dependency review needs GitHub's dependency graph. The job first asks the graph for the PR's dependency diff; if GitHub answers 403 or 404 (graph switched off), the job passes with a "Dependency review skipped" warning and a note in the run summary instead of failing every PR. Any other answer runs the review as usual. Turn the graph on under *Settings > Code security > Dependency graph* and the review gates again with no change here.
 - Checkouts don't keep the token in the workspace (`persist-credentials: false`).
 
 ## What they don't do

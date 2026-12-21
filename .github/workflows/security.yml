@@ -24,7 +24,32 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      # The review reads GitHub's dependency graph. When the repository has the graph
+      # switched off, GitHub answers 403/404 and the action fails every PR, whatever it
+      # changes. Ask first: skip with a warning only for those two answers, and run the
+      # review (and gate) as before otherwise, including on any other error.
+      - name: Check the dependency graph is on
+        id: graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/dependency-graph/compare/$BASE...$HEAD")
+          if [ "$code" = 403 ] || [ "$code" = 404 ]; then
+            msg="GitHub's dependency graph is off for this repository (HTTP $code), so no dependency review ran. Turn it on under Settings > Code security > Dependency graph; this check then gates again by itself. pip-audit still runs."
+            echo "::warning title=Dependency review skipped::$msg"
+            echo "### Dependency review skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "on=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.graph.outputs.on == 'true'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
 

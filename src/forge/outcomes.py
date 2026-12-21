@@ -18,6 +18,9 @@ the same ledger. See docs/validation-plan.md §2.
 - **FF fixed forward** (medium): a PR titled as a fix changed lines that ``git blame`` traces
   to it, within ``fixed_forward_days`` (default 7). Agent-built repos break this way: nothing
   is reverted, the next PR repairs it. Computed with or without SZZ.
+- **R1 changes requested** (medium): a reviewer requested changes, or reviewed it again
+  after a push. Needs review history (``forge review-history``). It is a separate label set,
+  never part of the headline or ``positive_any``.
 A PR merged less than ``window_days`` before "now" is **censored**: its outcome may not be
 known yet, and the backtest leaves it out by default.
 """
@@ -28,11 +31,14 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
 from forge import szz as szz_trace
+
+if TYPE_CHECKING:
+    from forge.review_history import Review
 
 DAY = 86_400
 CODE_SUFFIXES = (".py", ".go", ".rs", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh",
@@ -49,7 +55,7 @@ _CAUSE = re.compile(
 )
 _FIX = re.compile(r"\b(fix|fixes|fixed|bugfix|hotfix)\b", re.IGNORECASE)
 
-Level = Literal["L1", "L2", "L3", "L4", "FF"]
+Level = Literal["L1", "L2", "L3", "L4", "FF", "R1"]
 
 
 class Label(BaseModel):
@@ -76,7 +82,12 @@ class Outcome(BaseModel):
 
     @property
     def positive_any(self) -> bool:
-        return bool(self.labels)
+        return any(lab.level != "R1" for lab in self.labels)
+
+    @property
+    def positive_review(self) -> bool:
+        """Sent back in review (R1): a separate, much more common label set."""
+        return any(lab.level == "R1" for lab in self.labels)
 
 
 @dataclass
@@ -268,6 +279,18 @@ class _Ledger:
                 if ci.get(later.sha) == "success":
                     break
 
+    def sent_back(self, reviews: dict[str, Review]) -> None:
+        """R1: a reviewer requested changes or reviewed again after a push."""
+        for pr in self.prs:
+            record = reviews.get(pr.sha)
+            if record is None or not record.sent_back:
+                continue
+            kind = "changes-requested" if record.changes_requested else "re-reviewed"
+            rounds = f"{record.review_rounds} review round(s)"
+            r1 = Label(level="R1", kind=kind, by=f"#{record.pr}", by_title=rounds, days=0,
+                       confidence="medium")  # fmt: skip
+            self.labels[pr.sha].append(r1)
+
     def outcomes(self) -> list[Outcome]:
         return [
             Outcome(sha=pr.sha, pr=pr.number, title=pr.title[:100], merged_at=pr.time,
@@ -300,11 +323,14 @@ def _changed(repo: Path, pr: _Pr) -> list[str]:
 
 def label(repo: Path, head: str = "HEAD", window_days: int = 180, szz_days: int = 365,
           szz: bool = True, fixed_forward_days: int = 7,
-          ci: dict[str, str] | None = None) -> list[Outcome]:  # fmt: skip
+          ci: dict[str, str] | None = None,
+          reviews: dict[str, Review] | None = None) -> list[Outcome]:  # fmt: skip
     """The outcome of every first-parent commit (merged PR) reachable from ``head``."""
     ledger = _Ledger(repo, head, window_days, szz_days)
     ledger.reverts_and_causes()
     ledger.trace_fixes(szz, fixed_forward_days)
     if ci:
         ledger.broke_main(ci)
+    if reviews:
+        ledger.sent_back(reviews)
     return ledger.outcomes()

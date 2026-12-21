@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, replay
+from forge import backtest, replay, review_history
+from forge.commands.ci_history import add_review_option
 from forge.commands.validate import _checkout
 
 
@@ -33,6 +34,7 @@ def add_parsers(sub: Any) -> None:
                    help="every N-th PR of the plan from I (CI matrices)")  # fmt: skip
     p.add_argument("--out", type=Path, default=Path("replay"),
                    help="output directory; rerunning the same plan resumes")  # fmt: skip
+    add_review_option(p)
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -45,7 +47,8 @@ def run(args: argparse.Namespace) -> int | None:
         repo = _checkout(args.repo, Path(tmp))
         try:
             p = replay.plan(repo, name, args.head, args.count, args.window_days,
-                            args.include_censored, per, args.seed, szz=not args.no_szz)  # fmt: skip
+                            args.include_censored, per, args.seed, szz=not args.no_szz,
+                            reviews=review_history.load_optional(args.review_history))  # fmt: skip
             i, n = (int(x) for x in args.shard.split("/"))
             rows = replay.run(repo, p, args.out, args.runs, args.only, args.jobs,
                               progress=lambda line: print(line, file=sys.stderr),

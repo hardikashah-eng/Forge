@@ -32,6 +32,9 @@ class Member(BaseModel):
     policy_ref: str | None = None
     repository: str | None = None  # owner/repo, to post the result
     pr: int | None = None
+    gitlab_project: str | None = None  # group/project, for a GitLab merge request
+    mr: int | None = None  # the merge request's iid
+    merge_after: list[str] = Field(default_factory=list)  # members to merge before this one
 
 
 class Manifest(BaseModel):

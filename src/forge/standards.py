@@ -32,6 +32,11 @@ class CheckSpec(BaseModel):
     config: str | None = None
     required: bool = False
     line_length: int | None = None
+    # Codes the repo's own linter deliberately allows everywhere (adopted from its config).
+    # Ruff codes are prefixes, other tools' are exact names or globs (``modernize-*``).
+    # A code an active rule names is never suppressed: Forge's rules win.
+    ignore: list[str] = Field(default_factory=list)
+    target_version: str | None = None  # Python: ruff's target-version, e.g. py39
     include_dirs: list[str] = Field(default_factory=list)
     per_file_ignores: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -187,3 +192,14 @@ def load(language: str, repo_root: Path | None = None) -> LoadedStandards:
             data = _merge(data, yaml.safe_load(override_raw) or {})
             sources[f".forge/standards/{language}.yaml"] = _sha(override_raw)
     return LoadedStandards(standards=Standards.model_validate(data), sources=sources)
+
+
+def with_override(language: str, override: dict[str, Any] | None) -> Standards:
+    """The default standards for ``language`` merged with an override given as data.
+
+    Used to judge a *proposed* override before anyone saves it as the live file.
+    """
+    data: dict[str, Any] = yaml.safe_load(_default_bytes(language))
+    if override:
+        data = _merge(data, override)
+    return Standards.model_validate(data)
