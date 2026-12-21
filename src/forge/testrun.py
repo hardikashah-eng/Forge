@@ -12,7 +12,8 @@ What makes the evidence trustworthy:
   empty environment (no tokens or secrets). The report directory is read back by Forge
   after every process of that user has been killed, so nothing left running can rewrite
   it. Without it the evidence is marked ``isolation: none`` and the gate treats it as
-  untrusted.
+  untrusted. With a network policy (``forge.netiso``), the tests also run with no network
+  and setup reaches only package indexes; what was in force is recorded as ``sandbox``.
 - **Base comparison.** The same is done at the merge base, so only failures the PR
   introduces are charged.
 - **Cross-checks.** The report is compared with what Forge sees from outside the sandbox
@@ -26,12 +27,14 @@ written to detect the test harness can still cheat. That is a review question;
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET  # noqa: S405 - parses reports Forge's own run wrote
@@ -40,7 +43,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, codemodel, crosscheck, globs
+from forge import __version__, codemodel, crosscheck, globs, netiso
 from forge.standards import Standards
 
 Outcome = Literal["passed", "failed", "skipped"]
@@ -66,8 +69,15 @@ DEFAULTS: dict[str, tuple[list[str], str]] = {
         ".forge-venv/bin/python -m pytest -p no:cacheprovider -o addopts= -q "
         "--junitxml={report}/junit.xml",
     ),
-    "go-test": ([], "go test -count=1 -json ./... > {report}/go.json"),
-    "cargo-test": ([], "cargo test --no-fail-fast > {report}/cargo.txt 2>&1"),
+    # Dependencies are fetched in setup, because the tests themselves run with no network.
+    "go-test": (
+        ["if [ -f go.mod ]; then go mod download; fi"],
+        "go test -count=1 -json ./... > {report}/go.json",
+    ),
+    "cargo-test": (
+        ["if [ -f Cargo.toml ]; then cargo fetch; fi"],
+        "cargo test --no-fail-fast > {report}/cargo.txt 2>&1",
+    ),
     "jest": (
         ["npm ci || npm install"],
         "npx --no-install jest --ci --json --outputFile={report}/jest.json",
@@ -115,6 +125,7 @@ class Run(BaseModel):
     new_tests_not_run: list[str] = Field(default_factory=list)  # added by the PR, no result
     report_sha256: str | None = None  # of the raw report the results were read from
     seconds: float = 0
+    sandbox: netiso.SandboxRecord | None = None  # network isolation in force; None: legacy
 
 
 class Evidence(BaseModel):
@@ -136,6 +147,11 @@ class Evidence(BaseModel):
         for run in payload["runs"]:
             for varies in ("seconds", "report_sha256"):  # not part of the evidence's identity
                 run.pop(varies, None)
+            if run.get("sandbox") is None:  # evidence from before the record seals as before
+                run.pop("sandbox", None)
+            else:
+                for seen in ("hosts_contacted", "hosts_denied"):  # observations, not config
+                    run["sandbox"].pop(seen, None)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -242,16 +258,79 @@ def detect_tool(tree: Path, language: str, standards: Standards) -> str | None:
 
 
 class Sandbox:
-    """Runs shell commands in a tree, as an unprivileged user when one is given."""
+    """Runs shell commands in a tree, as an unprivileged user when one is given.
 
-    def __init__(self, user: str | None, timeout: int) -> None:
+    With a ``network`` policy (``forge tests run`` always passes one) every command is
+    hardened: it starts in a private network namespace (no network for the tests, package
+    indexes only for setup), with an allowlisted environment that can't carry secrets,
+    no inherited file descriptors, stdin from ``/dev/null`` and a private ``TMPDIR``.
+    Without one, commands run as before, with the host's network; ``forge.qualify`` and
+    ``forge.mutation`` still do (their agents and test runs aren't hardened yet).
+    """
+
+    def __init__(
+        self, user: str | None, timeout: int, network: netiso.NetworkPolicy | None = None
+    ) -> None:
         self.user = user
         self.timeout = timeout
+        self.network = network
+        self.method: netiso.Method = "none"
+        self.prefix: list[str] = []
+        self.note: str | None = None
+        self.refused: str | None = None  # set when the policy says not to run at all
+        self.degraded = False  # ran with less isolation than asked: evidence untrusted
+        self.hosts: list[str] = []
+        self.contacted: set[str] = set()
+        self.denied: set[str] = set()
+        self.connect: netiso.Connector = netiso.connect_public  # tests swap in a fake
+        if network is not None:
+            self._choose(network)
+
+    def _choose(self, network: netiso.NetworkPolicy) -> None:
+        if network.tests == "open" and network.setup == "open":
+            return  # nothing to isolate: the legacy behaviour, chosen explicitly
+        found = netiso.probe(self.user)
+        if found is not None:
+            self.method, self.prefix = found
+            return
+        fallback = network.fallback
+        if fallback == "auto":
+            fallback = "refuse" if self.user else "warn"
+        if fallback == "refuse":
+            self.refused = (
+                "no network isolation is available here (unshare and bwrap failed or are "
+                "missing), so the PR's code was not run; pass --network-fallback warn to "
+                "run it anyway as untrusted evidence"
+            )
+        else:
+            self.degraded = True
+            self.note = "no network isolation was available: ran with the network open"
+            print(f"forge: warning: {self.note}; the evidence is untrusted", file=sys.stderr)
 
     @property
     def isolation(self) -> Isolation:
         """'user' when commands run as the sandbox user, else 'none' (untrusted)."""
-        return "user" if self.user else "none"
+        return "user" if self.user and not self.degraded else "none"
+
+    def begin(self, tool: str | None) -> None:
+        """Start a run with ``tool``'s package indexes as setup's allowlist."""
+        allow = self.network is not None and self.network.setup == "allowlist"
+        self.hosts = netiso.setup_hosts(tool, self.network) if self.network and allow else []
+        self.contacted, self.denied = set(), set()
+
+    def record(self) -> netiso.SandboxRecord | None:
+        """The isolation in force for the current run, for the evidence."""
+        if self.network is None:
+            return None
+        isolated = self.method != "none"
+        tests: netiso.TestsNetwork = "none" if isolated and self.network.tests == "none" else "open"
+        setup: netiso.SetupNetwork = self.network.setup if isolated else "open"
+        return netiso.SandboxRecord(
+            method=self.method, tests_network=tests, setup_network=setup,
+            setup_hosts=self.hosts if setup == "allowlist" else [],
+            loopback="private" if tests == "none" else "host", note=self.note,
+            hosts_contacted=sorted(self.contacted), hosts_denied=sorted(self.denied),
+        )  # fmt: skip
 
     def _env(self, home: Path) -> dict[str, str]:
         keep = {"PATH", "LANG", "LC_ALL", "RUSTUP_HOME", "GOROOT", "JAVA_HOME"}
@@ -260,6 +339,9 @@ class Sandbox:
                    CARGO_HOME=str(home / "cargo"), npm_config_cache=str(home / "npm"))  # fmt: skip
         cargo_bin = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin"
         env["PATH"] = f"{env.get('PATH', '')}:{cargo_bin}"
+        if self.network is not None:
+            tmp = str(home / ".tmp")
+            env.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
         return env
 
     def own(self, path: Path) -> None:
@@ -287,12 +369,16 @@ class Sandbox:
         extra_env: dict[str, str] | None = None,
         log: Path | None = None,
         timeout: int | None = None,
+        phase: Literal["setup", "tests"] = "tests",
     ) -> int:
         """Run one shell command; returns its exit code (124 on timeout).
 
         ``extra_env`` adds variables (a task, an API endpoint); ``log`` keeps the output.
+        ``phase`` picks the network policy: setup may reach package indexes, tests none.
         """
         env = {**self._env(home), **(extra_env or {})}
+        if self.network is not None:
+            return self._run_hardened(command, cwd, env, log, timeout or self.timeout, phase)
         if self.user:
             assignments = [f"{k}={v}" for k, v in sorted(env.items())]
             args = ["sudo", "-n", "-u", self.user, "env", "-i", *assignments, "bash", "-c", command]
@@ -318,6 +404,64 @@ class Sandbox:
                 out.close()
             self.kill_all()  # nothing the PR started survives to touch the report
 
+    def _run_hardened(
+        self,
+        command: str,
+        cwd: Path,
+        env: dict[str, str],
+        log: Path | None,
+        timeout: int,
+        phase: Literal["setup", "tests"],
+    ) -> int:
+        assert self.network is not None  # noqa: S101 - only called with a policy
+        if self.refused:
+            return netiso.SHIM_FAILED
+        env, _ = netiso.scrub(env)
+        wanted = self.network.tests == "none" if phase == "tests" else self.network.setup != "open"
+        isolate = wanted and self.method != "none"
+        use_proxy = isolate and phase == "setup" and self.network.setup == "allowlist"
+        if use_proxy:
+            env.update(netiso.proxy_env())
+        script = 'mkdir -p -m 700 -- "$TMPDIR" || exit 125\n' + command
+        inner = ["env", "-i", *[f"{k}={v}" for k, v in sorted(env.items())], "bash", "-c", script]
+        if self.user:
+            inner = ["sudo", "-n", "-u", self.user, *inner]
+        out = log.open("ab") if log else None
+        with contextlib.ExitStack() as stack:
+            proxy = (
+                stack.enter_context(netiso.index_proxy(self.hosts, self.connect))
+                if use_proxy
+                else None
+            )
+            args = (
+                netiso.shim_command(self.prefix, proxy.path if proxy else None, inner)
+                if isolate
+                else inner
+            )
+            try:
+                proc = subprocess.run(  # noqa: S603 - Forge's own command line
+                    args,
+                    cwd=cwd,
+                    env={"PATH": os.environ.get("PATH", "")},
+                    stdin=subprocess.DEVNULL,
+                    close_fds=True,
+                    timeout=timeout,
+                    check=False,
+                    stdout=out or subprocess.DEVNULL,
+                    stderr=subprocess.STDOUT if out else subprocess.DEVNULL,
+                )
+                return proc.returncode
+            except subprocess.TimeoutExpired:
+                return 124
+            finally:
+                if out:
+                    out.close()
+                self.kill_all()  # nothing the PR started survives to touch the report
+                if proxy is not None:
+                    self.contacted |= proxy.contacted
+                    self.denied |= proxy.denied
+        return 124  # unreachable; keeps mypy's return analysis simple
+
 
 def run_tree(
     language: str,
@@ -332,8 +476,13 @@ def run_tree(
 ) -> Run:
     """Set up and run one language's tests on one prepared tree, and read the report."""
     tool = detect_tool(tree, language, standards)
+    sandbox.begin(tool)
     out = Run(language=language, tree=which, tool=tool, commands=[], isolation=sandbox.isolation,
-              ran=False, trusted_tests=trusted, restored=restored, ignored=ignored)  # fmt: skip
+              ran=False, trusted_tests=trusted, restored=restored, ignored=ignored,
+              sandbox=sandbox.record())  # fmt: skip
+    if sandbox.refused:
+        out.error = sandbox.refused
+        return out
     if tool is None or tool not in DEFAULTS:
         out.error = f"no test runner configured for {language}"
         return out
@@ -350,13 +499,15 @@ def run_tree(
     out.commands = [*setup, final]
     started = time.monotonic()
     for step in setup:
-        code = sandbox.run(step, tree, home)
+        code = sandbox.run(step, tree, home, phase="setup")
         if code != 0:
             out.error, out.exit_code = f"setup failed ({code}): {step}", code
             out.seconds = round(time.monotonic() - started, 1)
+            out.sandbox = sandbox.record()
             return out
     out.exit_code = sandbox.run(final, tree, home)
     out.seconds = round(time.monotonic() - started, 1)
+    out.sandbox = sandbox.record()
     read_report(out, tool, report)
     return out
 
@@ -470,10 +621,14 @@ def collect(
     shas: tuple[str, str, str],
     sandbox_user: str | None = None,
     timeout: int = 1800,
+    network: netiso.NetworkPolicy | None = None,
 ) -> Evidence:
-    """Run every language's tests at base and head and return sealed evidence."""
+    """Run every language's tests at base and head and return sealed evidence.
+
+    ``network`` hardens the run (see :class:`Sandbox`); None keeps the old behaviour.
+    """
     base_sha, head_sha, policy_sha = shas
-    sandbox = Sandbox(sandbox_user, timeout)
+    sandbox = Sandbox(sandbox_user, timeout, network)
     runs: list[Run] = []
     with tempfile.TemporaryDirectory(prefix="forge-testrun-") as tmp:
         work = Path(tmp)

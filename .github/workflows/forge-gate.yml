@@ -9,7 +9,7 @@
 #     -> this workflow (default branch)
 #          find   job: looks up the PR by head SHA through the API.
 #          tests  job: runs the target branch's tests against the PR's code as an
-#                      unprivileged user (forge tests run --sandbox-user).
+#                      unprivileged user with no network (forge tests run --sandbox-user).
 #          score  job: read-only token; fetches the PR head as data and scores it with
 #                      the test evidence. Forge never executes or imports PR code here.
 #          report job: never touches PR code; posts the scorecard and sets the
@@ -73,7 +73,10 @@ jobs:
 
   # Runs the PR's code: the target branch's tests and test config against the PR's code,
   # as an unprivileged user with an empty environment. Read-only token, no secrets; the
-  # evidence is written by Forge to a directory that user can't touch.
+  # evidence is written by Forge to a directory that user can't touch. The tests run in a
+  # private network namespace with no network (sudo unshare --net, which Ubuntu 24.04's
+  # AppArmor restriction on unprivileged user namespaces doesn't affect); setup reaches
+  # only the package indexes. If no namespace can be made, the run is refused (blocks).
   tests:
     name: Forge trusted tests
     needs: find
@@ -125,6 +128,7 @@ jobs:
         run: |
           mkdir -p out && chmod 700 out
           forge tests run --allow-exec --sandbox-user forge-sandbox \
+            --network isolated --setup-network allowlist --network-fallback refuse \
             --base "origin/${BASE_REF}" --head refs/forge/pr-head --out out/tests.json
 
       - uses: actions/upload-artifact@v4
