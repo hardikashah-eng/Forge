@@ -581,7 +581,7 @@ class _TreeSitter:
             return [*scope, name], public
         if lang == "rust" and t in ("trait_item", "mod_item"):
             name = self.text(node.child_by_field_name("name"))
-            vis = any(c.type == "visibility_modifier" for c in node.children)
+            vis = self._rust_pub(node)
             if t == "trait_item" and vis:
                 module.public_types.add(name)
             return [*scope, name], public and (vis or t == "trait_item")
@@ -621,10 +621,19 @@ class _TreeSitter:
                     module.public_types.add(name)
             return None, public
         if lang == "rust" and t in ("struct_item", "enum_item"):
-            if any(c.type == "visibility_modifier" for c in node.children):
+            if self._rust_pub(node):
                 module.public_types.add(self.text(node.child_by_field_name("name")))
             return None, public
         return None, public
+
+    def _rust_pub(self, node: ts.Node) -> bool:
+        """Whether a Rust item is visible outside its crate: a bare ``pub``. Restricted
+        visibility (``pub(crate)``, ``pub(super)``, ``pub(self)``, ``pub(in path)``) keeps
+        the item inside the crate, so it isn't public API."""
+        return any(
+            c.type == "visibility_modifier" and "".join(self.text(c).split()) == "pub"
+            for c in node.children
+        )
 
     def _cpp_class(
         self, body: ts.Node, scope: list[str], module: Module, public: bool, is_struct: bool
@@ -669,7 +678,7 @@ class _TreeSitter:
             name = self.text(node.child_by_field_name("name"))
             params_node = node.child_by_field_name("parameters")
             body = node.child_by_field_name("body")
-            is_public = public and any(c.type == "visibility_modifier" for c in node.children)
+            is_public = public and self._rust_pub(node)
         elif lang == "typescript" and t in (
             "function_declaration",
             "generator_function_declaration",
