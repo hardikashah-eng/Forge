@@ -1,0 +1,74 @@
+# Proposed by `forge propose-profile`. Nothing uses this file until a person reviews
+# it: check every rule (start with confidence: low), adjust scores, then save it as
+# .forge/risk-profile.yaml on the default branch. See docs/risk-profile.md.
+version: 1
+default: 0.2
+proposed_from: d2ba6481b086
+window_days: 365
+rules:
+- path: src/forge/**
+  score: 0.3
+  reason: 43 files; 0 bug-fix and 132 total commits in the window, 132 in the last 90 days; most-referenced
+    file used by 39 others; covered by CODEOWNERS; 4 of 43 files not named by any test
+  confidence: high
+  status: proposed
+- path: src/forge/commands/**
+  score: 0.2
+  reason: 9 files; 0 bug-fix and 9 total commits in the window, 9 in the last 90 days; most-referenced
+    file used by 35 others; covered by CODEOWNERS; 1 of 9 files not named by any test
+  confidence: medium
+  status: proposed
+- path: src/forge/dimensions/**
+  score: 0.3
+  reason: 12 files; 0 bug-fix and 29 total commits in the window, 29 in the last 90 days; most-referenced
+    file used by 22 others; covered by CODEOWNERS; 1 of 12 files not named by any test
+  confidence: high
+  status: proposed
+- path: src/forge/mcp_tools/**
+  score: 0.2
+  reason: 4 files; 0 bug-fix and 3 total commits in the window, 3 in the last 90 days; most-referenced
+    file used by 10 others; covered by CODEOWNERS
+  confidence: low
+  status: proposed
+- path: src/forge/runners/**
+  score: 0.2
+  reason: 7 files; 0 bug-fix and 11 total commits in the window, 11 in the last 90 days; most-referenced
+    file used by 24 others; covered by CODEOWNERS; 1 of 7 files not named by any test
+  confidence: medium
+  status: proposed
+- path: tools/**
+  score: 0.1
+  reason: 1 files; 0 bug-fix and 1 total commits in the window, 1 in the last 90 days; most-referenced
+    file used by 0 others; 1 of 1 files not named by any test
+  confidence: low
+  status: proposed
+- path: src/forge/commands/dimensions.py
+  score: 0.4
+  reason: 0 bug-fix and 1 total commits in the window, 1 in the last 90 days; used by 35 other files;
+    covered by CODEOWNERS
+  confidence: low
+  status: proposed
+- path: src/forge/compliance.py
+  score: 0.5
+  reason: 0 bug-fix and 11 total commits in the window, 11 in the last 90 days; used by 19 other files;
+    covered by CODEOWNERS
+  confidence: medium
+  status: proposed
+- path: src/forge/report.py
+  score: 0.5
+  reason: 0 bug-fix and 7 total commits in the window, 7 in the last 90 days; used by 24 other files;
+    covered by CODEOWNERS
+  confidence: medium
+  status: proposed
+- path: src/forge/runners/python.py
+  score: 0.4
+  reason: 0 bug-fix and 4 total commits in the window, 4 in the last 90 days; used by 24 other files;
+    covered by CODEOWNERS
+  confidence: low
+  status: proposed
+- path: src/forge/scorecard.py
+  score: 0.5
+  reason: 0 bug-fix and 5 total commits in the window, 5 in the last 90 days; used by 39 other files;
+    covered by CODEOWNERS
+  confidence: medium
+  status: proposed
