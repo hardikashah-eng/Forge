@@ -1,0 +1,10 @@
+# gitleaks config: the default rules, plus allowlist entries for known false positives.
+# Each entry is scoped as narrowly as possible and says why. See docs/security-checks.md.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixture, not a secret: the textbook example GUID 3f2504e0-4f89-11d3-9a0c-0305e82c3301 in tests/test_data_secrets.py, on the branch of closed PR #65. The secret scan reads every branch's history, so it failed every PR."
+commits = ["3a467dff6d8feae40907ba3f946d3c37cf4c7a64"]
+paths = ['''^tests/test_data_secrets\.py$''']
