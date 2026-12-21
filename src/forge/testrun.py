@@ -381,7 +381,10 @@ def read_report(out: Run, tool: str, report: Path) -> None:
 # ── reports ─────────────────────────────────────────────────────────────────────────
 
 
-def _junit(path: Path) -> list[TestOutcome]:
+def _junit(path: Path, pytest_classes: bool = False) -> list[TestOutcome]:
+    """A JUnit XML report. ``pytest_classes``: the report is pytest's, whose ``classname``
+    is ``module.TestClass`` for a class-based test. Other runners put other things there
+    (ctest the test's own name, vitest the file), so only pytest's names get the class."""
     if not path.is_file():
         return []
     try:
@@ -393,7 +396,7 @@ def _junit(path: Path) -> list[TestOutcome]:
         name = case.get("name", "")
         classname = case.get("classname", "")
         last = classname.split(".")[-1] if classname else ""
-        if last[:1].isupper() and last.startswith("Test"):
+        if pytest_classes and last.startswith("Test"):
             name = f"{last}.{name}"  # pytest class-based tests, as the code model names them
         outcome: Outcome = "passed"
         if case.find("failure") is not None or case.find("error") is not None:
@@ -455,8 +458,8 @@ def _jest(path: Path) -> list[TestOutcome]:
 def parse(tool: str, report: Path) -> list[TestOutcome]:
     """Read a test runner's report from the report directory."""
     path = report / REPORT_FILES[tool]
-    reader = {"go-test": _go, "cargo-test": _cargo, "jest": _jest}.get(tool, _junit)
-    results = reader(path)
+    reader = {"go-test": _go, "cargo-test": _cargo, "jest": _jest}.get(tool)
+    results = reader(path) if reader else _junit(path, pytest_classes=tool == "pytest")
     return sorted(results, key=lambda r: (r.name, r.outcome))
 
 
