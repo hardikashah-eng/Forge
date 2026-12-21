@@ -84,7 +84,7 @@ No shared file changes: a new module in `src/forge/`, one in `commands/`, one in
 - strings, Go raw strings, Markdown and Rust lifetimes aren't mistaken for comments;
 - two markers on one line keep separate reasons; a Python file that doesn't tokenize is still scanned;
 - `collect` on real git history: rewritten and moved suppressions aren't new; new ones in Python, TypeScript and `.semgrepignore` are; a lint marker naming `S603` is security; removals and a binary file are reported; the fingerprint is stable;
-- the Markdown table orders security first and caps at 25 rows;
+- the Markdown table orders security first and caps at 25 rows; formatter markers alone give no section;
 - `forge suppressions` JSON, Markdown, `--fail-on` and a bad ref;
 - `forge score`: the section appears in `--markdown-out`, the fingerprint is identical with `--no-suppressions`, and the flag removes the section;
 - the MCP tool registers its declared name and returns the report.
@@ -102,6 +102,7 @@ No shared file changes: a new module in `src/forge/`, one in `commands/`, one in
 - **Not scored or gated.** Keeps every locked spec and the December 20 policy intact; the cost is that an agent can still suppress and pass. `--fail-on` lets a repo make it binding as its own check.
 - **Counting by (marker, codes) over all files.** Assumes moving a suppression with the same codes is not a new decision. A PR that removes `# noqa: E501` in one place and adds it elsewhere shows nothing.
 - **Ignore files count every added entry**, structured or not (`osv-scanner.toml`), so a few structural lines (`[[IgnoredVulns]]`) appear as entries. Erring towards showing.
+- **Formatter markers are counted, not listed.** `# fmt: skip` and `prettier-ignore` hide layout only. On `main`, the last three commits added 42 suppressions and all 42 were formatter markers, so listing them would bury the ones that matter. They stay in the JSON and the summary.
 - **Reasons are shown, not judged.**
 
 ## Follow-ups

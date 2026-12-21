@@ -32,13 +32,13 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
     p.add_argument("--fail-on", choices=FAIL_ON, default="none",
                    help="exit 1 when the PR adds a security suppression, a blanket one "
-                   "(no rule named) or any (default: none)")  # fmt: skip
+                   "(no rule named) or any but formatter markers (default: none)")  # fmt: skip
 
 
 def failing(report: suppressions.Report, fail_on: str) -> list[suppressions.Suppression]:
     """The added suppressions that ``--fail-on`` counts."""
     if fail_on == "any":
-        return list(report.added)
+        return suppressions.reviewable(report)
     if fail_on == "security":
         return [s for s in report.added if s.category == "security"]
     if fail_on == "blanket":

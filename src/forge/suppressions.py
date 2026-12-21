@@ -163,7 +163,7 @@ MARKERS: tuple[Marker, ...] = (
         takes_codes=False,
     ),
     Marker(
-        "fmt-off",
+        "fmt",
         "formatter",
         "format",
         "line",
@@ -592,14 +592,21 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("`", "'")
 
 
+def reviewable(report: Report) -> list[Suppression]:
+    """The added suppressions a reviewer should look at: all but formatter markers
+    (``# fmt: skip``, ``prettier-ignore``), which hide layout, not findings."""
+    return [s for s in report.added if s.category != "format"]
+
+
 def markdown(report: Report) -> str:
-    """The scorecard section; empty when the PR adds no suppression."""
-    if not report.added:
+    """The scorecard section; empty when the PR adds nothing but formatter markers."""
+    shown = reviewable(report)
+    if not shown:
         return ""
-    rows = sorted(report.added, key=lambda s: (CATEGORIES.index(s.category), s.path, s.line))
+    rows = sorted(shown, key=lambda s: (CATEGORIES.index(s.category), s.path, s.line))
     lines = [
         "\n### Suppressions added (informational)\n",
-        f"This PR adds **{len(report.added)}** inline suppression(s) that hide findings from "
+        f"This PR adds **{len(rows)}** inline suppression(s) that hide findings from "
         "linters, type checkers or scanners, so Compliance and Security can't see what they "
         "silence. Not scored or gated; check each one has a reason. "
         f"Summary: {summary(report)}.\n",
@@ -613,6 +620,10 @@ def markdown(report: Report) -> str:
                      f"{s.category} | {rules} | {reason} |")  # fmt: skip
     if len(rows) > MAX_ROWS:
         lines.append(f"\n…and {len(rows) - MAX_ROWS} more (`forge suppressions --json`).")
+    formatting = len(report.added) - len(rows)
+    if formatting:
+        lines.append(f"\n{formatting} formatter marker(s) (`fmt: skip`, `prettier-ignore`…) "
+                     "not listed; they hide layout, not findings.")  # fmt: skip
     if report.skipped:
         lines.append(f"\nNot read: {', '.join(report.skipped[:10])}.")
     return "\n".join(lines) + "\n"

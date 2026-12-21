@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -44,7 +44,7 @@ def _hits(path: str, text: str) -> list[tuple[int, str, str, tuple[str, ...], st
         ),
         ("a.py", "os.system(c)  # nosec B605", ("nosec", "line", ("B605",), None)),
         ("a.py", "def f():  # pragma: no cover", ("pragma-no-cover", "block", (), None)),
-        ("a.py", "x = [1,2]  # fmt: off", ("fmt-off", "block", (), None)),
+        ("a.py", "x = [1,2]  # fmt: off", ("fmt", "block", (), None)),
         (
             "a.ts",
             "// eslint-disable-next-line no-console -- debug only",
@@ -208,6 +208,18 @@ def test_removed_suppressions_and_unreadable_files(repo: Path) -> None:
     assert suppressions.markdown(report) == ""
 
 
+def test_formatter_markers_alone_show_no_section(repo: Path) -> None:
+    base = _commit(repo, {"a.py": "x = 1\n", "b.ts": "export const b = 1;\n"}, "base")
+    head = _commit(repo, {"a.py": "x = [1,2]  # fmt: skip\n",
+                          "b.ts": "// prettier-ignore\nexport const b = 1;\n"}, "head")  # fmt: skip
+    report = suppressions.collect(repo, base, head)
+    assert [s.marker for s in report.added] == ["fmt", "prettier-ignore"]
+    assert suppressions.reviewable(report) == [] and suppressions.markdown(report) == ""
+    head2 = _commit(repo, {"a.py": "x = [1,2]  # fmt: skip\ny = f()  # noqa: F821\n"}, "more")
+    text = suppressions.markdown(suppressions.collect(repo, base, head2))
+    assert "**1**" in text and "2 formatter marker(s)" in text and "fmt (" not in text
+
+
 def test_report_is_deterministic(repo: Path) -> None:
     base = _commit(repo, {"a.py": "x = 1\n"}, "base")
     head = _commit(repo, {"a.py": "x = 1  # noqa\n"}, "head")
@@ -276,7 +288,7 @@ class _Server:
 
 def test_mcp_tool(repo: Path) -> None:
     server = _Server()
-    mcp_suppressions.register(server)  # type: ignore[arg-type]
+    mcp_suppressions.register(cast(Any, server))
     assert set(server.tools) == set(mcp_suppressions.TOOLS)
     base = _commit(repo, {"a.go": "package a\n"}, "base")
     head = _commit(repo, {"a.go": "package a\n\nvar x = f() //nolint\n"}, "head")

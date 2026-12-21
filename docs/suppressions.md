@@ -13,7 +13,7 @@ forge suppressions --base origin/main --fail-on security   # exit 1 if a securit
 
 MCP: `suppression_report(repo_path, base, head)`.
 
-`forge score` adds a *Suppressions added (informational)* section to the scorecard when the PR adds any, and nothing when it adds none. `--no-suppressions` leaves it out. The gate's scorecard gets it with no workflow change, because the section comes from `forge score` itself.
+`forge score` adds a *Suppressions added (informational)* section to the scorecard when the PR adds any, and nothing when it adds none. Formatter markers (`# fmt: skip`, `prettier-ignore`) hide layout, not findings, so they are counted in the summary but not listed, and a PR that adds only those gets no section. `--fail-on any` ignores them too; `--json` has them all. `--no-suppressions` leaves it out. The gate's scorecard gets it with no workflow change, because the section comes from `forge score` itself.
 
 ## What it finds
 
