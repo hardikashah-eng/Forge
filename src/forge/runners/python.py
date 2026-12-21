@@ -53,6 +53,8 @@ def _ruff_config_args(spec: CheckSpec) -> list[str]:
     args = ["--isolated"]
     if spec.line_length is not None:
         args += ["--line-length", str(spec.line_length)]
+    if spec.target_version is not None:
+        args += ["--target-version", spec.target_version]
     if spec.per_file_ignores:
         table = ", ".join(
             f"{json.dumps(pattern)} = {json.dumps(codes)}"
