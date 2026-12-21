@@ -94,10 +94,16 @@ class PythonRunner:
         if spec.select:
             args += ["--select", ",".join(spec.select)]
         proc = _tool(*args, "--", *files, cwd=root)
+        # With --exit-zero ruff exits 0 whatever it finds; anything else (2: a selector or
+        # setting it doesn't know, 1: no ruff in this interpreter) means it didn't lint, and
+        # its empty output must not read as "no findings".
         try:
-            items = json.loads(proc.stdout or "[]")
+            items = json.loads(proc.stdout or "[]") if proc.returncode == 0 else None
         except json.JSONDecodeError:
-            result.checks_failed_to_run["lint"] = (proc.stderr or proc.stdout).strip()[:500]
+            items = None
+        if not isinstance(items, list):
+            why = (proc.stderr or proc.stdout).strip()[:500] or f"ruff exited {proc.returncode}"
+            result.checks_failed_to_run["lint"] = why
             return
         result.checks_run.append("lint")
         result.tool_versions["ruff"] = _version("ruff", root)
