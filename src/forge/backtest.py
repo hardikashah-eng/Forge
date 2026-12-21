@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from forge import outcomes, scorecard
+from forge import gitpaths, outcomes, scorecard
 from forge.outcomes import CODE_SUFFIXES, DAY, Outcome
 
 
@@ -201,7 +201,7 @@ def _changes_code(repo: Path, outcome: Outcome) -> str | None:
     parents = _git(repo, "log", "-1", "--format=%P", outcome.sha).split()
     if not parents:
         return None
-    changed = _git(repo, "diff", "--name-only", parents[0], outcome.sha).splitlines()
+    changed = gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", parents[0], outcome.sha))
     return parents[0] if any(p.endswith(CODE_SUFFIXES) for p in changed) else None
 
 

@@ -249,7 +249,10 @@ class _Ledger:
 def _changed(repo: Path, pr: _Pr) -> list[str]:
     if pr.parent is None:
         return []
-    return _git(repo, "diff", "--name-only", pr.parent, pr.sha).splitlines()
+    # -z: raw paths, not C-quoted ones (same as gitpaths.split_paths, inlined so this file
+    # keeps its imports unchanged for the open PRs that edit them).
+    raw = _git(repo, "diff", "-z", "--name-only", pr.parent, pr.sha)
+    return [path for path in raw.split("\0") if path]
 
 
 def _old_hunks(repo: Path, old: str, new: str, path: str) -> list[tuple[int, int]]:
