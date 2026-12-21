@@ -24,8 +24,9 @@ import io
 import keyword
 import re
 import tokenize
+from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 import tree_sitter as ts
@@ -52,6 +53,7 @@ class Function:
     complexity: int
     nesting: int
     decorated: bool = False
+    overload: str = ""  # C++ only: parameter types and qualifiers, e.g. "(int, long) const"
 
     @property
     def length(self) -> int:
@@ -82,11 +84,51 @@ class Module:
     public_types: set[str] = field(default_factory=set)
 
     def public(self) -> dict[str, Function]:
-        return {f.qualname: f for f in self.functions if f.is_public}
+        """Public functions by qualified name. C++ overloads (two or more public
+        definitions with one qualified name) are keyed by name and parameter types,
+        ``ns::f(int)``, so none hides another; every other function keeps its plain name."""
+        found = [f for f in self.functions if f.is_public]
+        names = Counter(f.qualname for f in found)
+        return {
+            f.qualname + f.overload if names[f.qualname] > 1 and f.overload else f.qualname: f
+            for f in found
+        }
 
     def in_test(self, fn: Function) -> bool:
         """True for a function that is itself a test (e.g. Rust ``#[test]`` in a source file)."""
         return any(t.start <= fn.start and fn.end <= t.end for t in self.tests)
+
+
+def match_public(old: dict[str, Function], new: dict[str, Function]) -> dict[str, Function | None]:
+    """Each base key of ``Module.public()`` mapped to the same function at the head, or
+    None when it's gone.
+
+    Keys that are equal pair first, then C++ overloads with the same name and parameter
+    types. What's left of one name pairs only when exactly one function of that name is
+    left on each side (a single function whose parameters changed); otherwise the base
+    overloads left over have no counterpart."""
+    pairs: dict[str, str | None] = {k: k for k in old if k in new}
+    taken = set(pairs)
+    by_overload = {(f.qualname, f.overload): k for k, f in new.items() if k not in taken}
+    for key, func in old.items():
+        found = by_overload.get((func.qualname, func.overload))
+        if key not in pairs and found is not None and found not in taken:
+            pairs[key] = found
+            taken.add(found)
+    left_old: dict[str, list[str]] = {}
+    left_new: dict[str, list[str]] = {}
+    for key, func in old.items():
+        if key not in pairs:
+            left_old.setdefault(func.qualname, []).append(key)
+    for key, func in new.items():
+        if key not in taken:
+            left_new.setdefault(func.qualname, []).append(key)
+    for qualname, keys in left_old.items():
+        heads = left_new.get(qualname, [])
+        single = len(keys) == 1 and len(heads) == 1
+        for key in keys:
+            pairs[key] = heads[0] if single else None
+    return {key: new[found] if found is not None else None for key, found in pairs.items()}
 
 
 _SUFFIXES: dict[str, str] = {
@@ -499,6 +541,11 @@ class _TreeSitter:
         root = self.tree.root_node
         module = Module(language=self.lang.name, path=self.path)
         self._functions(root, [], module, public_scope=True)
+        if self.lang.name == "cpp":
+            overloads = self._cpp_overloads(root)
+            module.functions = [
+                replace(f, overload=overloads.get((f.start, f.end), "")) for f in module.functions
+            ]
         module.tests = self._tests(root)
         module.imports = self._imports(root)
         module.names = {
@@ -802,6 +849,59 @@ class _TreeSitter:
                 if p.type == "parameter_declaration":
                     required.append(ident)
         return tuple(names), tuple(required)
+
+    def _cpp_overloads(self, root: ts.Node) -> dict[tuple[int, int], str]:
+        """Each C++ function definition's line span mapped to its ``_overload``."""
+        found: dict[tuple[int, int], str] = {}
+        for node in self.walk(root):
+            if node.type != "function_definition":
+                continue
+            declarator = node.child_by_field_name("declarator")
+            while declarator is not None and declarator.type != "function_declarator":
+                declarator = declarator.child_by_field_name("declarator")
+            if declarator is not None:
+                span = (node.start_point[0] + 1, node.end_point[0] + 1)
+                found[span] = self._overload(declarator.child_by_field_name("parameters"))
+        return found
+
+    def _overload(self, params: ts.Node | None) -> str:
+        """C++: what tells overloads apart, the parameter types and the function's own
+        ``const``, ``volatile`` and ``&``/``&&`` qualifiers, e.g. ``(int, long) const``.
+        Parameter names and default values are left out. Empty for other languages."""
+        if self.lang.name != "cpp" or params is None:
+            return ""
+        types: list[str] = []
+        for p in params.children:
+            if p.type == "...":
+                types.append("...")
+            elif p.type in (
+                "parameter_declaration",
+                "optional_parameter_declaration",
+                "variadic_parameter_declaration",
+            ):
+                types.append(self._cpp_param_type(p))
+        owner = params.parent
+        quals = [
+            self.text(c)
+            for c in (owner.children if owner is not None else [])
+            if c.start_byte >= params.end_byte and c.type in ("type_qualifier", "ref_qualifier")
+        ]
+        return "(" + ", ".join(types) + ")" + "".join(" " + q for q in quals)
+
+    def _cpp_param_type(self, p: ts.Node) -> str:
+        """One C++ parameter without its name and default value: ``const std::string& s =
+        ""`` is ``const std::string&``."""
+        default = p.child_by_field_name("default_value")
+        end = default.start_byte if default is not None else p.end_byte
+        declarator = p.child_by_field_name("declarator")
+        names = self.walk(declarator) if declarator is not None else iter(())
+        name = next((n for n in names if n.type == "identifier"), None)
+        if name is not None and name.end_byte <= end:
+            raw = self.src[p.start_byte : name.start_byte] + self.src[name.end_byte : end]
+        else:
+            raw = self.src[p.start_byte : end]
+        text = re.sub(r"\s+", " ", raw.decode("utf-8", errors="replace")).strip().rstrip("=")
+        return re.sub(r"\s*([&*,<>:()\[\]])\s*", r"\1", text.strip())
 
     # cognitive complexity --------------------------------------------------------------
 

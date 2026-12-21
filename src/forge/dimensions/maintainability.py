@@ -238,10 +238,7 @@ class Maintainability(Dimension):
             if head is None:
                 continue
             base = _langs.module(ctx, "base", path)
-            old = base.public() if base else {}
-            for name, func in head.public().items():
-                if name in old or head.in_test(func):
-                    continue
+            for name, func in _langs.new_public(base, head).items():
                 total += 1
                 if func.has_doc:
                     documented += 1

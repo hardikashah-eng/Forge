@@ -7,7 +7,7 @@ from fractions import Fraction
 
 import yaml
 
-from forge import globs, pyast
+from forge import codemodel, globs, pyast
 from forge.context import Context
 from forge.dimensions import Dimension, DimensionResult, Item, Signal, _langs, round_half_up
 from forge.spec import Spec
@@ -137,14 +137,14 @@ class Breaks(Dimension):
                 continue
             head = _langs.module(ctx, "head", path)
             old_api = base.public()
-            new_api = head.public() if head else {}
+            pairs = codemodel.match_public(old_api, head.public() if head else {})
             c = criticality(ctx, path, default_c)
             for name, func in sorted(old_api.items()):
                 if base.in_test(func):
                     continue
                 used = refs[lang].get(func.name, set()) - {path}
                 where = f" (used in {sorted(used)[0]})" if used else ""
-                after = new_api.get(name)
+                after = pairs[name]
                 if after is None:
                     kind = "removed_used" if used else "removed_unused"
                     message = f"public {name} was removed{where}"
