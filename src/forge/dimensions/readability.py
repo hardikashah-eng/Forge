@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
 import tokenize
 from pathlib import Path
+from typing import Any
 
 from forge import codemodel, pyast
 from forge.context import Context
@@ -67,8 +69,7 @@ class Readability(Dimension):
                             Item(signal="explained", path=path, line=fn.start,
                                  message=f"{fn.qualname} is complex and unexplained")
                         )  # fmt: skip
-        naming = self._naming(ctx, files, spec, result)
-        naming_lines = changed_lines
+        naming, naming_lines = self._naming(ctx, files, spec, result, changed_lines)
         for path in _langs.changed(ctx, tests=True) + _langs.changed(ctx):
             source = ctx.read("head", path)
             mod = _langs.module(ctx, "head", path)
@@ -140,22 +141,26 @@ class Readability(Dimension):
             )  # fmt: skip
         return count
 
-    def _naming(self, ctx: Context, files: list[str], spec: Spec, result: DimensionResult) -> int:
+    def _naming(
+        self, ctx: Context, files: list[str], spec: Spec, result: DimensionResult, lines: int
+    ) -> tuple[int, int]:
+        """Naming findings on changed Python lines, and the changed lines they count against.
+
+        When ruff gives no verdict, Python's lines don't count: (0, 0), never a clean pass.
+        """
         if not files:
-            return 0
-        rules = ",".join(spec.params["naming_rules"])
+            return 0, lines
+        selected = tuple(str(rule) for rule in spec.params["naming_rules"])
         proc = _tool(
             "ruff", "check", "--isolated", "--no-cache", "--exit-zero",
-            "--output-format", "json", "--select", rules, "--", *files,
+            "--output-format", "json", "--select", ",".join(selected), "--", *files,
             cwd=ctx.head_tree,
         )  # fmt: skip
-        try:
-            findings = json.loads(proc.stdout or "[]")
-        except json.JSONDecodeError:
-            result.incomplete.append("naming check could not run")
-            return 0
+        findings = _ruff_verdict(proc, result)
+        if findings is None:
+            return 0, 0
         count = 0
-        for item in findings:
+        for item in _selected_findings(findings, selected):
             path = Path(item["filename"]).resolve().relative_to(ctx.head_tree.resolve()).as_posix()
             line = int(item["location"]["row"])
             if line in ctx.line_changes(path)[0]:
@@ -164,4 +169,33 @@ class Readability(Dimension):
                     Item(signal="naming", path=path, line=line,
                          message=f"{item['code']}: {item['message']}")
                 )  # fmt: skip
-        return count
+        return count, lines
+
+
+def _ruff_verdict(
+    proc: subprocess.CompletedProcess[str], result: DimensionResult
+) -> list[dict[str, Any]] | None:
+    """ruff's findings, or None (noted as incomplete) when it gave no verdict.
+
+    With ``--exit-zero`` ruff exits 0 whenever it checked the files, findings or not; any
+    other exit (ruff missing, a crash) or output that isn't a list of findings is no verdict.
+    """
+    try:
+        findings = json.loads(proc.stdout or "[]") if proc.returncode == 0 else None
+    except json.JSONDecodeError:
+        findings = None
+    if isinstance(findings, list):
+        return findings
+    why = (proc.stderr or "").strip().splitlines()
+    detail = f" (ruff exited {proc.returncode}: {why[-1]})" if why else ""
+    result.incomplete.append(f"naming check could not run{detail}")
+    return None
+
+
+def _selected_findings(
+    findings: list[dict[str, Any]], selected: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """Findings of the selected rules only. ruff reports syntax errors whatever is selected
+    (code ``invalid-syntax``); they aren't naming findings, and the file is already listed
+    as not parsed."""
+    return [f for f in findings if str(f.get("code") or "").startswith(selected)]
