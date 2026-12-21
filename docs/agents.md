@@ -119,6 +119,8 @@ forge agent retire  --registry ./agent-registry --name old-bot --reason "replace
 
 An onboarding lapses after `expiry_days`, or when the agent's commits declare a version other than the one it qualified with (`Forge-Agent-Version:` trailer). Both need a requalification.
 
+A retired agent can't come back under its old name: register it under a new one. Its `--login` accounts are free again, so the successor can keep the same bot account, and the gate then checks the successor's record for it.
+
 ## At the gate
 
 Set the repository variable `FORGE_REGISTRY_REPO` (and, for a private registry, the secret `FORGE_REGISTRY_TOKEN`). The Forge gate then checks every PR whose author is a bot account, or whose commits declare `Forge-Agent:`:
