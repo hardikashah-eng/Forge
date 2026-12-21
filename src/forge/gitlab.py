@@ -20,6 +20,16 @@ STATUS_NAME = "Forge compliance gate"
 _STATES = {"success": "success", "failure": "failed", "error": "failed", "pending": "pending"}
 
 
+def is_forge_note(note: dict[str, Any]) -> bool:
+    """Forge's own scorecard note: not a system note, and starting with the marker, which
+    Forge always writes first. A reply that quotes the scorecard keeps the marker further
+    down, and is someone else's note. (A reply can't be told apart by its type: GitLab turns
+    Forge's own note into a ``DiscussionNote`` once anyone replies to it.)"""
+    if note.get("system"):
+        return False
+    return str(note.get("body") or "").lstrip().startswith(MARKER)
+
+
 class AuthError(RuntimeError):
     """GitLab settings are missing or unsafe."""
 
@@ -54,7 +64,7 @@ class Client:
         body = {"body": f"{MARKER}\n{markdown}"}
         notes = http.numbered_pages(lambda page: self.request("GET", page), f"{base}?sort=asc")
         for note in notes:
-            if MARKER in str(note.get("body", "")) and not note.get("system"):
+            if is_forge_note(note):
                 self.request("PUT", f"{base}/{note['id']}", body)
                 break
         else:
