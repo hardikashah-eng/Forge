@@ -11,9 +11,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 GateLevel = Literal["pass", "review", "block"]
+
+# These gate on evidence (failed checks, weakened tests, scanner findings), not on how well a
+# score predicts regressions, so the proof never measures them and policy can't demote them.
+EVIDENCE_DIMENSIONS = frozenset({"compliance", "security"})
 
 
 class ApprovalPolicy(BaseModel):
@@ -91,6 +95,8 @@ class DimensionPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
+    # Scored and shown, but never gates: for dimensions that don't beat PR size in the proof.
+    informational: bool = False
     gates: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -135,6 +141,13 @@ class Policy(BaseModel):
     repeats: Repeats = Field(default_factory=Repeats)
     dimensions: dict[str, DimensionPolicy] = Field(default_factory=dict)
     auto_approve: AutoApprovePolicy = Field(default_factory=AutoApprovePolicy)
+
+    @model_validator(mode="after")
+    def _evidence_always_gates(self) -> Policy:
+        for dimension_id in sorted(EVIDENCE_DIMENSIONS & self.dimensions.keys()):
+            if self.dimensions[dimension_id].informational:
+                raise ValueError(f"{dimension_id} gates on evidence and can't be informational")
+        return self
 
 
 class LoadedPolicy(BaseModel):
