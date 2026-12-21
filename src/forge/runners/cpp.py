@@ -21,6 +21,8 @@ _DIAG = re.compile(
     r"(?: \[(?P<code>[\w.,-]+)\])?$"
 )
 _HEADERS = (".h", ".hh", ".hpp", ".hxx")
+# clang-tidy checks Forge always runs, before the ones its standards select or name.
+BASE_CHECKS = ("bugprone-*", "performance-*", "clang-analyzer-core.*")
 
 
 class CppRunner:
@@ -110,10 +112,9 @@ class CppRunner:
         result.tool_versions["clang-tidy"] = version_of([tidy, "--version"], root, work)
         result.checks_run.append("lint")
         checks = sorted({c for r in standards.active_rules() for c in r.codes_for("clang_tidy")})
-        base = ["bugprone-*", "performance-*", "clang-analyzer-core.*"]
         spec = standards.checks.get("lint")
         extra = [str(c) for c in getattr(spec, "select", [])] if spec is not None else []
-        selected = ",".join(["-*", *base, *extra, *checks])
+        selected = ",".join(["-*", *BASE_CHECKS, *extra, *checks])
         cdb = ["-p", str(root)] if (root / "compile_commands.json").is_file() else []
         for path in files:
             args = [tidy, "--quiet", f"-checks={selected}", *cdb, path]

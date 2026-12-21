@@ -50,7 +50,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 3. Risk profiling
 
-🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. `forge scan-repo` and `forge propose-profile` (MCP `scan_repo`, `propose_profile`) draft it from history: bug fixes, churn, how many files use each one, sensitive names and CODEOWNERS, with a reason and a confidence per rule; a person reviews it before it's used ([docs/risk-profile.md](docs/risk-profile.md)). `forge detect-drift` (MCP `detect_drift`) compares the reviewed profile with a fresh draft and with PRs reverted since the review, and proposes raises for new hot spots and reverted low-rated files; cooled areas are reported but never lowered, and the live profile is never written ([docs/drift.md](docs/drift.md)). ⬜ Adopting each repo's existing linter and type-check config when proposing standards.
+🟡 Risk reads a reviewed `.forge/risk-profile.yaml` and says when there is none; policy can require one. `forge scan-repo` and `forge propose-profile` (MCP `scan_repo`, `propose_profile`) draft it from history: bug fixes, churn, how many files use each one, sensitive names and CODEOWNERS, with a reason and a confidence per rule; a person reviews it before it's used ([docs/risk-profile.md](docs/risk-profile.md)). `forge detect-drift` (MCP `detect_drift`) compares the reviewed profile with a fresh draft and with PRs reverted since the review, and proposes raises for new hot spots and reverted low-rated files; cooled areas are reported but never lowered, and the live profile is never written ([docs/drift.md](docs/drift.md)). `forge propose-standards` (MCP `propose_standards`) reads the repo's own ruff, ESLint (JSON/YAML only; JavaScript configs are never run), golangci-lint, clippy and clang-tidy configs and drafts each language's standards from them: line length, target version and the codes the repo switches off, each with its source file, so Forge doesn't flag what the linter deliberately allows; loosening a defect-tier check is left for a person to decide ([docs/linter-configs.md](docs/linter-configs.md)). ⬜ Adopting each repo's type-check config (mypy, tsc).
 
 #### 4. Risk-based auto-approval
 
@@ -418,6 +418,7 @@ One tool per row, in alphabetical order:
 | `list_standards` | Each language's rules and which ones are enforced |
 | `mutation_report` | Mutation testing on the changed Python lines: which small breaks the tests catch; shown, never scored ([docs/mutation-testing.md](docs/mutation-testing.md)) |
 | `propose_profile` | Draft a risk profile with a reason and confidence per rule, for review |
+| `propose_standards` | Draft each language's standards from the repo's own linter configs, for review |
 | `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |

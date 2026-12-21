@@ -42,3 +42,7 @@ These weights are a starting point for the review, not a locked formula: nothing
 3. Add `reviewed_by:` to the rules you checked, remove the `status` lines, and save the file as `.forge/risk-profile.yaml` in a PR. `forge propose-profile` refuses to write that file itself.
 
 Re-run it after big changes; comparing two proposals shows where risk moved.
+
+## Standards from the repo's linter configs
+
+Alongside the risk profile, `forge propose-standards` (MCP `propose_standards`) drafts each language's `.forge/standards/<language>.proposed.yaml` from the repo's own ruff, ESLint, golangci-lint, clippy and clang-tidy configs, so Forge doesn't flag what the repo's linter deliberately allows. Each adopted setting names its source file, and anything that would switch off a defect-tier check is left for the reviewer. See [linter-configs.md](linter-configs.md).

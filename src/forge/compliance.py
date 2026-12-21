@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, bypass, crosscheck, globs, rulecheck, testrun
+from forge import __version__, bypass, crosscheck, globs, lintignore, rulecheck, testrun
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import check_tests
@@ -281,6 +281,9 @@ def _score_language(
     base_files = [f for f in files if (base_tree / f).is_file()]
     head_run = runner.run(head_tree, present, standards, work / "head", allow_exec)
     base_run = runner.run(base_tree, base_files, standards, work / "base", allow_exec)
+    # Codes the repo's own linter deliberately allows, as its reviewed standards adopted.
+    head_run.findings = lintignore.apply(head_run.findings, standards)
+    base_run.findings = lintignore.apply(base_run.findings, standards)
     head_run.findings += rulecheck.check(head_tree, present, standards)
     base_run.findings += rulecheck.check(base_tree, base_files, standards)
 
