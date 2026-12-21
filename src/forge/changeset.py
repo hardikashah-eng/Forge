@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field
 
-from forge import __version__, scorecard
+from forge import __version__, numstat, scorecard
 from forge import spec as spec_mod
 from forge.dimensions import Direction, round_half_up, threshold_gate, worst
 from forge.policy import GateLevel
@@ -77,15 +77,10 @@ def load_manifest(path: Path) -> Manifest:
 
 def _changed_lines(member: Member, card: Scorecard) -> int:
     out = subprocess.run(
-        ["git", "-C", str(member.repo), "diff", "--numstat", card.base, card.head],
+        ["git", "-C", str(member.repo), *numstat.diff_args(card.base, card.head, renames=True)],
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
-    total = 0
-    for row in out.splitlines():
-        added, removed, _ = row.split("\t", 2)
-        if added != "-":
-            total += int(added) + int(removed)
-    return total
+    return sum(change.lines for change in numstat.parse(out))
 
 
 def _aggregate(

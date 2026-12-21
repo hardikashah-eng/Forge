@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from forge import codemodel, globs, pyast
+from forge import codemodel, globs, numstat, pyast
 from forge.context import Context
 from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
@@ -162,11 +162,9 @@ class Scope(Dimension):
             parents = ctx.git("rev-list", "--parents", "-n1", sha).split()
             if len(parents) < 2:
                 continue
-            total = 0
-            for row in ctx.git("diff", "--numstat", parents[1], sha).splitlines():
-                added, removed, name = row.split("\t", 2)
-                if name.endswith(suffixes) and added != "-":
-                    total += int(added) + int(removed)
+            # measured like the PR's own changed lines: paths as on disk, no rename detection
+            raw = ctx.git(*numstat.diff_args(parents[1], sha, renames=False))
+            total = sum(c.lines for c in numstat.parse(raw) if c.path.endswith(suffixes))
             if total:
                 sizes.append(total)
         if len(sizes) < int(spec.params["history_minimum"]):
