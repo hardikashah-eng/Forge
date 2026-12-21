@@ -70,7 +70,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 8. Anti-gaming depth
 
-🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. Custom dimensions: reviewed YAML files in `.forge/dimensions/`, read from the target branch, scored with `weighted` or `penalty` methods by built-in collectors (`profile_criticality`, `diff_stats`, `history`, `requirement_ids`, `file_present`, `pattern`); `forge dimensions check` validates them ([docs/dimensions.md](docs/dimensions.md)). ⬜ Mutation testing on changed lines; the remaining collectors (`coverage`, `rule_pack`, `reviewers`, `command`…); the fluff measure in [docs/design/fluff.md](docs/design/fluff.md).
+🟡 Clone detection, Breaks, scope fluff and test-integrity anti-gaming. Custom dimensions: reviewed YAML files in `.forge/dimensions/`, read from the target branch, scored with `weighted` or `penalty` methods by built-in collectors (`profile_criticality`, `diff_stats`, `history`, `requirement_ids`, `file_present`, `pattern`); `forge dimensions check` validates them ([docs/dimensions.md](docs/dimensions.md)). Mutation testing on changed Python lines: `forge mutate` (MCP `mutation_report`) runs the trusted tests once per mutant, reports a changed-line mutation score, the mutants no test caught and new tests that catch none; `forge score --mutation-evidence` shows it, never scored or gated ([docs/mutation-testing.md](docs/mutation-testing.md)). ⬜ Mutation testing in the gate's sandbox job and for other languages; the remaining collectors (`coverage`, `rule_pack`, `reviewers`, `command`…); the fluff measure in [docs/design/fluff.md](docs/design/fluff.md).
 
 #### 9. Cross-repo enforcement and dashboard
 
@@ -415,6 +415,7 @@ One tool per row, in alphabetical order:
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
+| `mutation_report` | Mutation testing on the changed Python lines: which small breaks the tests catch; shown, never scored ([docs/mutation-testing.md](docs/mutation-testing.md)) |
 | `propose_profile` | Draft a risk profile with a reason and confidence per rule, for review |
 | `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
