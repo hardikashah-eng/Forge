@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -60,6 +61,8 @@ class Proof(BaseModel):
     headline: backtest.Metrics
     any_label: backtest.Metrics
     dimensions: list[DimensionVerdict]
+    # the same check against R1 (sent back in review); empty when no row has review history
+    review_dimensions: list[DimensionVerdict] = []
     calibration: calibrate.Calibration
 
 
@@ -74,9 +77,18 @@ def load(paths: list[Path]) -> list[Row]:
     return sorted(seen.values(), key=lambda r: (r.repo, r.merged_at, r.sha))
 
 
-def _dimension(dim: str, rows: list[Row]) -> DimensionVerdict:
+def _headline(r: Row) -> bool:
+    return r.positive
+
+
+def _review(r: Row) -> bool:
+    return r.positive_review
+
+
+def _dimension(dim: str, rows: list[Row], label: Callable[[Row], bool] = _headline
+               ) -> DimensionVerdict:  # fmt: skip
     scored = [r for r in rows if dim in r.risk_by_dimension]
-    y = [r.positive for r in scored]
+    y = [label(r) for r in scored]
     w = [r.weight for r in scored]
     scores = [float(r.risk_by_dimension[dim]) for r in scored]
     size = [math.log1p(r.lines_changed) for r in scored]
@@ -115,6 +127,8 @@ def build(rows: list[Row], review_budget: float = 0.2) -> Proof:
         repos=[_repo(name, [r for r in rows if r.repo == name]) for name in repos],
         headline=backtest.metrics(rows), any_label=backtest.metrics(rows, any_label=True),
         dimensions=[_dimension(d, rows) for d in dims],
+        review_dimensions=[_dimension(d, rows, _review) for d in dims]
+        if any(r.positive_review for r in rows) else [],
         calibration=calibrate.run(rows, review_budget),
     )  # fmt: skip
 
@@ -139,21 +153,40 @@ def markdown(p: Proof, title: str = "Forge proof report") -> str:
         f"A dimension gates only if it is measured on at least {MIN_POSITIVES} positives, its "
         f"AUC beats PR size's by at least {MIN_LIFT}, and the 95% interval of that lift is "
         "above zero; otherwise it is informational.", "",
-        "| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | Verdict | Why |",
-        "|---|---|---|---|---|---|---|---|---|",
-        *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
-          f"{_f(d.lift)} | {_f(d.lift_ci)} | {d.verdict} | {d.reason} |"
-          for d in p.dimensions], "",
+        *_table(p.dimensions, "Verdict | Why", lambda d: f"{d.verdict} | {d.reason}"), "",
         "## Per repository", "",
         "| Repository | PRs replayed | Stand for | Positives | Catch rate | Review load "
         "| Risk AUC | Size AUC |", "|---|---|---|---|---|---|---|---|",
         *[f"| {r.repo} | {r.prs} | {r.population:g} | {r.positives} | {pct(r.catch_rate)} | "
           f"{pct(r.review_load)} | {_f(r.risk_auc)} | {_f(r.size_auc)} |" for r in p.repos], "",
+        *_review_section(p),
         *backtest._section(p.headline, "Pooled: reverted or regression-linked (L1 + L2)"),
         *backtest._section(p.any_label, "Pooled, robustness: any label"),
         calibrate.markdown(p.calibration),
     ]  # fmt: skip
     return "\n".join(lines)
+
+
+def _table(dims: list[DimensionVerdict], last: str,
+           cells: Callable[[DimensionVerdict], str]) -> list[str]:  # fmt: skip
+    """Each dimension's AUC against PR size, with ``last`` columns filled by ``cells``."""
+    head = f"| Dimension | PRs | Positives | AUC | Size AUC | Lift | 95% interval | {last} |"
+    return [head, "|---" * head.count(" | ") + "|---|",
+            *[f"| {d.id} | {d.prs} | {d.positives} | {_f(d.auc)} | {_f(d.size_auc)} | "
+              f"{_f(d.lift)} | {_f(d.lift_ci)} | {cells(d)} |" for d in dims]]  # fmt: skip
+
+
+def _review_section(p: Proof) -> list[str]:
+    """The same check against R1 (sent back in review), never a verdict that gates."""
+    if not p.review_dimensions:
+        return []
+    return [
+        "## Against review: sent back by a reviewer (R1)", "",
+        "PRs where a reviewer requested changes or reviewed again after a push. Far more common "
+        "than reverts, but a different question: whether review found something, not whether "
+        "the PR later broke. Shown for comparison; it never changes a verdict above.", "",
+        *_table(p.review_dimensions, "Would be", lambda d: f"{d.verdict} ({d.reason})"), "",
+    ]  # fmt: skip
 
 
 def write(p: Proof, out: Path) -> Path:

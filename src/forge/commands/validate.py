@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from forge import backtest, ci_history, outcomes
+from forge import backtest, ci_history, outcomes, review_history
 from forge.commands.ci_history import add_outcome_options
 
 
@@ -55,8 +55,10 @@ def run(args: argparse.Namespace) -> int | None:
         repo = _checkout(args.repo, Path(tmp))
         if args.command == "outcomes":
             ci = ci_history.load(args.ci_history) if args.ci_history else None
+            reviews = review_history.load_optional(args.review_history)
             ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz,
-                                    fixed_forward_days=args.fixed_forward_days, ci=ci)  # fmt: skip
+                                    fixed_forward_days=args.fixed_forward_days, ci=ci,
+                                    reviews=reviews)  # fmt: skip
             for outcome in ledger:
                 if args.positives and not outcome.labels:
                     continue

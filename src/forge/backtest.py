@@ -41,6 +41,7 @@ class Row(BaseModel):
     repo: str = ""
     positive: bool
     positive_any: bool
+    positive_review: bool = False  # R1, sent back in review; never in the headline
     labels: list[str] = Field(default_factory=list)
 
 
@@ -227,7 +228,7 @@ def score_one(repo: Path, outcome: Outcome, parent: str, runs: int = 2,
         signals=signals, merged_at=outcome.merged_at, weight=weight, repo=name,
         files_changed=files, churn=_churn(repo, parent, paths), gate=card.gate,
         fingerprint=card.fingerprint, risk_by_dimension=risk, positive=outcome.positive,
-        positive_any=outcome.positive_any,
+        positive_any=outcome.positive_any, positive_review=outcome.positive_review,
         labels=[f"{lab.level} {lab.kind} by {lab.by} after {lab.days:g}d"
                 for lab in outcome.labels],
     )  # fmt: skip
