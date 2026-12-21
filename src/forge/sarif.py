@@ -4,6 +4,7 @@ most other scanners. Reading only; Forge never runs a scanner."""
 from __future__ import annotations
 
 import json
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,13 @@ class Finding:
 
 
 def _norm(uri: str) -> str:
-    uri = uri.removeprefix("file://")
+    """The file path a SARIF ``artifactLocation.uri`` names.
+
+    SARIF URIs are percent-encoded (CodeQL writes ``my%20file.py`` and ``caf%C3%A9.py``),
+    so escapes are decoded to match the file names git reports; text that isn't an escape,
+    such as a bare ``%`` from a scanner that doesn't encode, stays as it is.
+    """
+    uri = urllib.parse.unquote(uri.removeprefix("file://"))
     while uri.startswith("./"):
         uri = uri[2:]
     return uri
