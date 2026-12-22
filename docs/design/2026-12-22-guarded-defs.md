@@ -9,14 +9,20 @@ December 22, 2026. Bug fix; no locked spec changes.
 ```python
 try:
     import fastjson
+
     def dumps(x): ...
 except ImportError:
+
     def dumps(x): ...
 
+
 if sys.version_info >= (3, 13):
+
     def now(): ...
 
+
 if TYPE_CHECKING:
+
     class Proto:
         def call(self, a): ...
 ```
