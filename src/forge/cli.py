@@ -21,6 +21,7 @@ from forge import (
     spec,
     testrun,
 )
+from forge.configerror import ConfigError
 from forge.context import open_context
 from forge.gitutil import GitError
 
@@ -274,7 +275,7 @@ def _score(args: argparse.Namespace) -> int:
             allow_exec=args.allow_exec,
             test_evidence=_evidence(args),
         )
-    except GitError as exc:
+    except (GitError, ConfigError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.scorecard_markdown(card) + commands.score_extras(args, card)
@@ -450,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_exec=args.allow_exec,
             test_evidence=_evidence(args),
         )
-    except GitError as exc:
+    except (GitError, ConfigError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.markdown(verdict)

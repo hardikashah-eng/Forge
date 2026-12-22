@@ -17,6 +17,7 @@ from pathlib import Path
 from forge import gitutil, globs
 from forge import policy as policy_mod
 from forge import standards as std_mod
+from forge.configerror import reading as reading_config
 from forge.policy import Policy
 from forge.standards import Standards
 from forge.testrun import Evidence
@@ -147,7 +148,8 @@ def open_context(
             if policy_sha == compare_sha
             else gitutil.export_tree(repo, policy_sha, tmp_path / "policy")
         )
-        loaded_policy = policy_mod.load(policy_tree)
+        with reading_config(".forge/policy.yaml", policy_sha):
+            loaded_policy = policy_mod.load(policy_tree)
         policy = loaded_policy.policy
         if review_below is not None:
             gate_rules = policy.gate.model_copy(update={"review_below": review_below})
@@ -155,7 +157,8 @@ def open_context(
         standards: dict[str, Standards] = {}
         sources: dict[str, dict[str, str]] = {}
         for language in std_mod.available_languages():
-            loaded = std_mod.load(language, policy_tree)
+            with reading_config(f".forge/standards/{language}.yaml", policy_sha):
+                loaded = std_mod.load(language, policy_tree)
             standards[language] = loaded.standards
             sources[language] = loaded.sources
         yield Context(
