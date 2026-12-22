@@ -27,6 +27,7 @@ from forge import (
     integrity,
     mcp_tools,
     meter,
+    outpath,
     qualify,
     report,
     rulecheck,
@@ -230,8 +231,9 @@ def run_tests(
 
     This runs the repo's code on this machine, without the gate's sandbox user, so the
     gate treats these results as untrusted; use them to find failures early. Returns a
-    summary per language and, with ``out_path``, writes the evidence file that
-    check_compliance and score_pr accept as ``test_evidence_path``.
+    summary per language and, with ``out_path`` (relative paths are taken from the
+    repo), writes the evidence file that check_compliance and score_pr accept as
+    ``test_evidence_path``; ``evidence_path`` is where it went, as an absolute path.
     """
     with open_context(Path(repo_path), base, head) as ctx:
         changed = {ctx.language_of(p) for p in ctx.changed + ctx.deleted}
@@ -243,8 +245,9 @@ def run_tests(
         evidence = testrun.collect(
             ctx.base_tree, ctx.head_tree, picked, (ctx.compare_sha, ctx.head_sha, ctx.policy_sha)
         )
-    if out_path:
-        Path(out_path).write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    written = outpath.resolve(repo_path, out_path) if out_path else None
+    if written:
+        written.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
     summary = [
         {
             "language": r.language,
@@ -258,7 +261,8 @@ def run_tests(
         }
         for r in evidence.runs
     ]
-    return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": out_path}
+    evidence_path = str(written) if written else None
+    return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": evidence_path}
 
 
 @server.tool()
