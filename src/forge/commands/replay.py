@@ -59,6 +59,9 @@ def run(args: argparse.Namespace) -> int | None:
         except replay.PlanMismatch as err:
             print(f"forge: {err}", file=sys.stderr)
             return 2
+        except review_history.ReviewHistoryError as err:
+            print(f"forge: {err}", file=sys.stderr)
+            return 2
     m = backtest.metrics(rows)
     path = backtest.write(rows, m, args.out, name)
     print(f"forge: {m.prs} PRs standing for {m.population:g}, {m.positives} positives, catch "
