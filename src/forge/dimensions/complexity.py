@@ -28,14 +28,15 @@ class Complexity(Dimension):
                 result.incomplete.append(f"{path}: could not be parsed")
                 continue
             base_tree = pyast.parse(ctx.read("base", path))
-            base_fns = {f.qualname: f for f in pyast.functions(base_tree)} if base_tree else {}
+            # same-named functions (a property's setter, @overload stubs) are paired one to one
+            base_fns = pyast.keyed(pyast.functions(base_tree)) if base_tree else {}
             added, _ = ctx.line_changes(path)
-            for fn in pyast.functions(head_tree):
+            for key, fn in pyast.keyed(pyast.functions(head_tree)).items():
                 if not fn.touches(added):
                     continue
                 after = pyast.cognitive_complexity(fn.node)
                 peak = after if peak is None else max(peak, after)
-                old = base_fns.get(fn.qualname)
+                old = base_fns.get(key)
                 if old is None:
                     result.items.append(
                         Item(signal="peak", path=path, line=fn.start,

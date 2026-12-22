@@ -96,10 +96,10 @@ class Scope(Dimension):
                      message="formatting or comments only: no change in behavior")
             )  # fmt: skip
             return len(added) + len(removed)
-        base_fns = {f.qualname: f for f in pyast.functions(base)}
+        base_fns = pyast.keyed(pyast.functions(base))
         count = 0
-        for fn in pyast.functions(head):
-            old = base_fns.get(fn.qualname)
+        for key, fn in pyast.keyed(pyast.functions(head)).items():
+            old = base_fns.get(key)
             if old is None or not fn.touches(added) or not _same_tree(old.node, fn.node):
                 continue
             lines = sum(1 for n in added if fn.start <= n <= fn.end)

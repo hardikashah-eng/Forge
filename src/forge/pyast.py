@@ -81,6 +81,48 @@ def functions(tree: ast.Module) -> list[FunctionInfo]:
     return found
 
 
+_ACCESSORS = ("getter", "setter", "deleter")
+
+
+def _variant(fn: FunctionInfo) -> str:
+    """``setter``/``getter``/``deleter`` for ``@x.setter`` and the like, ``overload`` for an
+    ``@overload`` stub, ``""`` for any other function."""
+    for dec in fn.node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if (
+            isinstance(target, ast.Attribute)
+            and target.attr in _ACCESSORS
+            and isinstance(target.value, ast.Name)
+            and target.value.id == fn.name
+        ):
+            return target.attr
+        if (isinstance(target, ast.Name) and target.id == "overload") or (
+            isinstance(target, ast.Attribute) and target.attr == "overload"
+        ):
+            return "overload"
+    return ""
+
+
+def keyed(fns: list[FunctionInfo]) -> dict[str, FunctionInfo]:
+    """``fns`` by a key that tells same-named functions apart, in source order.
+
+    Several functions can share a qualified name: a property's getter, setter and deleter,
+    ``@overload`` stubs and their implementation, a function defined twice. A plain dict by
+    qualified name would keep only the last. Here the first plain function keeps its qualified
+    name as its key (so a name defined once is keyed exactly as before), an accessor or stub
+    adds its kind (``x@setter``, ``f@overload``), and each repeat of a key adds its occurrence
+    (``f#2``, ``f@overload#2``). Neither ``@`` nor ``#`` can occur in a qualified name.
+    """
+    out: dict[str, FunctionInfo] = {}
+    seen: dict[str, int] = {}
+    for fn in fns:
+        variant = _variant(fn)
+        base = f"{fn.qualname}@{variant}" if variant else fn.qualname
+        seen[base] = seen.get(base, 0) + 1
+        out[base if seen[base] == 1 else f"{base}#{seen[base]}"] = fn
+    return out
+
+
 def public_symbols(tree: ast.Module) -> dict[str, ast.stmt]:
     """Public module-level functions, classes and their public methods, by qualified name."""
     out: dict[str, ast.stmt] = {}
