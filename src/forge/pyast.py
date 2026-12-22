@@ -84,22 +84,22 @@ def functions(tree: ast.Module) -> list[FunctionInfo]:
 _ACCESSORS = ("getter", "setter", "deleter")
 
 
+def _decorator_name(dec: ast.expr) -> tuple[str, str]:
+    """``("setter", "x")`` for ``@x.setter``, ``("overload", "")`` for ``@overload``."""
+    if isinstance(dec, ast.Name):
+        return dec.id, ""
+    if isinstance(dec, ast.Attribute):
+        return dec.attr, dec.value.id if isinstance(dec.value, ast.Name) else ""
+    return "", ""
+
+
 def _variant(fn: FunctionInfo) -> str:
     """``setter``/``getter``/``deleter`` for ``@x.setter`` and the like, ``overload`` for an
     ``@overload`` stub, ``""`` for any other function."""
     for dec in fn.node.decorator_list:
-        target = dec.func if isinstance(dec, ast.Call) else dec
-        if (
-            isinstance(target, ast.Attribute)
-            and target.attr in _ACCESSORS
-            and isinstance(target.value, ast.Name)
-            and target.value.id == fn.name
-        ):
-            return target.attr
-        if (isinstance(target, ast.Name) and target.id == "overload") or (
-            isinstance(target, ast.Attribute) and target.attr == "overload"
-        ):
-            return "overload"
+        name, owner = _decorator_name(dec)
+        if name == "overload" or (name in _ACCESSORS and owner == fn.name):
+            return name
     return ""
 
 
