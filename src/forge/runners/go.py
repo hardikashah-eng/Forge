@@ -30,6 +30,19 @@ def _module_root(root: Path, path: str) -> Path | None:
         current = current.parent
 
 
+def ignored_by_go(root: Path, path: str) -> bool:
+    """Whether the go tool leaves this file out of every package (``go help packages``):
+    it sits under a directory named ``testdata``, or its name or a directory between it and
+    its module root starts with ``.`` or ``_``. Such files are fixtures and scratch code that
+    ``go build``, ``go vet`` and ``go fmt`` never see, so the checks don't see them either."""
+    parts = path.split("/")
+    if "testdata" in parts[:-1]:
+        return True
+    module = _module_root(root, path)
+    inside = (root / path).relative_to(module).parts if module is not None else tuple(parts)
+    return any(part.startswith((".", "_")) for part in inside)
+
+
 class GoRunner:
     language = "go"
 
@@ -39,6 +52,7 @@ class GoRunner:
     ) -> RunResult:  # fmt: skip
         result = RunResult()
         result.checks_not_supported = sorted(set(standards.checks) - _SUPPORTED)
+        files = [f for f in files if not ignored_by_go(root, f)]
         if not files:
             return result
         go = which("go")
