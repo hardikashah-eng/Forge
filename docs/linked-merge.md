@@ -57,7 +57,7 @@ Every status description starts `Forge set <fingerprint>:`. The set fingerprint 
 | 💥 broken | failure: `set broken: api (acme/api#812) merged alone at 1a2b3c4, before the whole set was ready` | a member merged without a ready status for the current set, merged and then another member changed, or a member was closed without merging |
 | ✅ complete | (nothing to set) | every member merged together |
 
-The comment (kept up to date on every member, merged ones included) shows the whole set: each member's PR, head, scored head, state and what blocks it, then the set and verdict fingerprints.
+The comment (kept up to date on every member, merged ones included) shows the whole set: each member's PR, head, scored head, state and what blocks it, then the set and verdict fingerprints. Forge finds its own comment by the marker it writes as the first line; a reply that quotes or pastes the comment is someone else's and is never edited.
 
 The status names the **first** blocking member in merge order and counts the rest. Its own status and check runs are never counted, so the gate doesn't wait on itself; name any other check that shouldn't count, such as the job that runs `forge linked-merge`, with `--ignore-check` (repeatable).
 

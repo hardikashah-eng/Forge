@@ -337,6 +337,16 @@ class Provider(Protocol):
 Request = Callable[[str, str, dict[str, Any] | None], Any]  # (method, url, body) -> JSON
 
 
+def _is_own_comment(body: Any) -> bool:
+    """Whether a comment is Forge's own linked-merge comment.
+
+    Forge writes the marker as the comment's first line, so only a body that starts with it
+    is Forge's. A reply that quotes or pastes the comment carries the marker further down
+    and is someone else's: editing it would overwrite their words.
+    """
+    return str(body or "").lstrip().startswith(MARKER)
+
+
 def review_summary(
     reviews: list[dict[str, Any]], author: str, head: str
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -437,7 +447,7 @@ class GitHubProvider:
         base = f"{GITHUB_API}/repos/{ref.repository}/issues"
         text = f"{MARKER}\n{markdown}"
         for comment in http.numbered_pages(self._get, f"{base}/{ref.number}/comments"):
-            if MARKER in str(comment.get("body", "")):
+            if _is_own_comment(comment.get("body")):
                 if comment.get("body") == text:
                     return False
                 self.request("PATCH", f"{base}/comments/{comment['id']}", {"body": text})
@@ -533,7 +543,7 @@ class GitLabProvider:
         text = f"{MARKER}\n{markdown}"
         notes = http.numbered_pages(lambda page: c.request("GET", page), f"{base}?sort=asc")
         for note in notes:
-            if MARKER in str(note.get("body", "")) and not note.get("system"):
+            if _is_own_comment(note.get("body")) and not note.get("system"):
                 if note.get("body") == text:
                     return False
                 c.request("PUT", f"{base}/{note['id']}", {"body": text})
