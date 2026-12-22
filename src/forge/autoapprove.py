@@ -180,7 +180,49 @@ def for_pr(
         except OSError as exc:  # urllib errors are OSErrors; never fail the gate over this
             note += (f"> ⚠️ Forge could not approve ({exc}). Check that the repository lets "
                      "GitHub Actions approve pull requests.\n\n")  # fmt: skip
+    else:
+        note += withdraw(token, repository, pr, sha)
     return note, decision
+
+
+def stale_approvals(reviews: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Forge's own approving reviews that still count: approved, by a bot, with the marker.
+
+    Called when Forge doesn't approve the PR's current commit, so every one of them is
+    stale. A person's approval, or another bot's, is never one of them.
+    """
+    return [r for r in reviews
+            if r.get("state") == "APPROVED" and REVIEW_MARKER in (r.get("body") or "")
+            and ((r.get("user") or {}).get("type") == "Bot"
+                 or str((r.get("user") or {}).get("login", "")).endswith("[bot]"))]  # fmt: skip
+
+
+def withdraw(token: str, repository: str, pr: int, sha: str) -> str:
+    """Dismiss Forge's earlier approvals of a PR whose current commit it doesn't approve.
+
+    GitHub keeps counting an approval of an earlier commit unless branch protection
+    dismisses stale approvals, so without this a PR approved while it was low risk stays
+    approved after a push that needs a person. Returns a scorecard note; problems are
+    reported there and never fail the gate.
+    """
+    from forge import github
+
+    try:
+        stale = stale_approvals(github.reviews(token, repository, pr))
+    except OSError as exc:
+        return f"> ⚠️ Forge could not check for its earlier approvals ({exc}).\n\n"
+    if not stale:
+        return ""
+    shown = ", ".join(sorted({f"`{str(r.get('commit_id') or '?')[:7]}`" for r in stale}))
+    message = f"Forge doesn't approve {sha[:7]}, the PR's current commit; it needs a person."
+    try:
+        for review in stale:
+            github.dismiss_review(token, repository, pr, int(review["id"]), message)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return (f"> ⚠️ Forge could not withdraw its earlier approval of {shown} ({exc}). "
+                "It still counts toward merging: dismiss it, or turn on the branch "
+                "protection setting that dismisses stale approvals.\n\n")  # fmt: skip
+    return f"> Forge withdrew its earlier approval of {shown}: it doesn't approve this commit.\n\n"
 
 
 @dataclass
