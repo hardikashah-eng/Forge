@@ -75,11 +75,31 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--json", action="store_true")
 
 
+def _own_tag(body: str) -> re.Match[str] | None:
+    """The verdict tag Forge wrote in ``body``: at the start of a line, outside code blocks.
+
+    ``post_note`` writes the tag at the start of a line of the scorecard comment. A reply
+    that quotes an older scorecard (``> <!-- forge-verdict … -->``), pastes it in a fenced
+    or indented code block, or mentions it mid-sentence carries the tag too, but that is a
+    stale verdict in someone else's comment, not one Forge recorded there.
+    """
+    fence = ""
+    for line in body.splitlines():
+        opener = line.lstrip(" ")[:3]
+        if len(line) - len(line.lstrip(" ")) < 4 and opener in ("```", "~~~"):
+            fence = "" if fence == opener else fence or opener
+            continue
+        match = None if fence else VERDICT.match(line)
+        if match:
+            return match
+    return None
+
+
 def recorded_verdict(comments: list[dict[str, Any]]) -> tuple[str, str] | None:
     """(gate, sha) from the newest scorecard comment that recorded one."""
     found = None
     for comment in comments:
-        match = VERDICT.search(str(comment.get("body") or ""))
+        match = _own_tag(str(comment.get("body") or ""))
         if match:
             found = (match.group(1), match.group(2))
     return found
