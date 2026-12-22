@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from forge import github
 
@@ -39,8 +40,10 @@ def fetch_github(token: str, repository: str, branch: str = "main", pages: int =
     """Push-triggered Actions runs on ``branch``, newest first, up to ``pages`` × 100."""
     runs: list[dict[str, Any]] = []
     for page in range(1, pages + 1):
-        url = (f"{_API}/repos/{repository}/actions/runs?branch={branch}&event=push"
-               f"&per_page=100&page={page}")  # fmt: skip
+        # urlencode: a branch may hold ``&``, ``#``, ``+`` or a space, which would otherwise
+        # change the query or make urllib reject the URL.
+        query = urlencode({"branch": branch, "event": "push", "per_page": 100, "page": page})
+        url = f"{_API}/repos/{repository}/actions/runs?{query}"
         batch = (github._request(token, "GET", url) or {}).get("workflow_runs") or []
         runs += batch
         if len(batch) < 100:
