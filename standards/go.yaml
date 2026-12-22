@@ -1,6 +1,6 @@
 # Forge default standards for Go. Repos override this in .forge/standards/go.yaml.
 language: go
-version: 0.2.0
+version: 0.2.1
 files: ["**/*.go"]
 
 toolchain:                      # pinned; a pin matches that version or any x.y.z under it
@@ -28,7 +28,8 @@ rules:
     severity: error
     check: { banned_calls: [panic] }
     paths: ["internal/**", "pkg/**"]
-    exclude: ["**/*_test.go"]
+    # tests, and what the go tool never builds: testdata dirs, "." and "_" names
+    exclude: ["**/*_test.go", "**/testdata/**", "**/.*", "**/.*/**", "**/_*", "**/_*/**"]
     status: active
 
   - id: go.no-copied-locks
