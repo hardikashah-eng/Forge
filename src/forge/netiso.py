@@ -187,13 +187,30 @@ Connector = Callable[[str, int], socket.socket]
 
 
 def connect_public(host: str, port: int) -> socket.socket:
-    """Connect to ``host:port`` if every address it resolves to is public."""
+    """Connect to ``host:port`` if every address it resolves to is public.
+
+    The name is resolved once and the connection goes to the addresses that were checked.
+    Resolving it again to connect would let a name that answers with a public address
+    first and a private one next (DNS rebinding) reach the host's loopback or a metadata
+    service through the proxy.
+    """
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, sockaddr in infos:
         address = ipaddress.ip_address(sockaddr[0])
         if not address.is_global:
             raise PermissionError(f"{host} resolves to a non-public address {address}")
-    return socket.create_connection((host, port), timeout=15)
+    error: OSError = OSError(f"{host} resolves to no address")
+    for family, kind, proto, _, sockaddr in infos:  # in order, like create_connection
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(15)
+            sock.connect(sockaddr)
+        except OSError as e:
+            sock.close()
+            error = e
+            continue
+        return sock
+    raise error
 
 
 _CONNECT = re.compile(rb"^CONNECT ([A-Za-z0-9.-]{1,253}):(\d{1,5}) HTTP/1\.[01]\r\n")
