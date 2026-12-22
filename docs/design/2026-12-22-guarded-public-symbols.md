@@ -12,12 +12,17 @@ No locked spec changes. `spec/scoring/breaks.v2.md` already says a public functi
 try:
     from ujson import loads
 except ImportError:
-    def loads(text): ...          # fallback implementation
+
+    def loads(text): ...  # fallback implementation
+
 
 if sys.version_info >= (3, 12):
-    class Parser: ...             # version-specific API
+
+    class Parser: ...  # version-specific API
+
 
 if TYPE_CHECKING:
+
     def typed(x: int) -> int: ...
 ```
 
