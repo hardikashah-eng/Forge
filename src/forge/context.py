@@ -97,10 +97,11 @@ class Context:
 
         Only real trailers count: ``Key: value`` lines in the last paragraph of a message,
         as git itself parses them, so a sentence that happens to start with the key
-        doesn't declare anything.
+        doesn't declare anything. A value folded over several lines is unfolded to one
+        line, as ``git interpret-trailers`` reads it, so it can't break a report table.
         """
         out = self.git(
-            "log", f"--format=%(trailers:key={key},valueonly,separator=%x00)%x1e",
+            "log", f"--format=%(trailers:key={key},valueonly,unfold,separator=%x00)%x1e",
             f"{self.compare_sha}..{self.head_sha}",
         )  # fmt: skip
         values = [v.strip() for chunk in out.split("\x1e") for v in chunk.split("\x00")]
