@@ -12,7 +12,9 @@ a complete, plausible report *and* makes the command exit 0 still gets through (
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import stat
 from pathlib import Path
 from typing import Literal
@@ -25,6 +27,10 @@ Code = Literal[
 ]  # fmt: skip
 
 TIMEOUT_EXIT = 124  # what Sandbox.run returns when the time limit is reached
+
+# Don't follow a link, and don't wait for a writer if the path is a pipe. Both flags are
+# POSIX. Windows has neither, and no named pipes in the file system to block on.
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 class Problem(BaseModel):
@@ -64,18 +70,37 @@ def digest(report: Path) -> tuple[str | None, Problem | None]:
 
     The sandbox user owns the report directory, so a link or a pipe there could point
     Forge at another file or hang it. A missing report is (None, None).
+
+    The check and the read use one open descriptor: the file is opened without following
+    a link and without waiting for a writer, and only then asked what it is. Checking the
+    path first and reading it after left a gap in which a regular file could be swapped
+    for a pipe (Forge then waits forever) or a link (Forge hashes another file).
     """
     try:
-        mode = report.lstat().st_mode
-        if not stat.S_ISREG(mode):
-            return None, Problem(
-                code="report-not-a-file", message=f"{report.name} is not a regular file"
-            )
-        return hashlib.sha256(report.read_bytes()).hexdigest(), None
+        fd = os.open(report, _OPEN_FLAGS)
     except FileNotFoundError:
         return None, None
+    except OSError as error:
+        # A link (ELOOP) or a socket (ENXIO) at the report's path is no report.
+        if error.errno in (errno.ELOOP, errno.ENXIO):
+            return None, _not_a_file(report)
+        return None, Problem(code="report-unreadable", message=f"{report.name} can't be read")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, _not_a_file(report)
+        sha = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            for block in iter(lambda: stream.read(1 << 16), b""):
+                sha.update(block)
+        return sha.hexdigest(), None
     except OSError:
         return None, Problem(code="report-unreadable", message=f"{report.name} can't be read")
+    finally:
+        os.close(fd)
+
+
+def _not_a_file(report: Path) -> Problem:
+    return Problem(code="report-not-a-file", message=f"{report.name} is not a regular file")
 
 
 def unchanged(report: Path, before: str | None) -> Problem | None:
