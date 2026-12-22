@@ -27,7 +27,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, PrivateAttr
 
-from forge import backtest, outcomes
+from forge import backtest, outcomes, rowfile
 from forge.backtest import Row
 from forge.outcomes import Outcome
 from forge.review_history import Review
@@ -111,8 +111,7 @@ def plan(repo: Path, name: str, head: str = "HEAD", count: int = 200,
 def _load(path: Path) -> dict[str, Row]:
     if not path.is_file():
         return {}
-    rows = [Row.model_validate_json(line) for line in path.read_text().splitlines() if line]
-    return {r.sha: r for r in rows}
+    return {r.sha: r for r in rowfile.read(path).rows}
 
 
 def _check_plan(out: Path, p: Plan) -> None:
@@ -137,6 +136,9 @@ def run(repo: Path, p: Plan, out: Path, runs: int = 2, only: list[str] | None = 
     in ``out/backtest.jsonl``, appending as it goes; returns the shard's rows in plan order."""
     _check_plan(out, p)
     path = out / "backtest.jsonl"
+    if rowfile.mend(path) and progress:
+        progress(f"{path}: dropped a partly written last line (an interrupted replay); "
+                 "that PR is scored again")  # fmt: skip
     done = _load(path)
     mine = [k for idx, k in enumerate(p.picks) if idx % shard[1] == shard[0]]
     todo = [k for k in mine if k.sha[:12] not in done]

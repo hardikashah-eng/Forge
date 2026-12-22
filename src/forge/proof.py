@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from forge import backtest, calibrate
+from forge import backtest, calibrate, rowfile
 from forge.backtest import Row
 
 MIN_LIFT = 0.05
@@ -66,14 +67,22 @@ class Proof(BaseModel):
     calibration: calibrate.Calibration
 
 
-def load(paths: list[Path]) -> list[Row]:
-    """Rows from every file, one per (repo, PR): shards and reruns never double-count."""
+def _stderr(note: str) -> None:
+    print(f"forge: {note}", file=sys.stderr)
+
+
+def load(paths: list[Path], warn: Callable[[str], None] = _stderr) -> list[Row]:
+    """Rows from every file, one per (repo, PR): shards and reruns never double-count.
+
+    A partly written last line (a replay killed mid-write, e.g. a shard that timed out) is
+    skipped and reported through ``warn``; its PR counts as not scored."""
     seen: dict[tuple[str, str], Row] = {}
     for path in paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = Row.model_validate_json(line)
-                seen.setdefault((row.repo, row.sha), row)
+        found = rowfile.read(path)
+        if found.partial_tail:
+            warn(f"{path}: skipped a partly written last line (an interrupted replay)")
+        for row in found.rows:
+            seen.setdefault((row.repo, row.sha), row)
     return sorted(seen.values(), key=lambda r: (r.repo, r.merged_at, r.sha))
 
 
