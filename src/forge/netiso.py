@@ -124,6 +124,31 @@ def host_allowed(host: str, allowlist: list[str]) -> bool:
     return False
 
 
+# IPv6 ranges that carry an IPv4 address in their last 32 bits. ``ipaddress`` judges the
+# IPv6 address, not the IPv4 one inside it: NAT64 ``64:ff9b::7f00:1`` and IPv4-compatible
+# ``::7f00:1`` are both "global" there, though the first reaches 127.0.0.1 through a NAT64
+# gateway (DNS64 synthesises such answers for any A record).
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")  # RFC 6052 well-known prefix
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")  # RFC 4291, deprecated
+
+
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether the setup proxy may connect to ``address``: public, also inside IPv6.
+
+    An IPv4-mapped (``::ffff:a.b.c.d``) or NAT64 (``64:ff9b::a.b.c.d``) address is public
+    only if the IPv4 address it carries is. Deprecated IPv4-compatible addresses
+    (``::a.b.c.d``) never are.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped.is_global
+        if address in _NAT64:
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF).is_global
+        if address in _IPV4_COMPATIBLE:
+            return False
+    return address.is_global
+
+
 # ── namespaces ──────────────────────────────────────────────────────────────────────
 
 
@@ -191,7 +216,7 @@ def connect_public(host: str, port: int) -> socket.socket:
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, sockaddr in infos:
         address = ipaddress.ip_address(sockaddr[0])
-        if not address.is_global:
+        if not is_public_address(address):
             raise PermissionError(f"{host} resolves to a non-public address {address}")
     return socket.create_connection((host, port), timeout=15)
 
