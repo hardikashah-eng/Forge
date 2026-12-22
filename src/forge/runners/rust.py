@@ -13,6 +13,7 @@ from pathlib import Path
 
 from forge.findings import Finding
 from forge.runners import RunResult, read_line
+from forge.runners.cargo_workspace import clippy_targets
 from forge.runners.common import rel, run, syntax_findings, version_of, which
 from forge.standards import Standards
 
@@ -80,11 +81,12 @@ class RustRunner:
         extra = [str(f) for f in spec.flags] if spec is not None else []
         flags = [*[x for c in lints for x in ("-W", c)], *extra]
         seen: set[tuple[str, str, int, str]] = set()
-        for crate in crates:
+        # cargo names files relative to the workspace root, so each run is read from there
+        for crate, manifest in clippy_targets(cargo, crates, work):
             locked = ["--locked"] if (crate / "Cargo.lock").is_file() else []
             proc = run(
                 [cargo, "clippy", "--quiet", "--message-format=json", "--all-targets",
-                 *locked, "--", *flags],
+                 "--manifest-path", str(manifest), *locked, "--", *flags],
                 crate, work, {"CARGO_TARGET_DIR": str(work / "target")},
             )  # fmt: skip
             messages = 0
