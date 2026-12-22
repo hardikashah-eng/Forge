@@ -176,7 +176,7 @@ class _Site:
     operator: str
     node: ast.AST  # whose source range is replaced
     replacement: str
-    line: int  # the line the mutant belongs to
+    line: int  # the line the mutant belongs to (where its replaced text starts)
 
 
 def _names(node: ast.AST) -> set[str]:
@@ -211,6 +211,19 @@ def _expr(node: ast.expr) -> str:
     return f"({ast.unparse(node)})"
 
 
+def _return_none(stmt: ast.Return, value: ast.expr) -> _Site:
+    """``return x`` -> ``return None``, starting on the ``return`` line.
+
+    When the value starts on a later line (``return (`` with the value below it), the
+    whole statement is replaced: the mutant then starts on the line it belongs to, so it
+    is counted against that line's ``per_line`` limit and reported there, instead of
+    taking the slot of the value's first line.
+    """
+    if value.lineno == stmt.lineno:
+        return _Site("return-none", value, "None", stmt.lineno)
+    return _Site("return-none", stmt, "return None", stmt.lineno)
+
+
 def _sites_of(node: ast.AST) -> Iterator[_Site]:
     """The mutations one node offers (not its children)."""
     if isinstance(node, ast.Compare):
@@ -240,7 +253,7 @@ def _sites_of(node: ast.AST) -> Iterator[_Site]:
     elif isinstance(node, ast.Return) and node.value is not None:
         value = node.value
         if not (isinstance(value, ast.Constant) and value.value is None):
-            yield _Site("return-none", value, "None", node.lineno)
+            yield _return_none(node, value)
     elif isinstance(node, ast.Constant):
         const = node.value
         if type(const) is bool:  # not via a dict: True == 1 as a key
@@ -323,13 +336,15 @@ def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> l
     kept: list[Mutant] = []
     for line in sorted(by_line):
         ranked = sorted(by_line[line], key=lambda m: (_PRIORITY[m.operator], m.col, m.end_col))
+        taken = 0  # counted per line the mutants belong to, whatever lines they span
         for mutant in ranked:
-            if len([m for m in kept if m.line == line]) >= per_line:
+            if taken >= per_line:
                 break
             mutated = apply(source, mutant)
             if mutated == source or not _compiles(mutated, path):
                 continue
             kept.append(mutant)
+            taken += 1
     return sorted(kept, key=lambda m: (m.line, m.col, _PRIORITY[m.operator]))
 
 
