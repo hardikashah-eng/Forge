@@ -138,6 +138,29 @@ def agreement(qualified: bool, changes_requested: bool, reverted: bool) -> Grade
     return "correct hold" if bad else "unnecessary hold"
 
 
+def author_of(
+    agent_check: object, author_type: str | None
+) -> tuple[Literal["agent", "person"], bool]:
+    """Who wrote the PR, by the registry check and GitHub's user type, and whether an agent
+    author may be auto-approved.
+
+    Fails closed. Only a JSON ``true`` ``allowed`` for a named, registered agent allows it:
+    the string ``"false"``, a number or a missing value doesn't, and neither does
+    ``allowed`` for a login the registry doesn't know (``unregistered_agent: pass`` lets its
+    PR through the gate, but it isn't onboarded). A ``Bot`` author is an agent even when
+    the check names none, and a check that isn't a JSON object counts as an agent that
+    isn't allowed.
+    """
+    if agent_check is None:
+        return ("agent" if author_type == "Bot" else "person"), False
+    if not isinstance(agent_check, dict):
+        return "agent", False
+    name = agent_check.get("agent")
+    is_agent = bool(name) or author_type == "Bot"
+    allowed = agent_check.get("allowed") is True and isinstance(name, str) and bool(name)
+    return ("agent" if is_agent else "person"), allowed
+
+
 def for_pr(
     token: str,
     repository: str,
@@ -160,11 +183,7 @@ def for_pr(
     paths = sorted({f["filename"] for f in files} | {f["previous_filename"] for f in files
                                                      if f.get("previous_filename")})  # fmt: skip
     lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in files)
-    if agent_check is not None:
-        author: Literal["agent", "person"] = "agent" if agent_check.get("agent") else "person"
-        allowed = bool(agent_check.get("allowed"))
-    else:
-        author, allowed = ("agent" if author_type == "Bot" else "person"), False
+    author, allowed = author_of(agent_check, author_type)
     decision = decide(policy, gate, paths, lines, author, allowed or author == "person",
                       load_profile(trusted_root), codeowners_patterns(trusted_root))  # fmt: skip
     note = markdown(decision, policy.mode)
