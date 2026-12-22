@@ -103,6 +103,15 @@ class TestOutcome(BaseModel):
 
     name: str  # normalized, comparable with forge.codemodel test names
     outcome: Outcome
+    # Where the runner says the test lives (JUnit classname, Go package, Cargo test binary
+    # and module, Jest test file). Names drop it, so two ``test_parse`` in different files
+    # share a name; the scope tells them apart. None: the report doesn't say.
+    scope: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """The test's identity within one run: its scope and its name."""
+        return (self.scope or "", self.name)
 
 
 class Run(BaseModel):
@@ -152,6 +161,9 @@ class Evidence(BaseModel):
             else:
                 for seen in ("hosts_contacted", "hosts_denied"):  # observations, not config
                     run["sandbox"].pop(seen, None)
+            for result in run["results"]:
+                if result.get("scope") is None:  # evidence from before scopes seals as before
+                    result.pop("scope", None)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -551,14 +563,15 @@ def _junit(path: Path) -> list[TestOutcome]:
             outcome = "failed"
         elif case.find("skipped") is not None:
             outcome = "skipped"
-        out.append(TestOutcome(name=normalize(name), outcome=outcome))
+        scope = case.get("classname") or case.get("file") or None
+        out.append(TestOutcome(name=normalize(name), outcome=outcome, scope=scope))
     return out
 
 
 def _go(path: Path) -> list[TestOutcome]:
     if not path.is_file():
         return []
-    final: dict[str, Outcome] = {}
+    final: dict[tuple[str, str], Outcome] = {}
     for line in path.read_text(errors="replace").splitlines():
         try:
             event = json.loads(line)
@@ -569,22 +582,31 @@ def _go(path: Path) -> list[TestOutcome]:
             continue
         mapping: dict[str, Outcome] = {"pass": "passed", "fail": "failed", "skip": "skipped"}
         if action in mapping:
-            final[f"{event.get('Package', '')}:{test}"] = mapping[action]
-    return [TestOutcome(name=normalize(k.split(":")[-1]), outcome=v) for k, v in final.items()]
+            final[(event.get("Package") or "", test)] = mapping[action]
+    return [
+        TestOutcome(name=normalize(test), outcome=v, scope=package or None)
+        for (package, test), v in final.items()
+    ]
 
 
 _CARGO = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)")
+_CARGO_BINARY = re.compile(r"^\s*Running (.+?)(?: \(.*\))?\s*$")  # "Running tests/a.rs (…)"
 
 
 def _cargo(path: Path) -> list[TestOutcome]:
     if not path.is_file():
         return []
     mapping: dict[str, Outcome] = {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}
-    return [
-        TestOutcome(name=normalize(m[1]), outcome=mapping[m[2]])
-        for line in path.read_text(errors="replace").splitlines()
-        if (m := _CARGO.match(line))
-    ]
+    out: list[TestOutcome] = []
+    binary = ""  # each test binary's results follow its "Running" line
+    for line in path.read_text(errors="replace").splitlines():
+        if running := _CARGO_BINARY.match(line):
+            binary = re.sub(r"-[0-9a-f]{16}$", "", running[1])  # old cargo: the hashed path
+        elif m := _CARGO.match(line):
+            module = m[1].rpartition("::")[0]
+            scope = " ".join(part for part in (binary, module) if part) or None
+            out.append(TestOutcome(name=normalize(m[1]), outcome=mapping[m[2]], scope=scope))
+    return out
 
 
 def _jest(path: Path) -> list[TestOutcome]:
@@ -597,10 +619,31 @@ def _jest(path: Path) -> list[TestOutcome]:
         TestOutcome(
             name=normalize(" › ".join([*a.get("ancestorTitles", []), a.get("title", "")])),
             outcome=mapping.get(a.get("status", ""), "skipped"),
+            scope=_jest_file(path, suite.get("name")),
         )
         for suite in data.get("testResults", [])
         for a in suite.get("assertionResults", [])
     ]
+
+
+def _jest_file(report_file: Path, name: object) -> str | None:
+    """A Jest suite's test file, relative to the tree the run used.
+
+    Jest reports absolute paths, and the base and head runs use different trees, so only
+    the path inside the tree identifies the file. The tree sits beside the report
+    directory (``<language>-<base|head>-report`` beside ``<language>-<base|head>-tree``).
+    None when the file isn't inside that tree.
+    """
+    if not isinstance(name, str) or not name:
+        return None
+    report_dir = report_file.parent
+    if not report_dir.name.endswith("-report"):
+        return None
+    tree = report_dir.with_name(report_dir.name.removesuffix("-report") + "-tree")
+    try:
+        return Path(name).resolve().relative_to(tree.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 def parse(tool: str, report: Path) -> list[TestOutcome]:
