@@ -22,7 +22,7 @@ Git allows branch names with `&`, `#` and `+`, and GitHub labels may hold spaces
 
 Both functions now build their query with `urllib.parse.urlencode`, so each value reaches GitHub as exactly one parameter. In `ci_history` the `page` parameter stays last, as the existing paging test expects. Values that were already safe (`main`, `release/1.0`, `forge-feedback`) produce the same request GitHub already answered: `/` is sent as `%2F`, which GitHub decodes to `/`.
 
-Tests: `tests/test_query_encoding.py` parses each request URL and checks that the branch or label comes back as one value, that no fragment or space is present, and that no extra parameters appear. Seven of its cases fail on `main`; the `release/1.0` and `x=y` cases pass on both and guard against regressions for ordinary names.
+Tests: `tests/test_query_encoding.py` parses each request URL and checks that the branch or label comes back as one value, that no fragment or space is present, and that no extra parameters appear. Nine of its cases fail on `main` (including `a%26b`, which `main` sends as a literal `&`); the `release/1.0` and `x=y` cases pass on both and guard against regressions for ordinary names.
 
 ## What could move
 
