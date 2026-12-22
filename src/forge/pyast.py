@@ -84,18 +84,55 @@ def functions(tree: ast.Module) -> list[FunctionInfo]:
 def public_symbols(tree: ast.Module) -> dict[str, ast.stmt]:
     """Public module-level functions, classes and their public methods, by qualified name."""
     out: dict[str, ast.stmt] = {}
-    for node in tree.body:
+    # Guarded definitions count too (``try``/``except ImportError``, ``if TYPE_CHECKING``,
+    # ``if sys.version_info``): see ``_bound_here``. A name defined twice keeps the last.
+    for node in _bound_here(tree.body):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.name.startswith("_"):
                 continue
             out[node.name] = node
             if isinstance(node, ast.ClassDef):
-                for item in node.body:
+                for item in _bound_here(node.body):
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                         not item.name.startswith("_")
                     ):
                         out[f"{node.name}.{item.name}"] = item
     return out
+
+
+_MAIN_GUARDS = frozenset({"__name__ == '__main__'", "'__main__' == __name__"})
+
+
+def _bound_here(body: list[ast.stmt]) -> list[ast.stmt]:
+    """``body``'s statements and, in source order, those inside its ``if``, ``try``, ``with``,
+    loops and ``match``, at any depth.
+
+    Those statements don't open a scope, so a ``def`` or ``class`` in one binds its name in
+    the module or class that ``body`` belongs to. The body of ``if __name__ == "__main__":``
+    is left out (it doesn't run on import); its ``else:`` is kept.
+    """
+    out: list[ast.stmt] = []
+    for node in body:
+        out.append(node)
+        for block in _guarded_blocks(node):
+            out.extend(_bound_here(block))
+    return out
+
+
+def _guarded_blocks(node: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement blocks of a compound statement that doesn't open a scope."""
+    if isinstance(node, ast.If):
+        main = ast.unparse(node.test) in _MAIN_GUARDS
+        return [node.orelse] if main else [node.body, node.orelse]
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [node.body]
+    if isinstance(node, (ast.Try, ast.TryStar)):
+        return [node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody]
+    if isinstance(node, ast.Match):
+        return [case.body for case in node.cases]
+    return []
 
 
 def module_name(path: str) -> str:
