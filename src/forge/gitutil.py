@@ -25,7 +25,38 @@ def resolve(repo: Path, rev: str) -> str:
 
 
 def merge_base(repo: Path, base: str, head: str) -> str:
-    return _git(repo, "merge-base", base, head).strip()
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", base, head],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return proc.stdout.strip()
+    reason = proc.stderr.strip()
+    if proc.returncode == 1 and not reason:  # git found no common ancestor
+        reason = _no_merge_base_hint(repo)
+    raise GitError(f"git merge-base {base} {head}: {reason}")
+
+
+def _no_merge_base_hint(repo: Path) -> str:
+    """Why ``git merge-base`` found nothing, and what to do; it says nothing itself."""
+    shallow = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--is-shallow-repository"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if shallow == "true":
+        return (
+            "no common ancestor in this shallow clone; its history doesn't reach the fork "
+            "point. Fetch more history (git fetch --unshallow, or fetch-depth: 0 in "
+            "actions/checkout) or pass --no-merge-base to compare against the base itself"
+        )
+    return (
+        "the two commits share no history (unrelated branches); pass --no-merge-base to "
+        "compare against the base itself"
+    )
 
 
 def changed_files(repo: Path, base: str, head: str) -> list[str]:
