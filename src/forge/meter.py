@@ -6,7 +6,9 @@ variables (``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``). The proxy forwards each
 unchanged, streams the answer back, and reads the ``usage`` the provider returns, in JSON
 or server-sent events, for the Anthropic Messages API and OpenAI's Chat Completions and
 Responses APIs. Once a case's token or request cap is reached it answers 429, so the cap
-holds even if the agent ignores it.
+holds even if the agent ignores it. If the provider can't be reached (DNS failure, connection
+refused, connection dropped before an answer) it answers 502 with the reason, and the call
+doesn't count against the request cap, because it never reached a model.
 
 Cost is tokens × a **pinned, dated price table** that the user supplies (``--pricing``,
 see ``pricing/README.md``). Forge ships no prices, because they change; without a table,
@@ -15,6 +17,7 @@ cost is reported as not priced rather than guessed.
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -101,6 +104,11 @@ class Meter:
             self.requests += 1
             return None
 
+    def release(self) -> None:
+        """Uncount a request that ``admit`` let through but that never reached a model."""
+        with self._lock:
+            self.requests = max(0, self.requests - 1)
+
     def record(self, model: str | None, counts: dict[str, int]) -> None:
         with self._lock:
             tokens = self.models.setdefault(model or "unknown", Tokens())
@@ -127,30 +135,23 @@ class _Handler(BaseHTTPRequestHandler):
         if upstream is None:
             self.send_error(404, f"unknown route /{prefix}; use /anthropic or /openai")
             return
-        refusal = self.server.meter.admit()
-        if refusal:
-            error = {"type": "rate_limit_error", "message": refusal}
-            body = json.dumps({"type": "error", "error": error}).encode()
-            self.send_response(429)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        length = int(self.headers.get("content-length") or 0)
-        data = self.rfile.read(length) if length else None
-        headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         target = f"{upstream.rstrip('/')}/{rest}"
         if not target.startswith(("https://", "http://")):
             self.send_error(502, "upstream must be http(s)")
             return
+        refusal = self.server.meter.admit()
+        if refusal:
+            self._error(429, "rate_limit_error", refusal)
+            return
+        length = int(self.headers.get("content-length") or 0)
+        data = self.rfile.read(length) if length else None
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         request = urllib.request.Request(  # noqa: S310 - scheme checked above
             target, data=data, headers=headers, method=self.command
         )
-        try:
-            response = urllib.request.urlopen(request, timeout=600)  # noqa: S310 - checked above
-        except urllib.error.HTTPError as err:
-            response = err
+        response = self._open(request, upstream)
+        if response is None:
+            return
         with response:
             self.send_response(response.status)
             for key, value in response.headers.items():
@@ -159,6 +160,29 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("connection", "close")
             self.end_headers()
             self._relay(response)
+
+    def _open(self, request: urllib.request.Request, upstream: str) -> Any:
+        """The provider's answer, or None once a 502 has said it couldn't be reached."""
+        try:
+            return urllib.request.urlopen(request, timeout=600)  # noqa: S310 - scheme checked
+        except urllib.error.HTTPError as err:
+            return err  # the provider answered with an error: relay it as it is
+        except (OSError, http.client.HTTPException) as err:
+            # No answer at all (DNS, refused, reset, timeout): nothing reached a model.
+            self.server.meter.release()
+            reason = err.reason if isinstance(err, urllib.error.URLError) else err
+            message = f"forge: upstream {upstream} unreachable: {reason or type(err).__name__}"
+            self._error(502, "api_error", message)
+            return None
+
+    def _error(self, status: int, kind: str, message: str) -> None:
+        """Answer with an error body both Anthropic and OpenAI clients can read."""
+        body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _relay(self, response: Any) -> None:
         streaming = "text/event-stream" in (response.headers.get("content-type") or "")
