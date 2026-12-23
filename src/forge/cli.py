@@ -22,6 +22,7 @@ from forge import (
     testrun,
 )
 from forge.context import open_context
+from forge.github_errors import guard_github_calls
 from forge.gitutil import GitError
 
 _EXIT_ON = platform_post.EXIT_ON
@@ -379,6 +380,7 @@ def _review_status(args: argparse.Namespace, token: str, fingerprint: str) -> tu
     return state, github.review_description(fingerprint, decision.reason, decision.approved)
 
 
+@guard_github_calls
 def _approve(args: argparse.Namespace) -> int:
     """Re-check approvals after a review, against the verdict the gate last set."""
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -396,6 +398,7 @@ def _approve(args: argparse.Namespace) -> int:
     return 0
 
 
+@guard_github_calls
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
