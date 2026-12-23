@@ -8,8 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import calibrate
-from forge.backtest import Row
+from forge import calibrate, proof
 
 
 def add_parsers(sub: Any) -> None:
@@ -27,8 +26,9 @@ def add_parsers(sub: Any) -> None:
 def run(args: argparse.Namespace) -> int | None:
     if args.command != "calibrate":
         return None
-    rows = [Row.model_validate_json(line) for path in args.rows
-            for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]  # fmt: skip
+    # One row per (repo, PR), as `forge proof-report` reads them: a PR listed in two files
+    # (a rerun beside a partial shard, a file named twice) must not count twice.
+    rows = proof.load(args.rows)
     if not any(r.signals for r in rows):
         print("forge: these rows have no signal values; re-run forge backtest", file=sys.stderr)
         return 2
