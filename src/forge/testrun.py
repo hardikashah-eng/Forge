@@ -556,6 +556,43 @@ def _junit(path: Path) -> list[TestOutcome]:
 
 
 def _go(path: Path) -> list[TestOutcome]:
+    """A ``go test -json`` report: each test's result, and each package that failed alone.
+
+    A package that failed with no failing test is added only to a run in which some test
+    reported: a run with no results stays a check that couldn't run.
+    """
+    tests = _go_tests(path)
+    return [*tests, *_go_package_failures(path)] if tests else tests
+
+
+def _go_package_failures(path: Path) -> list[TestOutcome]:
+    """Go packages that failed without a failing test, each as one failed result.
+
+    ``go test -json`` reports a package whose test binary fails to build, whose setup
+    fails, or whose binary exits non-zero after its tests passed (``TestMain``, a leak
+    check) with a ``fail`` event that has no ``Test``. Its tests are then absent, or all
+    passed, so without this the failure would disappear from the results. A package with
+    a failing test is left out: that test is already in the results. The result is named
+    ``package <import path>``, which the base and head runs share.
+    """
+    if not path.is_file():
+        return []
+    failed: set[str] = set()
+    explained: set[str] = set()  # packages with a failing test (or subtest)
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("Action") != "fail":
+            continue
+        package = event.get("Package")
+        if isinstance(package, str) and package:
+            (explained if event.get("Test") else failed).add(package)
+    return [TestOutcome(name=f"package {p}", outcome="failed") for p in sorted(failed - explained)]
+
+
+def _go_tests(path: Path) -> list[TestOutcome]:
     if not path.is_file():
         return []
     final: dict[str, Outcome] = {}
