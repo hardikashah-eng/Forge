@@ -117,10 +117,28 @@ def approvals_since(pr: dict[str, Any], commit_date: str) -> list[str]:
     return sorted(names)
 
 
+def points_at(pr: dict[str, Any], sha: str) -> bool:
+    """Whether the pull request's source branch is still at ``sha``.
+
+    Bitbucket gives the source commit as a 12-character hash, and ``sha`` may be short
+    too, so one must start with the other; under 7 characters, or missing, never matches.
+    """
+    source = pr.get("source")
+    commit = source.get("commit") if isinstance(source, dict) else None
+    head = str(commit.get("hash") or "") if isinstance(commit, dict) else ""
+    head, sha = head.lower(), sha.lower()
+    if min(len(head), len(sha)) < 7:
+        return False
+    return head.startswith(sha) or sha.startswith(head)
+
+
 def review_status(auth: str, repository: str, pr: int, sha: str,
                   min_approvals: int = 1) -> tuple[str, str]:  # fmt: skip
-    """A REVIEW verdict stays in progress until enough people approve after the head commit."""
+    """A REVIEW verdict stays in progress until enough people approve after the head commit,
+    and only while the pull request still points at the scored commit."""
     data = _request(auth, "GET", f"{API}/repositories/{repository}/pullrequests/{pr}")
+    if not points_at(data, sha):
+        return "pending", f"Forge: REVIEW scored {sha[:7]}, but the PR has moved on"
     commit = _request(auth, "GET", f"{API}/repositories/{repository}/commit/{sha}")
     approvers = approvals_since(data, str(commit.get("date")))
     if len(approvers) >= min_approvals:
