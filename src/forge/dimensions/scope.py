@@ -36,6 +36,7 @@ class Scope(Dimension):
 
         changed_lines = incidental = 0
         areas: set[str] = set()
+        outside: set[str] = set()  # areas of non-test files outside the declared scope
         for path in code:
             added, removed = ctx.line_changes(path)
             lines = len(added) + len(removed)
@@ -43,6 +44,8 @@ class Scope(Dimension):
             if not ctx.is_test(path):
                 areas.add(_area(path))
             if declared and not globs.match_any(path, declared):
+                if not ctx.is_test(path):
+                    outside.add(_area(path))
                 incidental += lines
                 result.items.append(
                     Item(signal="fluff", path=path,
@@ -55,7 +58,9 @@ class Scope(Dimension):
                 incidental += self._same_tokens(ctx, path, added, removed, result)
 
         if declared:
-            spread = len({a for a in areas if not any(globs.match(a + "/x", g) for g in declared)})
+            # An area counts when the PR touched a file there that the scope doesn't cover,
+            # so a scope narrower than an area (src/pkg/auth/** in src/pkg) isn't spread.
+            spread = len(outside)
         else:
             spread = max(0, len(areas) - 1)
         size = self._size_ratio(ctx, spec, changed_lines, suffixes)
