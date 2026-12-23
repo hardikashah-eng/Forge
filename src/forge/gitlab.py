@@ -10,6 +10,7 @@ differs. From the environment: ``GITLAB_TOKEN`` (a project or personal access to
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
 from typing import Any
 
@@ -83,12 +84,28 @@ class Client:
         return "pending", f"Forge: REVIEW needs {need} more approval(s) of {sha[:7]}"
 
 
+# Bot users GitLab creates, by the usernames it gives them: project and group access tokens
+# (``project_42_bot_<hex>``, or the older ``project_42_bot`` and ``project_42_bot1``)
+# and service accounts (``service_account_<hex>``, ``service_account_group_9_<hex>``). The
+# approvals API returns only basic user fields, with no bot flag, so the name is the signal.
+_BOT_NAME = re.compile(r"(?:project|group)_\d+_bot(?:\d*|_[0-9a-z]+)|service_account_\w+",
+                       re.IGNORECASE)  # fmt: skip
+
+
+def is_bot(user: dict[str, Any]) -> bool:
+    """Whether a GitLab user (as an API response gives it) is a bot, not a person."""
+    name = str(user.get("username", ""))
+    if user.get("bot") or name.lower().endswith("-bot"):  # GitLab's own bots: alert-bot, ...
+        return True
+    return bool(_BOT_NAME.fullmatch(name))
+
+
 def approvers(approvals: dict[str, Any], author: str) -> list[str]:
     """People who approved, excluding the author and bot users."""
     names: list[str] = []
     for entry in approvals.get("approved_by") or []:
         user = entry.get("user") or {}
         name = str(user.get("username", ""))
-        if name and name != author and not user.get("bot") and not name.endswith("-bot"):
+        if name and name != author and not is_bot(user):
             names.append(name)
     return sorted(names)
