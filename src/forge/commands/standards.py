@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import adopt
+from forge import adopt, gitutil
 
 OUT_DIR = Path(".forge/standards")
 
@@ -41,6 +41,11 @@ def _table(proposal: adopt.Proposal) -> list[str]:
 def run(args: argparse.Namespace) -> int | None:
     if args.command != "propose-standards":
         return None
+    try:  # a typo'd --rev or a --repo that isn't a checkout: one line, not a traceback
+        gitutil.resolve(args.repo, args.rev)
+    except gitutil.GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     proposal = adopt.propose(args.repo, args.rev)
     if args.json:
         print(json.dumps(adopt.summary(proposal), indent=2, default=str))

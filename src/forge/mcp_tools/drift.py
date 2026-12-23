@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from forge import drift, profiling
+from forge import drift, gitutil, profiling
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -24,7 +24,11 @@ def register(server: MCPServer) -> None:
         spots, reverted low-rated files, cooled areas (report only) and stale rules, plus a
         proposed profile with raises applied. A person reviews the proposal; nothing changes
         the live profile."""
-        result = drift.detect(Path(repo_path), rev, window_days, threshold=threshold)
+        try:  # else a bad revision reads as "no reviewed profile" below
+            commit = gitutil.resolve(Path(repo_path), rev)  # an annotated tag: its commit
+        except gitutil.GitError as exc:
+            return {"error": str(exc)}
+        result = drift.detect(Path(repo_path), commit, window_days, threshold=threshold)
         if result is None:
             return {"error": "no reviewed .forge/risk-profile.yaml at this revision; "
                              "use propose_profile first"}  # fmt: skip

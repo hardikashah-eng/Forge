@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import drift, profiling
+from forge import drift, gitutil, profiling
 from forge.commands.profile import history_options
 
 OUT = Path(".forge/risk-profile.drift.yaml")
@@ -47,7 +47,12 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge detect-drift``; None for other commands."""
     if args.command != "detect-drift":
         return None
-    result = drift.detect(args.repo, args.rev, args.window_days, args.depth, args.threshold,
+    try:  # else a typo'd --rev reads as "no reviewed profile" and sends people to draft one
+        commit = gitutil.resolve(args.repo, args.rev)  # an annotated tag: its commit
+    except gitutil.GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
+    result = drift.detect(args.repo, commit, args.window_days, args.depth, args.threshold,
                           args.since)  # fmt: skip
     if result is None:
         print(f"forge: no reviewed {drift.LIVE} at {args.rev}; run `forge propose-profile`",
