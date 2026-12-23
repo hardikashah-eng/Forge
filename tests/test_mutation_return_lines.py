@@ -2,10 +2,14 @@
 below belongs to the ``return`` line. It starts, is counted against ``per_line`` and is
 reported there, and it no longer takes the slot of the value's first line."""
 
+import json
+import shlex
+import sys
 from pathlib import Path
 
 from forge import mutation
-from tests.test_mutation import LIB, _mutate, _pr
+from tests.test_compliance import _commit, _repo
+from tests.test_mutation import LIB, LIB_TEST, _mutate
 
 WRAPPED = (
     "def between(x: int, lo: int, hi: int) -> bool:\n"  # 1
@@ -70,7 +74,24 @@ def test_the_value_line_mutant_runs_and_its_survivor_is_reported(tmp_path: Path)
         "from lib import between\n\n\ndef test_between_middle() -> None:\n"
         "    assert between(5, 0, 10) is True\n    assert between(20, 0, 10) is False\n"
     )
-    repo, base, head = _pr(tmp_path, {"lib.py": head_lib, "tests/test_between.py": weak})
+    # The outer trusted test run already installed pytest, but has no network.
+    # Configure the *toy repo's base* to reuse that interpreter instead of
+    # creating a nested venv that would have to download pytest again.
+    command = (
+        f"{shlex.quote(sys.executable)} -m pytest -p no:cacheprovider -o addopts= -q "
+        "--junitxml={report}/junit.xml"
+    )
+    repo = _repo(tmp_path)
+    base = _commit(
+        repo,
+        {
+            "lib.py": LIB,
+            "tests/test_lib.py": LIB_TEST,
+            ".forge/standards/python.yaml": json.dumps({"tests": {"setup": [], "run": command}}),
+        },
+        "base",
+    )
+    head = _commit(repo, {"lib.py": head_lib, "tests/test_between.py": weak}, "head")
     evidence = _mutate(repo, base, head)
     assert evidence.status == "measured", evidence.reason
     assert [(m.line, m.operator, m.outcome) for m in evidence.mutants] == [
