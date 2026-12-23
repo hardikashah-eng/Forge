@@ -520,12 +520,7 @@ class GitLabProvider:
 
     def set_status(self, ref: Ref, sha: str, state: str, description: str,
                    target_url: str | None) -> None:  # fmt: skip
-        c = self._for(ref.repository)
-        body: dict[str, Any] = {"state": _GITLAB_STATES[state], "name": CONTEXT,
-                                "description": description[:255]}  # fmt: skip
-        if target_url:
-            body["target_url"] = target_url
-        c.request("POST", f"{c.project}/statuses/{sha}", body)
+        self._for(ref.repository).set_status(sha, state, description, target_url, CONTEXT)
 
     def upsert_comment(self, ref: Ref, markdown: str) -> bool:
         c = self._for(ref.repository)
