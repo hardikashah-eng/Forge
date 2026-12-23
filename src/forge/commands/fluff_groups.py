@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import fluffgroups
+from forge import fluffgroups, outfile
 from forge.context import open_context
 from forge.gitutil import GitError
 
@@ -35,14 +35,20 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge fluff-groups``; None for other commands."""
     if args.command != "fluff-groups":
         return None
+    if args.json is not None and (problem := outfile.check(args.json)):
+        print(f"forge: --json {problem}", file=sys.stderr)
+        return 2
     try:
         with open_context(args.repo, args.base, args.head, args.policy_ref) as ctx:
             report = fluffgroups.collect(ctx)
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    if args.json is not None:
-        args.json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     print(fluffgroups.markdown(report), end="")
+    if args.json is not None and (
+        problem := outfile.write(args.json, report.model_dump_json(indent=2))
+    ):
+        print(f"forge: --json {problem}", file=sys.stderr)
+        return 2
     print(f"forge: fluff groups: {fluffgroups.summary(report)}", file=sys.stderr)
     return 0

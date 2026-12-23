@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import covmap, mutation
+from forge import covmap, mutation, outfile
 from forge.context import open_context
 from forge.gitutil import GitError
 
@@ -69,6 +69,9 @@ def run(args: argparse.Namespace) -> int | None:
     except (OSError, ValueError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
+    if problem := outfile.check(args.out):
+        print(f"forge: --out {problem}", file=sys.stderr)
+        return 2
     try:
         with open_context(args.repo, args.base, args.head, args.policy_ref) as ctx:
             evidence = mutation.collect(ctx, sandbox_user=args.sandbox_user,
@@ -79,7 +82,9 @@ def run(args: argparse.Namespace) -> int | None:
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    args.out.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    if problem := outfile.write(args.out, evidence.model_dump_json(indent=2)):
+        print(f"forge: --out {problem}", file=sys.stderr)
+        return 2
     print(f"forge: mutation testing: {mutation.summary(evidence)}", file=sys.stderr)
     return 0
 
