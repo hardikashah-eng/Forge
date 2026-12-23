@@ -14,6 +14,7 @@ import pytest
 from forge import standards as standards_mod
 from forge.runners import RunResult
 from forge.runners import rust as rust_runner
+from forge.runners.common import run as run_tool
 from forge.runners.rust import RustRunner
 from forge.standards import CheckSpec, Standards
 
@@ -236,9 +237,37 @@ def test_real_rustfmt_parse_error_fails_closed(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
 def test_real_clippy_bad_flag_fails_closed(tmp_path: Path) -> None:
+    root = _crate(tmp_path)
+    work = tmp_path / "work"
+    cargo = shutil.which("cargo")
+    assert cargo is not None
+    # A cargo proxy in PATH doesn't prove that rustup can select a toolchain in
+    # Forge's isolated HOME. Probe Clippy using exactly the runner's environment.
+    probe = run_tool([cargo, "clippy", "--version"], root, work, timeout=60)
     std = _std("typecheck", "lint", lint_flags=["--cfg=foo("])
-    result = _run(tmp_path, std, True)
-    if "no such command" in result.checks_failed_to_run.get("lint", ""):
-        pytest.skip("cargo clippy is not installed")
+    result = RustRunner().run(root, ["src/lib.rs"], std, work, True)
+    assert result.findings == []
     assert set(result.checks_failed_to_run) == {"typecheck", "lint"}
-    assert "--cfg" in result.checks_failed_to_run["lint"]
+    why = result.checks_failed_to_run["lint"]
+    assert why
+    assert result.checks_failed_to_run["typecheck"] == why
+    if probe.returncode == 0:
+        # With a working toolchain, the real malformed flag must be diagnosed.
+        assert "--cfg" in why
+    else:
+        # A tool that cannot even report a version must also fail closed, rather
+        # than falsely pass or pretend the malformed flag reached the compiler.
+        assert why.startswith(".: ")
+
+
+def test_clippy_unavailable_rustup_toolchain_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stderr = "error: rustup could not choose a version of cargo to run\n"
+    _fake(monkeypatch, clippy=_proc(1, stderr=stderr))
+    result = _run(tmp_path, _std("typecheck", "lint", lint_flags=["--cfg=foo("]), True)
+    assert result.findings == []
+    assert result.checks_failed_to_run == {
+        "typecheck": ".: " + stderr.strip(),
+        "lint": ".: " + stderr.strip(),
+    }
