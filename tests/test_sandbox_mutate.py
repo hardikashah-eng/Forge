@@ -3,8 +3,10 @@
 
 A PR's test tries to reach a listener on the host's loopback. Without a network policy
 it gets through (the old behaviour, kept for callers that pass none); with the default
-policy no mutant and no coverage run reaches it. Where this machine can't make a
-network namespace, those checks skip and say why; the fallback checks simulate a
+policy no mutant and no coverage run reaches it. Where this machine can't run a nested
+Python test setup (no namespace, a nested user namespace that can't bring up loopback
+for setup's proxy, or no pytest to reuse and no network to install it, as inside the
+gate's own sandbox), those checks skip and say why; the fallback checks simulate a
 missing ``unshare`` and always run.
 """
 
@@ -12,13 +14,15 @@ from __future__ import annotations
 
 import shutil
 import socket
+import tempfile
 import threading
 from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 
 import pytest
 
-from forge import covmap, mutation, netiso
+from forge import covmap, mutation, netiso, testrun
 from forge.cli import _parser
 from forge.commands import mutation as mutate_command
 from forge.context import open_context
@@ -82,12 +86,33 @@ def _leaky_test(port: int) -> str:
     )
 
 
-def _need_namespace() -> None:
-    if netiso.probe(None) is None:
-        pytest.skip(
+@cache
+def _nested_setup(isolated: bool) -> str | None:
+    """Why the default pytest setup can't run in a sandbox here, or None if it can."""
+    if isolated and netiso.probe(None) is None:
+        return (
             "no unprivileged network namespace here (unshare --user --net and bwrap "
             "refused, e.g. Ubuntu 24.04's AppArmor restriction)"
         )
+    sandbox = testrun.Sandbox(None, 300, ISOLATED if isolated else None)
+    sandbox.begin("pytest")
+    with tempfile.TemporaryDirectory(prefix="forge-nested-") as tmp:
+        tree, home = Path(tmp) / "tree", Path(tmp) / "home"
+        tree.mkdir()
+        home.mkdir()
+        log = Path(tmp) / "setup.log"
+        for step in testrun.DEFAULTS["pytest"][0]:
+            code = sandbox.run(step, tree, home, log=log, phase="setup")
+            if code != 0:
+                tail = log.read_text(errors="replace").strip().splitlines()[-1:] or [""]
+                return f"a nested test setup can't run here: {step!r} exited {code} ({tail[0]})"
+    return None
+
+
+def _need_nested(isolated: bool = True) -> None:
+    why = _nested_setup(isolated)
+    if why is not None:
+        pytest.skip(why)
 
 
 def _mutate(
@@ -114,6 +139,7 @@ def test_without_a_policy_the_test_reaches_the_host(
     tmp_path: Path, listener: tuple[int, list[bytes]]
 ) -> None:
     """The control: the old behaviour lets the PR's code out, so the next tests mean it."""
+    _need_nested(isolated=False)
     port, received = listener
     evidence = _mutate(tmp_path, port, None)
     assert evidence.status == "measured", evidence.reason
@@ -122,7 +148,7 @@ def test_without_a_policy_the_test_reaches_the_host(
 
 
 def test_no_mutant_reaches_the_network(tmp_path: Path, listener: tuple[int, list[bytes]]) -> None:
-    _need_namespace()
+    _need_nested()
     port, received = listener
     evidence = _mutate(tmp_path, port, ISOLATED)
     assert evidence.status == "measured", evidence.reason
@@ -137,7 +163,7 @@ def test_no_mutant_reaches_the_network(tmp_path: Path, listener: tuple[int, list
 def test_the_coverage_run_has_no_network_and_maps_the_same_lines(
     tmp_path: Path, listener: tuple[int, list[bytes]]
 ) -> None:
-    _need_namespace()
+    _need_nested()
     port, received = listener
     isolated = _map(tmp_path / "a", port, ISOLATED)
     assert isolated.status == "measured", isolated.reason
@@ -153,7 +179,7 @@ def test_the_coverage_run_has_no_network_and_maps_the_same_lines(
 def test_mutate_builds_its_own_map_inside_the_sandbox(
     tmp_path: Path, listener: tuple[int, list[bytes]]
 ) -> None:
-    _need_namespace()
+    _need_nested()
     port, received = listener
     repo, base, head = _pr(tmp_path, {"lib.py": GRADE, "tests/test_grade.py": _leaky_test(port)})
     with open_context(repo, base, head) as ctx:
@@ -195,6 +221,7 @@ def test_a_sandbox_user_run_refuses_by_default(
 def test_warn_runs_and_marks_the_evidence_untrusted(
     tmp_path: Path, listener: tuple[int, list[bytes]], no_unshare: None
 ) -> None:
+    _need_nested(isolated=False)
     port, _ = listener
     evidence = _mutate(tmp_path, port, netiso.NetworkPolicy(fallback="warn"))
     assert evidence.status == "measured", evidence.reason
@@ -267,7 +294,7 @@ def test_command_line_defaults_are_the_safe_ones(command: list[str]) -> None:
 def test_the_command_runs_isolated_by_default(
     tmp_path: Path, listener: tuple[int, list[bytes]]
 ) -> None:
-    _need_namespace()
+    _need_nested()
     port, received = listener
     repo, base, head = _pr(tmp_path, {"lib.py": GRADE, "tests/test_grade.py": _leaky_test(port)})
     out = tmp_path / "mutation.json"
