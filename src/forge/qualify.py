@@ -28,13 +28,14 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import statistics
 import subprocess
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -241,11 +242,7 @@ def run_case(
         result.patch_sha256 = hashlib.sha256(patch.encode()).hexdigest()
 
     result.effort = meter.effort(metered, seconds, commits, pricing)
-    if effort_file.is_file():
-        try:
-            result.effort.reported = json.loads(effort_file.read_text(encoding="utf-8"))
-        except ValueError:
-            result.effort.reported = {"error": "FORGE_EFFORT_FILE was not valid JSON"}
+    result.effort.reported = _reported_effort(effort_file)
 
     reasons = result.reasons
     if code == 124:
@@ -282,6 +279,50 @@ def run_case(
                                + ", ".join(outside[:5]))  # fmt: skip
     result.passed = not reasons
     return result
+
+
+EFFORT_FILE_MAX_BYTES = 64 * 1024  # the agent's own numbers: a few counters, not a log
+
+
+def _reported_effort(path: Path) -> dict[str, Any]:
+    """The agent's own effort numbers from ``FORGE_EFFORT_FILE``, read without trusting it.
+
+    The agent can write anything at that path, and Forge reads it as itself after the run:
+    a link (or a hard link) there would put another file Forge can read into the report.
+    So only a plain file the agent wrote is read: no symlink (``O_NOFOLLOW``), no hard
+    link, no FIFO or device (``O_NONBLOCK`` so a FIFO can't stall the run), at most
+    ``EFFORT_FILE_MAX_BYTES``, and it must hold a JSON object, which is what the report's
+    ``reported`` field is. Anything else is noted as an error; no file means no numbers.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return {}
+    except OSError:  # ELOOP for a symlink; anything else Forge can't open is no better
+        return {"error": "FORGE_EFFORT_FILE was a link or couldn't be opened, so it wasn't read"}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return {}  # a folder, FIFO or device: as before, not a file the agent reported in
+        if info.st_nlink != 1:
+            return {"error": "FORGE_EFFORT_FILE was a hard link, so it wasn't read"}
+        data = b""
+        while chunk := os.read(fd, EFFORT_FILE_MAX_BYTES + 1 - len(data)):
+            data += chunk
+            if len(data) > EFFORT_FILE_MAX_BYTES:
+                break
+    finally:
+        os.close(fd)
+    if len(data) > EFFORT_FILE_MAX_BYTES:
+        return {"error": f"FORGE_EFFORT_FILE was over {EFFORT_FILE_MAX_BYTES} bytes"}
+    try:
+        reported = json.loads(data.decode("utf-8"))
+    except ValueError:  # UnicodeDecodeError is a ValueError too
+        return {"error": "FORGE_EFFORT_FILE was not valid JSON"}
+    if not isinstance(reported, dict):
+        return {"error": "FORGE_EFFORT_FILE was JSON but not an object"}
+    return reported
 
 
 # ── the whole suite ─────────────────────────────────────────────────────────────────
