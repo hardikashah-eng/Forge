@@ -29,6 +29,7 @@ class Compliance(Dimension):
             for tier in ("defect", "hygiene", "cosmetic"):
                 count = sum(1 for s in lang.new if s.finding.tier == tier)
                 points = getattr(lang.tiers, tier)
+                capped = _tier_capped(lang.tiers, tier)
                 result.signals.append(
                     Signal(
                         id=f"{lang.language}.{tier}",
@@ -38,7 +39,7 @@ class Compliance(Dimension):
                         bad=0,
                         weight=0,
                         points=float(points),
-                        detail="capped" if getattr(lang.tiers, f"{tier}_capped", False) else "",
+                        detail="capped" if capped else "",
                     )
                 )
             for scored in lang.new:
@@ -53,6 +54,9 @@ class Compliance(Dimension):
                         )
                     )
         if verdict.test_bypass:
+            lost = sum(s.penalty for s in verdict.test_bypass)
+            cap = ctx.policy.caps.integrity
+            declared = "declared" if verdict.test_changes_declared else ""
             result.signals.append(
                 Signal(
                     id="tests.bypass",
@@ -61,8 +65,9 @@ class Compliance(Dimension):
                     good=0,
                     bad=0,
                     weight=0,
-                    points=float(sum(s.penalty for s in verdict.test_bypass)),
-                    detail="declared" if verdict.test_changes_declared else "",
+                    # The score takes at most the integrity cap for bypasses (spec step 6).
+                    points=float(min(lost, cap)),
+                    detail="capped" if lost > cap else declared,
                 )
             )
             for scored in verdict.test_bypass:
@@ -76,3 +81,11 @@ class Compliance(Dimension):
                     )
                 )
         return result
+
+
+def _tier_capped(tiers: compliance.TierTotals, tier: str) -> bool:
+    """Whether a tier's points were capped. Defect points hold test-integrity findings,
+    whose total is capped too (``integrity_capped``); other defects never are."""
+    if tier == "defect":
+        return tiers.integrity_capped
+    return bool(getattr(tiers, f"{tier}_capped", False))
