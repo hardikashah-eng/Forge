@@ -117,15 +117,29 @@ def imports(tree: ast.Module, module: str, is_package: bool = False) -> set[str]
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                anchor = package.split(".") if package else []
-                anchor = anchor[: len(anchor) - (node.level - 1)] if node.level > 1 else anchor
-                base = ".".join([*anchor, node.module] if node.module else anchor)
+                base = _relative_base(package, node.level, node.module)
             else:
                 base = node.module or ""
             if base:
                 found.add(base)
                 found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
+
+
+def _relative_base(package: str, level: int, name: str | None) -> str:
+    """The module that ``from <level dots><name> import ...`` names from inside ``package``.
+
+    One dot is ``package`` itself and each further dot climbs one package. The repository's
+    top counts as one level above the outermost package (a repository can itself be a
+    package), so ``level`` may be one more than ``package``'s depth. An import that climbs
+    higher names nothing in the repository: ``""``. Slicing past the start used to wrap
+    around and resolve it to a package *inside* ``package``'s own ancestors instead.
+    """
+    anchor = package.split(".") if package else []
+    if level > len(anchor) + 1:
+        return ""
+    anchor = anchor[: len(anchor) + 1 - level]
+    return ".".join([*anchor, name] if name else anchor)
 
 
 def names_used(tree: ast.Module) -> set[str]:
