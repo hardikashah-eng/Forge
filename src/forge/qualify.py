@@ -32,6 +32,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -169,6 +170,62 @@ def checkout(suite: Suite, case: Case, dest: Path) -> None:
     _git(dest, "config", "user.email", "agent@forge.invalid")
 
 
+def _write_tree(repo: Path, rev: str, dest: Path) -> None:
+    """Write the tree at ``rev`` into ``dest`` byte for byte as committed, for the judge.
+
+    Read from git's objects rather than ``git archive``, which obeys ``.gitattributes``
+    (the tree's own, and ``.git/info/attributes``, which the agent can write without it
+    showing in the patch): ``export-ignore`` hid files from the hidden check and
+    ``export-subst`` rewrote them, so the judged tree wasn't the patch that was scored.
+    """
+    entries: list[tuple[str, str, str]] = []
+    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", rev],
+                             capture_output=True, check=False)  # fmt: skip
+    if listing.returncode != 0:
+        raise RuntimeError(f"git ls-tree {rev}: {listing.stderr.decode(errors='replace').strip()}")
+    for record in filter(None, listing.stdout.split(b"\0")):
+        meta, _, raw = record.partition(b"\t")
+        mode, _, oid = meta.decode("ascii").split(" ")
+        path = raw.decode("utf-8", "surrogateescape")
+        if path.startswith("/") or {"", ".", "..", ".git"} & set(path.split("/")):
+            raise RuntimeError(f"refusing to judge {rev}: {path!r} is not a path inside the tree")
+        entries.append((mode, oid, path))
+    links: list[tuple[Path, str]] = []
+    blobs = _blobs(repo, [oid for mode, oid, _ in entries if mode != "160000"])
+    for mode, _, path in entries:
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "160000":
+            target.mkdir(exist_ok=True)  # a submodule: an empty folder, as git archive made it
+        elif mode == "120000":
+            links.append((target, next(blobs).decode("utf-8", "surrogateescape")))
+        else:
+            target.write_bytes(next(blobs))
+            target.chmod(0o755 if mode == "100755" else 0o644)
+    for link, pointee in links:  # last, so no file is written through one of them
+        link.symlink_to(pointee)
+
+
+def _blobs(repo: Path, oids: list[str]) -> Iterator[bytes]:
+    """The contents of each object in ``oids``, in order, from one ``git cat-file --batch``."""
+    with tempfile.TemporaryFile() as wanted:
+        wanted.write("".join(f"{oid}\n" for oid in oids).encode("ascii"))
+        wanted.seek(0)
+        command = ["git", "-C", str(repo), "cat-file", "--batch"]
+        with subprocess.Popen(command, stdin=wanted, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:  # fmt: skip
+            out = proc.stdout
+            if out is None:  # only for the type checker: stdout is a pipe
+                raise RuntimeError("git cat-file: no output")
+            for oid in oids:
+                header = out.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise RuntimeError(f"git cat-file: blob {oid} is missing")
+                data = out.read(int(header[2]))
+                out.read(1)  # the newline after each object
+                yield data
+
+
 def _commit_change(repo: Path, base: str) -> tuple[str, int]:
     """Commit anything the agent left uncommitted; return (head, agent's own commits)."""
     commits = int(_git(repo, "rev-list", "--count", f"{base}..HEAD") or 0)
@@ -182,9 +239,7 @@ def _judge_check(case: Case, suite: Suite, repo: Path, head: str, judge: Path,
                  sandbox: Sandbox, home: Path, log: Path) -> int:  # fmt: skip
     """Run the hidden check on the agent's change, with the hidden files copied in."""
     judge.mkdir(parents=True)
-    archive = subprocess.run(["git", "-C", str(repo), "archive", head], capture_output=True,
-                             check=True).stdout  # fmt: skip
-    subprocess.run(["tar", "-x", "-C", str(judge)], input=archive, check=True)
+    _write_tree(repo, head, judge)
     for hidden in case.hidden:
         target = judge / hidden.target
         target.parent.mkdir(parents=True, exist_ok=True)
