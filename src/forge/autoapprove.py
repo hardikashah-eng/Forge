@@ -21,6 +21,8 @@ from forge.policy import AutoApprovePolicy
 
 REVIEW_MARKER = "<!-- forge-auto-approval-review -->"
 DEFAULT_CRITICALITY = 0.2
+# GitHub's list of a PR's files stops at 3,000 entries, without saying it stopped.
+GITHUB_LISTED_FILES = 3000
 
 Grade = Literal["correct approval", "wrong approval", "correct hold", "unnecessary hold"]
 
@@ -167,6 +169,10 @@ def for_pr(
         author, allowed = ("agent" if author_type == "Bot" else "person"), False
     decision = decide(policy, gate, paths, lines, author, allowed or author == "person",
                       load_profile(trusted_root), codeowners_patterns(trusted_root))  # fmt: skip
+    if len(files) >= GITHUB_LISTED_FILES:  # the files past GitHub's limit went unchecked
+        unseen = (f"GitHub lists only the first {GITHUB_LISTED_FILES:,} changed files, "
+                  "so the rest can't be checked")  # fmt: skip
+        decision = Decision(False, [*decision.reasons, unseen], decision.max_criticality)
     note = markdown(decision, policy.mode)
     if decision.qualifies and policy.mode == "approve":
         try:
