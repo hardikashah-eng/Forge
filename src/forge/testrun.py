@@ -508,22 +508,72 @@ def run_tree(
     out.exit_code = sandbox.run(final, tree, home)
     out.seconds = round(time.monotonic() - started, 1)
     out.sandbox = sandbox.record()
-    read_report(out, tool, report)
+    read_report(out, tool, report, root=tree)
     return out
 
 
-def read_report(out: Run, tool: str, report: Path) -> None:
-    """Fill in a finished run's results from its report, and cross-check them."""
+def _jest_suite_failures(report_file: Path, root: Path | None = None) -> list[TestOutcome]:
+    """Jest test files that failed without a failing test, each as one failed result.
+
+    A file that fails to load (a syntax or import error) or whose ``beforeAll`` or
+    ``afterAll`` throws is reported with status ``failed`` and no failing assertion, so
+    its tests are simply absent. pytest's JUnit report lists such a module as an errored
+    test case; this does the same for Jest, so the failure is charged like a test failure
+    instead of disappearing. The result is named by the file's path inside ``root`` (the
+    tree the run used), so base and head runs, which use different trees, name it alike.
+    They are added only to a run in which some test ran: a run where every file failed
+    still has no results, so it stays a check that couldn't run.
+    """
+    try:
+        suites = json.loads(report_file.read_text(errors="replace"))["testResults"]
+        failed = [
+            s.get("name")
+            for s in suites
+            if s.get("status") == "failed"  # with a failing test, that test is in the results
+            and not any(a.get("status") == "failed" for a in s.get("assertionResults") or [])
+        ]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return []  # not a report _jest could read either
+    return [TestOutcome(name=_jest_suite_name(n, root), outcome="failed") for n in failed]
+
+
+def _no_test_ran(failed_files: list[TestOutcome]) -> str:
+    """What the error of a run with no results adds when its test files failed."""
+    if not failed_files:
+        return ""
+    names = ", ".join(r.name for r in failed_files[:5])
+    return f": no test ran; {len(failed_files)} test file(s) failed: {names}"
+
+
+def _jest_suite_name(name: object, root: Path | None) -> str:
+    text = name if isinstance(name, str) and name else "(unnamed Jest suite)"
+    if root is not None:
+        with contextlib.suppress(OSError, ValueError):
+            return Path(text).resolve().relative_to(root.resolve()).as_posix()
+    return text
+
+
+def read_report(out: Run, tool: str, report: Path, root: Path | None = None) -> None:
+    """Fill in a finished run's results from its report, and cross-check them.
+
+    ``root`` is the tree the run used; Jest suites that failed to load are named by
+    their path inside it (see :func:`_jest_suite_failures`).
+    """
     file = report / REPORT_FILES[tool]
     out.report_sha256, problem = crosscheck.digest(file)
+    failed_files: list[TestOutcome] = []
     if problem is None:
         out.results = parse(tool, report)
+        if tool == "jest":
+            failed_files = _jest_suite_failures(file, root)
         problem = crosscheck.unchanged(file, out.report_sha256)
     out.ran = bool(out.results)
     if not out.ran:
         why = f": {problem.message}" if problem else ""
         out.error = f"the test run produced no results (exit {out.exit_code}){why}"
+        out.error += _no_test_ran(failed_files)
         return
+    out.results = sorted([*out.results, *failed_files], key=lambda r: (r.name, r.outcome))
     failed = sum(1 for r in out.results if r.outcome == "failed")
     status = crosscheck.exit_status(out.exit_code or 0, failed)
     out.problems = [p for p in (problem, status) if p is not None]
