@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from forge import __version__, scorecard
 from forge import spec as spec_mod
 from forge.dimensions import Direction, round_half_up, threshold_gate, worst
+from forge.mdtable import cell
 from forge.policy import GateLevel
 from forge.scorecard import Scorecard
 
@@ -199,7 +200,7 @@ def markdown(cs: Changeset) -> str:
         f"{len(names)} linked PRs are scored and gated **together**: none of them should "
         "merge unless the whole set passes.",
         "",
-        "| Dimension | Change set | How | " + " | ".join(names) + " | Gate |",
+        "| Dimension | Change set | How | " + " | ".join(cell(n) for n in names) + " | Gate |",
         "|---|---|---|" + "---|" * len(names) + "---|",
     ]
     for d in cs.dimensions:
@@ -223,7 +224,7 @@ def markdown(cs: Changeset) -> str:
             else m.member.repo.name
         )
         lines.append(
-            f"| {m.member.name} | {where} | {m.changed_lines} "
+            f"| {cell(m.member.name)} | {cell(where)} | {m.changed_lines} "
             f"| {labels[m.scorecard.gate]} `{m.scorecard.fingerprint[:12]}` |"
         )
     lines += [

@@ -23,7 +23,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
-from forge import gitlab, http
+from forge import gitlab, http, mdtable
 from forge.changeset import Changeset, Member
 
 CONTEXT = "Forge linked merge"
@@ -312,8 +312,9 @@ def markdown(d: Decision) -> str:
         state = {"merged": "merged", "closed": "closed"}.get(
             m.pr_state, "ready" if m.ready else "not ready"
         )
-        blocking = "; ".join(m.blockers) or "—"
-        lines.append(f"| {i} | {m.name} | {m.label} | `{m.head[:7]}` | `{m.scored_head[:7]}` "
+        blocking = mdtable.cell("; ".join(m.blockers)) or "—"
+        name, label = mdtable.cell(m.name), mdtable.cell(m.label)
+        lines.append(f"| {i} | {name} | {label} | `{m.head[:7]}` | `{m.scored_head[:7]}` "
                      f"| {state} | {blocking} |")  # fmt: skip
     lines += [
         "",

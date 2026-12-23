@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, covmap, testrun
+from forge import __version__, covmap, mdtable, testrun
 from forge.standards import Standards
 
 if TYPE_CHECKING:
@@ -740,9 +740,10 @@ def markdown(evidence: MutationEvidence, head: str | None = None, limit: int = 2
         lines += ["", "<details><summary>Mutants no test caught: "
                   f"{len(survivors)}</summary>", "", "| Where | Change |", "|---|---|"]  # fmt: skip
         for m in survivors[:limit]:
-            change = f"`{m.original}` → `{m.replacement}`".replace("|", "\\|")
+            change = f"{mdtable.code(m.original)} → {mdtable.code(m.replacement)}"
             unrun = "; no test executes this line" if m.tests_run == 0 else ""
-            lines.append(f"| `{m.path}:{m.line}` | {change} ({m.operator}{unrun}) |")
+            where = mdtable.code(f"{m.path}:{m.line}")
+            lines.append(f"| {where} | {change} ({mdtable.cell(m.operator)}{unrun}) |")
         if len(survivors) > limit:
             lines.append(f"| | …and {len(survivors) - limit} more |")
         lines += ["", "</details>"]
