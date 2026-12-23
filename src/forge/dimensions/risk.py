@@ -20,6 +20,8 @@ from forge.dimensions import (
     round_half_up,
     worst,
 )
+from forge.risk_profile import ProfileError, refuse
+from forge.risk_profile import load as load_profile
 from forge.spec import Spec
 
 _DAY = 86400
@@ -49,6 +51,10 @@ class Risk(Dimension):
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
+        try:  # checked first: a profile that can't be used holds every PR, code or not
+            load_profile(ctx.policy_tree)
+        except ProfileError as exc:
+            return refuse(result, ctx.policy.gate.on_check_error, exc)
         build_paths = list(spec.params["build_paths"])
         code_like = (".py", ".c", ".cc", ".cpp", ".h", ".hpp", ".go", ".rs", ".ts", ".tsx",
                      ".js", ".java", ".proto", ".sql")  # fmt: skip

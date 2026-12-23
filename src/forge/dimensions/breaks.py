@@ -10,6 +10,8 @@ import yaml
 from forge import globs, pyast
 from forge.context import Context
 from forge.dimensions import Dimension, DimensionResult, Item, Signal, _langs, round_half_up
+from forge.risk_profile import ProfileError, refuse
+from forge.risk_profile import load as load_profile
 from forge.spec import Spec
 
 
@@ -30,7 +32,11 @@ def _signature(node: ast.stmt) -> tuple[tuple[str, ...], tuple[str, ...]] | None
 
 
 def criticality(ctx: Context, path: str, default: float) -> float:
-    """Criticality of a path from .forge/risk-profile.yaml (most specific rule wins)."""
+    """Criticality of a path from .forge/risk-profile.yaml (most specific rule wins).
+
+    Raises ``ProfileError`` for a profile whose criticality can't be used; ``Breaks.run``
+    turns that into a refusal."""
+    load_profile(ctx.policy_tree)
     profile = ctx.policy_tree / ".forge" / "risk-profile.yaml"
     if not profile.is_file():
         return default
@@ -49,6 +55,16 @@ class Breaks(Dimension):
     order = 20
     spec_file = "scoring/breaks.v2.md"
     spec_sha256 = "33aa54227589d80f2c2af3cd49f4eaf00663f500f14c1a218384e1c31bda1dc7"
+
+    def run(self, ctx: Context) -> DimensionResult:
+        """Score as usual, but a break weighted by an unusable risk profile is refused
+        (the policy's ``on_check_error``) instead of crashing the scorecard."""
+        try:
+            return super().run(ctx)
+        except ProfileError as exc:
+            result = DimensionResult(id=self.id, title=self.title, direction="lower_is_better",
+                                     score=None, spec_path=self.spec_file)  # fmt: skip
+            return refuse(result, ctx.policy.gate.on_check_error, exc)
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
