@@ -196,7 +196,7 @@ class Scope(Dimension):
         if not new_fns and not other:
             return None, "no new functions"
         references: dict[str, int] = {}
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))
             if tree is None:
                 continue

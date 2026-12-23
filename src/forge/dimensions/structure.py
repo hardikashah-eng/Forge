@@ -17,7 +17,7 @@ Graph = dict[str, set[str]]
 def _modules(ctx: Context, tree: Path) -> dict[str, str]:
     """Module name -> path for every non-test Python file in an exported tree."""
     found: dict[str, str] = {}
-    for file in sorted(tree.rglob("*.py")):
+    for file in pyast.python_files(tree):
         rel = file.relative_to(tree).as_posix()
         if ctx.is_test(rel):
             continue

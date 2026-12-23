@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from pathlib import Path
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -30,6 +31,16 @@ class FunctionInfo:
 
     def touches(self, lines: set[int]) -> bool:
         return any(self.start <= line <= self.end for line in lines)
+
+
+def python_files(tree: Path) -> list[Path]:
+    """Every ``*.py`` file under ``tree`` that can be read, in path order.
+
+    ``rglob("*.py")`` also yields a directory named ``x.py`` (a vendored project) and a
+    committed symlink to a directory or to nothing; reading one raised and stopped the
+    whole score. Those are left out. A symlink to a file in the tree is read as before.
+    """
+    return sorted(p for p in tree.rglob("*.py") if p.is_file())
 
 
 def parse(text: str | None) -> ast.Module | None:
