@@ -14,6 +14,7 @@ from typing import Any
 from forge import covmap
 from forge.context import open_context
 from forge.gitutil import GitError
+from forge.tests_network import add_network_options, network_policy
 
 
 def add_parsers(sub: Any) -> None:
@@ -35,6 +36,7 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--timeout", type=int, default=1800, help="seconds for setup and each run")
     p.add_argument("--overhead", action="store_true",
                    help="also time one run without the plugin")  # fmt: skip
+    add_network_options(p)  # the same sandbox as `forge tests run`: no network for tests
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -51,7 +53,7 @@ def run(args: argparse.Namespace) -> int | None:
                 print("forge: no Python standards for this repo", file=sys.stderr)
                 return 2
             cmap = covmap.collect(ctx, sandbox_user=args.sandbox_user, timeout=args.timeout,
-                                  overhead=args.overhead)  # fmt: skip
+                                  overhead=args.overhead, network=network_policy(args))  # fmt: skip
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
