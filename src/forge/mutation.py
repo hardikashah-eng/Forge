@@ -277,6 +277,16 @@ def _offsets(source: bytes) -> list[int]:
     return starts
 
 
+def _split_bom(source: str) -> tuple[str, str]:
+    """(the UTF-8 byte-order mark the source starts with, or "", and the rest).
+
+    Python reads a leading BOM as an encoding mark, but ``ast.parse`` and ``compile`` on
+    text reject it. Mutant lines and columns are counted in the rest, as Python counts them.
+    """
+    body = source.removeprefix("\ufeff")
+    return source[: len(source) - len(body)], body
+
+
 def _span(starts: list[int], node: ast.AST) -> tuple[int, int, int, int]:
     line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
     end_line, end_col = getattr(node, "end_lineno", line), getattr(node, "end_col_offset", col)
@@ -284,12 +294,13 @@ def _span(starts: list[int], node: ast.AST) -> tuple[int, int, int, int]:
 
 
 def apply(source: str, mutant: Mutant) -> str:
-    """The source with one mutant applied."""
-    data = source.encode("utf-8")
+    """The source with one mutant applied (a leading byte-order mark is kept)."""
+    bom, body = _split_bom(source)
+    data = body.encode("utf-8")
     starts = _offsets(data)
     start = starts[mutant.line - 1] + mutant.col
     end = starts[mutant.end_line - 1] + mutant.end_col
-    return (data[:start] + mutant.replacement.encode("utf-8") + data[end:]).decode("utf-8")
+    return bom + (data[:start] + mutant.replacement.encode("utf-8") + data[end:]).decode("utf-8")
 
 
 def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> list[Mutant]:
@@ -298,11 +309,12 @@ def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> l
     Each line keeps at most ``per_line`` mutants, by operator priority then column. A mutant
     whose result doesn't compile is dropped.
     """
+    _, body = _split_bom(source)
     try:
-        tree = ast.parse(source, filename=path)
+        tree = ast.parse(body, filename=path)
     except (SyntaxError, ValueError):
         return []
-    data = source.encode("utf-8")
+    data = body.encode("utf-8")
     starts = _offsets(data)
     by_line: dict[int, list[Mutant]] = {}
     for node in _walk(tree):
@@ -335,7 +347,7 @@ def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> l
 
 def _compiles(source: str, path: str) -> bool:
     try:
-        compile(source, path, "exec", dont_inherit=True)
+        compile(_split_bom(source)[1], path, "exec", dont_inherit=True)
     except (SyntaxError, ValueError):
         return False
     return True
@@ -512,7 +524,7 @@ def function_body_lines(source: str) -> set[int]:
     runs on import, so a mutant there can affect any test.
     """
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(_split_bom(source)[1])
     except (SyntaxError, ValueError):
         return set()
     lines: set[int] = set()
