@@ -55,7 +55,7 @@ def export_tree(repo: Path, rev: str, dest: Path) -> Path:
     The files come from git's objects, not ``git archive``: archive obeys the tree's own
     ``.gitattributes``, where ``export-ignore`` leaves a file out and ``export-subst``
     rewrites it, so one line there hid a file from every check. A symlink that points
-    outside ``dest`` is refused (GitError), as tar's data filter refused it before.
+    outside ``dest`` is written as a plain file holding its target text (see ``_make_links``).
     """
     dest.mkdir(parents=True, exist_ok=True)
     links: list[tuple[Path, str]] = []
@@ -115,18 +115,29 @@ def _blobs(repo: Path, wanted: list[str], oids: Path) -> Iterator[bytes]:
 
 
 def _make_links(dest: Path, links: list[tuple[Path, str]]) -> None:
-    """Make the tree's symlinks, then refuse the tree if any of them leads outside it.
+    """Make the tree's symlinks; any that leads outside ``dest`` becomes a plain file.
 
-    Checked once all exist, so a link through another link can't slip past.
+    A link to an absolute path, or one that resolves outside the tree (through other links
+    too), is written as a regular file holding its target text, as git checks links out
+    with ``core.symlinks=false``, so no link in ``dest`` escapes it. Checked once every
+    link exists, and again after each pass of replacements, so a chain can't slip past.
     """
     for link, target in links:
         link.symlink_to(target)
     root = realpath(dest)
-    for link, target in links:
-        resolved = realpath(link)
-        if target.startswith("/") or not (resolved == root or resolved.startswith(root + "/")):
-            raise GitError(f"refusing to export {link.relative_to(dest)}: it links to "
-                           f"{target!r}, outside the tree")  # fmt: skip
+    pending = links
+    while escaping := [(link, t) for link, t in pending if _escapes(root, link, t)]:
+        for link, target in escaping:
+            link.unlink()
+            link.write_bytes(target.encode("utf-8", "surrogateescape"))
+            link.chmod(0o644)
+        pending = [entry for entry in pending if entry not in escaping]
+
+
+def _escapes(root: str, link: Path, target: str) -> bool:
+    """True when ``link`` (to ``target``) is absolute or resolves outside ``root``."""
+    resolved = realpath(link)
+    return target.startswith("/") or not (resolved == root or resolved.startswith(root + "/"))
 
 
 def run_git(repo: Path, *args: str) -> str:

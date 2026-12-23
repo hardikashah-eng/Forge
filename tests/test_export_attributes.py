@@ -6,13 +6,14 @@
 gate passed; ``export-subst`` rewrote files before they were checked.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from forge import gitutil, scorecard
+from forge import cli, gitutil, scorecard
 from forge.context import open_context
 
 NESTED = (
@@ -184,6 +185,19 @@ def test_a_submodule_is_an_empty_folder(tmp_path: Path) -> None:
     assert list((tree / "vendor" / "lib").iterdir()) == []
 
 
+def _commit_links(repo: Path, links: dict[str, str]) -> str:
+    for name, target in links.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).symlink_to(target)
+    return _commit(repo, {"a.py": "A = 1\n"})
+
+
+def _no_link_escapes(tree: Path) -> bool:
+    root = os.path.realpath(tree)
+    resolved = [os.path.realpath(p) for p in tree.rglob("*") if p.is_symlink()]
+    return all(r == root or r.startswith(root + "/") for r in resolved)
+
+
 @pytest.mark.parametrize(
     ("links", "bad"),
     [
@@ -193,17 +207,68 @@ def test_a_submodule_is_an_empty_folder(tmp_path: Path) -> None:
         ({"d": ".", "sub/escape": "../d/d/.."}, "sub/escape"),
     ],
 )
-def test_a_symlink_out_of_the_tree_is_refused(
+def test_a_symlink_out_of_the_tree_becomes_a_file_of_its_target_text(
     tmp_path: Path, links: dict[str, str], bad: str
 ) -> None:
+    """As git checks links out with ``core.symlinks=false``: the target text, as a file."""
     repo = _repo(tmp_path)
-    for name, target in links.items():
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).symlink_to(target)
-    sha = _commit(repo, {"a.py": "A = 1\n"})
+    sha = _commit_links(repo, links)
 
-    with pytest.raises(gitutil.GitError, match=f"refusing to export {bad}"):
-        _export(repo, sha, tmp_path)
+    tree = _export(repo, sha, tmp_path)
+
+    assert not (tree / bad).is_symlink() and (tree / bad).is_file()
+    assert (tree / bad).read_bytes() == links[bad].encode()
+    assert (tree / bad).stat().st_mode & 0o777 == 0o644
+    assert (tree / "a.py").read_text(encoding="utf-8") == "A = 1\n"
+    assert not (tmp_path / "out" / "outside").exists()  # nothing written through the link
+    assert _no_link_escapes(tree)
+
+
+def test_a_link_that_stays_inside_the_tree_stays_a_link(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    sha = _commit_links(repo, {"d": ".", "sub/same": "../d/a.py", "abs": "/etc/hostname"})
+
+    tree = _export(repo, sha, tmp_path)
+
+    assert os.readlink(tree / "d") == "."
+    assert os.readlink(tree / "sub" / "same") == "../d/a.py"
+    assert (tree / "sub" / "same").read_text(encoding="utf-8") == "A = 1\n"
+    assert not (tree / "abs").is_symlink()
+
+
+def test_a_link_that_was_inside_only_through_an_escaping_link_is_rechecked(
+    tmp_path: Path,
+) -> None:
+    """``back`` leaves through ``x`` and comes back in; once ``x`` is a file, ``back``'s
+    ``..`` steps lead out of the tree, so it becomes a file too."""
+    repo = _repo(tmp_path)
+    sha = _commit_links(repo, {"x": "../elsewhere/a/b", "back": "x/../../../tree"})
+
+    tree = _export(repo, sha, tmp_path)
+
+    assert (tree / "x").read_bytes() == b"../elsewhere/a/b"
+    assert (tree / "back").read_bytes() == b"x/../../../tree"
+    assert _no_link_escapes(tree)
+
+
+def test_forge_score_completes_on_a_pr_with_an_escaping_symlink(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _repo(tmp_path)
+    base = _commit(repo, {"src/calc.py": "def add(a: int, b: int) -> int:\n    return a + b\n"})
+    (repo / "host").symlink_to("/etc/hostname")
+    (repo / "src" / "up.py").symlink_to("../../outside.py")
+    head = _commit(repo, {"src/bad.py": NESTED})
+
+    with open_context(repo, base, head) as ctx:
+        assert ctx.read("head", "host") == "/etc/hostname"
+        assert ctx.read("head", "src/bad.py") == NESTED
+
+    args = ["score", "--repo", str(repo), "--base", base, "--head", head, "--only", "complexity"]
+    assert cli.main([*args, "--json"]) in (0, 1)
+    card = json.loads(capsys.readouterr().out)
+    complexity = next(d for d in card["dimensions"] if d["id"] == "complexity")
+    assert complexity["score"] is not None
 
 
 def test_an_unknown_revision_is_a_git_error(tmp_path: Path) -> None:
