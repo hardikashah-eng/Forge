@@ -149,6 +149,34 @@ def _git(repo: Path, *args: str, check: bool = True) -> str:
     return proc.stdout.strip()
 
 
+def _distrust_git_dir(repo: Path, config: bytes) -> str | None:
+    """Put back the parts of the agent's ``.git`` that make git run programs.
+
+    The agent could write all of ``.git`` while it ran, and Forge then runs git there as
+    itself (commit, diff, archive, the scorecard). Git runs whatever the repository's own
+    config names (filters, ``core.fsmonitor``, diff drivers, ``gpg.program``…) and its
+    hooks, and the agent picks the names, so ``-c`` overrides can't cover them all. This
+    restores the config Forge wrote before the agent ran and empties ``hooks`` and
+    ``info`` (whose ``attributes`` file picks filters without showing in the patch).
+    Returns why the change can't be judged if the checkout or its ``.git`` was swapped
+    for a link or a file (git would then read a ``.git`` the agent may still write).
+    """
+    git_dir = repo / ".git"
+    for path in (repo, git_dir):
+        if path.is_symlink() or not path.is_dir():
+            return f"the agent replaced {path.name} with a link or a file, so it wasn't judged"
+    for name in ("config", "config.worktree", "commondir", "hooks", "info"):
+        path = git_dir / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+    (git_dir / "config").write_bytes(config)
+    (git_dir / "hooks").mkdir()
+    (git_dir / "info").mkdir()
+    return None
+
+
 def checkout(suite: Suite, case: Case, dest: Path) -> None:
     """A clean checkout at the case's base, with no later history and no remote."""
     source = (
@@ -212,6 +240,7 @@ def run_case(
     place.mkdir(parents=True)
     home.mkdir()
     checkout(suite, case, repo)
+    trusted_config = (repo / ".git" / "config").read_bytes()  # put back after the agent
     task_file = place / "task.md"
     task_file.write_text(case.task, encoding="utf-8")
     effort_file = place / "effort.json"
@@ -229,6 +258,10 @@ def run_case(
                            log=logs / f"{case.id}.agent.log", timeout=limits.seconds)  # fmt: skip
         seconds = time.monotonic() - started
     sandbox.reclaim(place)
+    if tampered := _distrust_git_dir(repo, trusted_config):
+        return CaseResult(id=case.id, set=case.set, passed=False, reasons=[tampered],
+                          agent_exit=code, provenance=case.provenance,
+                          effort=meter.effort(metered, seconds, 0, pricing))  # fmt: skip
 
     head, commits = _commit_change(repo, case.base)
     changed = sorted(_git(repo, "diff", "--name-only", case.base, head).splitlines())
