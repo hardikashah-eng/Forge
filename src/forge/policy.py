@@ -7,6 +7,7 @@ the target branch), never from the PR being judged.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +19,11 @@ GateLevel = Literal["pass", "review", "block"]
 # These gate on evidence (failed checks, weakened tests, scanner findings), not on how well a
 # score predicts regressions, so the proof never measures them and policy can't demote them.
 EVIDENCE_DIMENSIONS = frozenset({"compliance", "security"})
+
+# Who posts the gate's status by default: the workflow's own GITHUB_TOKEN. Kept equal to
+# ``github.DEFAULT_STATUS_CREATORS`` (a test checks), without importing github here.
+DEFAULT_STATUS_CREATORS = ("github-actions[bot]",)
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
 
 
 class ApprovalPolicy(BaseModel):
@@ -32,6 +38,23 @@ class ApprovalPolicy(BaseModel):
     # Logins whose approval counts. Empty: anyone with write access (OWNER, MEMBER or
     # COLLABORATOR), never the PR's author or a bot.
     approvers: list[str] = Field(default_factory=list)
+    # Logins whose REVIEW status `forge approve` trusts as the gate's own (GitHub). Add a
+    # GitHub App's bot login, e.g. ``my-forge[bot]``, when the gate posts as that App. Only
+    # list identities that nothing but the gate posts with: a status from any of them can
+    # name the verdict that approvals are checked against.
+    status_creators: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_STATUS_CREATORS), min_length=1
+    )
+
+    @model_validator(mode="after")
+    def _plain_logins(self) -> ApprovalPolicy:
+        bad = [login for login in self.status_creators if not _LOGIN.fullmatch(login)]
+        if bad:
+            raise ValueError(
+                f"review_approval.status_creators: not a GitHub login: {bad!r} "
+                "(letters, digits and hyphens, optionally ending in [bot]; no wildcards)"
+            )
+        return self
 
 
 class GatePolicy(BaseModel):

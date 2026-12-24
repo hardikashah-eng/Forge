@@ -121,14 +121,17 @@ gate:
     min_approvals: 1
     bind: commit          # or "verdict": the approval must contain Forge-Approve: <fp12>
     approvers: []         # empty: anyone with write access (OWNER, MEMBER, COLLABORATOR)
+    status_creators: ["github-actions[bot]"]  # who sets the gate's status (add an App's login)
   require_risk_profile: false  # true: no reviewed risk profile sends Risk to review
 ```
 
 - Only approvals of the PR's current head commit count, so any new push needs a new
   approval. The PR author and bots never count, and a later "changes requested" from a
   permitted reviewer cancels approvals.
-- `forge approve` only acts on a REVIEW status that GitHub Actions set; it never turns a
-  BLOCK, a PASS, or a status someone else wrote into success.
+- `forge approve` only acts on a REVIEW status set by a creator in `status_creators`
+  (GitHub Actions by default, from the trusted policy only); it never turns a BLOCK, a PASS,
+  or a status someone else wrote into success. See
+  [review-status-creators.md](review-status-creators.md) before adding a GitHub App.
 - With `bind: verdict`, an approval names the verdict it approves. If the target branch moves
   and the verdict changes, the old approval no longer counts.
 - Approvals still need the gate to be a required status check in branch protection; Forge
