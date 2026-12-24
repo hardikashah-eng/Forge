@@ -20,6 +20,7 @@ The model is deliberately small:
 from __future__ import annotations
 
 import ast
+import dataclasses
 import io
 import keyword
 import re
@@ -217,7 +218,72 @@ def function_tokens(path: str, text: str, fn: Function, normalize_names: bool) -
 
 # ── Python ──────────────────────────────────────────────────────────────────────────────
 
-_PY_SKIP_WORDS = ("skip", "xfail")
+_PY_SKIP_WORDS = ("skip", "xfail", "expectedFailure")
+
+
+def _py_own_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements of a module or class body, also inside its ``if``/``try``/``with``
+    blocks, but not inside the functions and classes it defines."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield node
+        for block in ("body", "orelse", "finalbody"):
+            yield from _py_own_statements(getattr(node, block, []))
+        for handler in getattr(node, "handlers", []):
+            yield from _py_own_statements(handler.body)
+
+
+def _py_names_skip(mark: ast.expr) -> bool:
+    """Whether a mark or decorator names a skip (``pytest.mark.skipif(...)``), by its callee."""
+    callee = mark.func if isinstance(mark, ast.Call) else mark
+    return any(w in ast.unparse(callee) for w in _PY_SKIP_WORDS)
+
+
+def _py_pytestmark(node: ast.stmt) -> ast.expr | None:
+    """The value a statement assigns to ``pytestmark``, if it assigns one."""
+    if isinstance(node, ast.Assign):
+        targets, value = node.targets, node.value
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+        targets, value = [node.target], node.value
+    else:
+        return None
+    named = any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
+    return value if named else None
+
+
+def _py_skips_all(node: ast.stmt) -> bool:
+    """Whether one statement of a module or class body skips all of its tests:
+    ``pytestmark`` set to a skip or xfail mark (alone or in a list), or
+    ``pytest.skip(..., allow_module_level=True)``."""
+    value = _py_pytestmark(node)
+    if value is not None:
+        marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+        return any(_py_names_skip(m) for m in marks)
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        call = node.value
+        named_skip = ast.unparse(call.func).rsplit(".", 1)[-1] == "skip"
+        return named_skip and any(k.arg == "allow_module_level" for k in call.keywords)
+    return False
+
+
+def _py_skipped_prefixes(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
+    """Name prefixes of the tests that a module's or ``Test*`` class's own statements skip
+    as a whole: ``""`` for the module, ``"TestX."`` for a class."""
+    if any(_py_skips_all(node) for node in _py_own_statements(body)):
+        yield prefix
+        return
+    for node in body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            yield from _py_skipped_prefixes(node.body, f"{prefix}{node.name}.")
+
+
+def _py_with_body_skips(tree: ast.Module, tests: list[TestCase]) -> list[TestCase]:
+    """``tests`` with those in a module or class that is skipped as a whole marked skipped."""
+    prefixes = tuple(_py_skipped_prefixes(tree.body))
+    return [
+        dataclasses.replace(t, skipped=True) if t.name.startswith(prefixes) else t for t in tests
+    ]
 
 
 def _python(path: str, text: str) -> Module | None:
@@ -247,7 +313,7 @@ def _python(path: str, text: str) -> Module | None:
     name = pyast.module_name(path)
     module.imports = pyast.imports(tree, name, path.endswith("__init__.py"))
     module.names = pyast.names_used(tree)
-    module.tests = _python_tests(tree)
+    module.tests = _py_with_body_skips(tree, _python_tests(tree))
     return module
 
 
