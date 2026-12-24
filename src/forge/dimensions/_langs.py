@@ -79,6 +79,14 @@ def tree_module(tree: Path, rel: str) -> Module | None:
         return None
 
 
+def new_public(base: Module | None, head: Module) -> dict[str, Function]:
+    """Public functions at the head that aren't tests and have no counterpart at the base
+    (``codemodel.match_public``: a new function, or a new C++ overload)."""
+    api = head.public()
+    kept = set(codemodel.match_public(base.public() if base else {}, api).values())
+    return {k: f for k, f in api.items() if f not in kept and not head.in_test(f)}
+
+
 def production_functions(mod: Module) -> list[Function]:
     """Functions that aren't themselves tests (Rust ``#[test]`` and test modules)."""
     return [f for f in mod.functions if not mod.in_test(f)]
