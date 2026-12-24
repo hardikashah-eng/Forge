@@ -16,7 +16,8 @@ def add_parsers(sub: Any) -> None:
         "calibrate", help="Fit dimensions on backtest rows and evaluate once on held-out PRs"
     )
     p.add_argument("rows", type=Path, nargs="+", help="backtest.jsonl files (any number of repos)")
-    p.add_argument("--budget", type=float, default=0.2, help="share of PRs sent to review")
+    p.add_argument("--budget", type=calibrate.budget_arg, default=0.2,
+                   help="share of PRs sent to review, e.g. 0.2")  # fmt: skip
     p.add_argument("--label", choices=["headline", "any"], default="headline",
                    help="headline: reverted or regression-linked; any: also SZZ")  # fmt: skip
     p.add_argument("--min-positives", type=int, default=calibrate.MIN_POSITIVES)
