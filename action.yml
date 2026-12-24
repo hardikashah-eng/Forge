@@ -74,11 +74,22 @@ runs:
           "${policy_args[@]}" "${comment_args[@]}" --json > forge-verdict.json
         status=$?
         set -e
-        python - <<'PY'
-        import json, os
+        FORGE_STATUS=$status python - <<'PY'
+        import json, os, sys
         from forge.compliance import Verdict
         from forge.report import markdown
-        verdict = Verdict.model_validate(json.load(open("forge-verdict.json")))
+        status = int(os.environ["FORGE_STATUS"])
+        try:
+            with open("forge-verdict.json", encoding="utf-8") as fh:
+                verdict = Verdict.model_validate(json.load(fh))
+        except (OSError, ValueError) as exc:
+            # forge stopped before a verdict (bad revision, bad input): its own message is
+            # above. Keep its exit status, and fail even if it somehow exited 0.
+            note = f"Forge exited with status {status} without a verdict; see the step log."
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+                fh.write(f"## Forge · Compliance · no verdict\n\n{note}\n")
+            print(f"forge: {note} ({type(exc).__name__})", file=sys.stderr)
+            sys.exit(status or 1)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
             fh.write(markdown(verdict))
         with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
