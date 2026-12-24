@@ -224,7 +224,8 @@ def register(root: Path, agent: str, identity: Identity, by: str) -> Path:
         raise RegistryError(f"{agent} is already registered; a new version is a requalification")
     if not identity.logins:
         raise RegistryError("give at least one login its PRs come from (--login)")
-    taken = {login: a.agent for a in agents(root) if a.identity for login in a.identity.logins}
+    taken = {login: a.agent for a in agents(root) if a.identity and a.status != "retired"
+             for login in a.identity.logins}  # a retired agent's logins are free  # fmt: skip
     clash = [f"{login} ({taken[login]})" for login in identity.logins if login in taken]
     if clash:
         raise RegistryError(f"logins already belong to another agent: {', '.join(clash)}")
@@ -372,6 +373,17 @@ def track_line(scorecard_path: Path, effort_path: Path | None, repository: str,
 # ── using it at the gate ────────────────────────────────────────────────────────────
 
 
+def _login_holders(statuses: list[AgentStatus], login: str) -> list[AgentStatus]:
+    """The agents whose identity lists ``login``, the ones not retired first.
+
+    A retired agent's logins are free for a new registration (a retired agent comes back
+    under a new name, and its bot account usually stays the same), so the same login can
+    sit in a retired agent's record and in its successor's.
+    """
+    held = [a for a in statuses if a.identity and login in a.identity.logins]
+    return sorted(held, key=lambda a: a.status == "retired")  # stable: registry order within
+
+
 class Check(BaseModel):
     login: str
     agent: str | None
@@ -390,7 +402,13 @@ def check(root: Path, login: str, version: str | None = None, today: str | None 
     """
     config = load_config(root)
     today = today or _today()
-    match = next((a for a in agents(root) if a.identity and login in a.identity.logins), None)
+    holders = _login_holders(agents(root), login)
+    live = [a for a in holders if a.status != "retired"]
+    if len(live) > 1:  # two registrations raced each other: don't guess which one it is
+        return Check(login=login, agent=live[0].agent, allowed=False, gate="block",
+                     message=f"{login} belongs to several agents "
+                     f"({', '.join(a.agent for a in live)}); retire all but one")  # fmt: skip
+    match = holders[0] if holders else None
     if match is None:
         return Check(login=login, agent=None, allowed=config.unregistered_agent == "pass",
                      gate=config.unregistered_agent,
