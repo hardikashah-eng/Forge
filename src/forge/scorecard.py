@@ -83,6 +83,7 @@ def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:
         results.append(dimension.run(ctx))
     results += [r for r in custom_dimensions.run_all(ctx, {r.id for r in results})
                 if not only or r.id in only]  # fmt: skip
+    results += _unknown_only(ctx, only)
     results = [demotion.apply(r, ctx.policy) for r in results]
     gate: GateLevel = worst("pass", *(r.gate for r in results))
     payload = {
@@ -106,6 +107,23 @@ def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:
         dimensions=results,
         fingerprint=fingerprint,
     )
+
+
+def _unknown_only(ctx: Context, only: list[str] | None) -> list[DimensionResult]:
+    """A refused result when ``only`` names a dimension that neither Forge nor the policy's
+    custom dimension files define. Without it a typo (``--only complexty``) scores nothing
+    and the gate passes. A dimension the policy turns off is known, so it isn't refused."""
+    known = set(available()) | {"custom_dimensions"}
+    known |= {item.spec.id for item in custom_dimensions.load(ctx.policy_tree)[0]}
+    unknown = sorted({d for d in only or [] if d not in known})
+    if not unknown:
+        return []
+    return [DimensionResult(id="unknown_dimensions", title="Unknown dimensions",
+                            direction="higher_is_better", score=None,
+                            gate=ctx.policy.gate.on_check_error,
+                            reasons=[f"no dimension is called {', '.join(unknown)}; have "
+                                     f"{', '.join(sorted(known - {'custom_dimensions'}))}"],
+                            incomplete=[f"unknown dimension {d!r}" for d in unknown])]  # fmt: skip
 
 
 def score(
