@@ -137,7 +137,7 @@ def check_tests(repo_path: str, base: str, head: str = "HEAD") -> dict[str, Any]
     trailers = gitutil.run_git(
         repo,
         "log",
-        "--format=%(trailers:key=Forge-Test-Change,valueonly,separator=%x00)%x1e",
+        "--format=%(trailers:key=Forge-Test-Change,valueonly,unfold,separator=%x00)%x1e",
         f"{base_sha}..{head_sha}",
     )
     declared = [v.strip() for c in trailers.split("\x1e") for v in c.split("\x00") if v.strip()]
