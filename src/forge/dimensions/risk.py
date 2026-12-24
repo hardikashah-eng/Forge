@@ -220,7 +220,7 @@ class Risk(Dimension):
         base = _langs.module(ctx, "base", path)
         markers = concurrency.get(lang, [])
         uses_concurrency = any(
-            imp == m or imp.startswith((m + "/", m + "::")) or imp.strip("<>\"") == m.strip("<>")
+            imports_marker(lang, imp, m)
             for mod in (head, base) if mod is not None
             for imp in mod.imports for m in markers
         )  # fmt: skip
@@ -324,3 +324,18 @@ class _History:
 
     def bugfixes(self, path: str) -> int:
         return sum(1 for s in self._subjects(path, 365) if self.pattern.search(s))
+
+
+def imports_marker(language: str, imported: str, marker: str) -> bool:
+    """True when an import names a ``concurrency_imports`` marker or a module inside it.
+
+    TypeScript's ``node:`` scheme names the same built-in module as the bare name
+    (``node:worker_threads`` is ``worker_threads``), so it is dropped before matching.
+    """
+    if language == "typescript":
+        imported = imported.removeprefix("node:")
+    return (
+        imported == marker
+        or imported.startswith((marker + "/", marker + "::"))
+        or imported.strip('<>"') == marker.strip("<>")
+    )
