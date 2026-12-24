@@ -9,10 +9,12 @@ differs. From the environment: ``GITLAB_TOKEN`` (a project or personal access to
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import urllib.parse
 from typing import Any
+from urllib.error import HTTPError
 
 from forge import http
 
@@ -47,6 +49,21 @@ def settings(env: dict[str, str] | None = None) -> tuple[str, str]:
     return api.rstrip("/"), token
 
 
+_TRANSITION = re.compile(r"Cannot transition status via :\w+ from :(\w+)")
+
+
+def _already_in_state(exc: HTTPError, state: str) -> bool:
+    """Whether GitLab refused a status because it already has ``state`` (GitLab's name)."""
+    if exc.code != 400:
+        return False
+    try:
+        message = str((json.loads(exc.read() or b"{}") or {}).get("message", ""))
+    except (ValueError, OSError, AttributeError):
+        return False
+    found = _TRANSITION.search(message)
+    return found is not None and found.group(1) == state
+
+
 class Client:
     """One GitLab project, through its API root and token."""
 
@@ -73,12 +90,20 @@ class Client:
         return str(self.request("GET", f"{self.project}/merge_requests/{mr}").get("web_url", ""))
 
     def set_status(self, sha: str, state: str, description: str,
-                   target_url: str | None = None) -> None:  # fmt: skip
-        body: dict[str, Any] = {"state": _STATES[state], "name": STATUS_NAME,
+                   target_url: str | None = None, name: str = STATUS_NAME) -> None:  # fmt: skip
+        """Set commit status ``name`` on ``sha``. GitLab refuses to set a status to the state
+        it already has (a 400, "Cannot transition status via :enqueue from :pending"); that
+        status already says what Forge wants, so the refusal counts as done. GitLab then
+        keeps that status's earlier description. Every other error is raised."""
+        body: dict[str, Any] = {"state": _STATES[state], "name": name,
                                 "description": description[:255]}  # fmt: skip
         if target_url:
             body["target_url"] = target_url
-        self.request("POST", f"{self.project}/statuses/{sha}", body)
+        try:
+            self.request("POST", f"{self.project}/statuses/{sha}", body)
+        except HTTPError as exc:
+            if not _already_in_state(exc, body["state"]):
+                raise
 
     def review_status(self, mr: int, sha: str, min_approvals: int) -> tuple[str, str]:
         """A REVIEW verdict stays pending until enough people other than the author approve
