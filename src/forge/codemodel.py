@@ -453,6 +453,16 @@ def _kids(node: ts.Node | None) -> list[ts.Node]:
     return list(node.named_children) if node is not None else []
 
 
+def _go_receiver_type(receiver: str) -> str:
+    """The type a Go method belongs to, from its receiver's source text.
+
+    ``(s *Stack[T])`` gives ``Stack``: a generic receiver's type parameters are dropped,
+    since they are names chosen per method, not the type. Empty if there is no type.
+    """
+    names = re.findall(r"[A-Za-z_]\w*", re.sub(r"\[[^\]]*\]", " ", receiver).replace("*", " "))
+    return names[-1] if names else ""
+
+
 @lru_cache(maxsize=8)
 def _parser(grammar: Callable[[], object]) -> ts.Parser:
     return ts.Parser(ts.Language(grammar()))
@@ -670,9 +680,8 @@ class _TreeSitter:
             params_node = node.child_by_field_name("parameters")
             body = node.child_by_field_name("body")
             if t == "method_declaration":
-                receiver = self.text(node.child_by_field_name("receiver"))
-                rtype = re.findall(r"[A-Za-z_]\w*", receiver.replace("*", " "))
-                qual_scope = [rtype[-1]] if rtype else []
+                rtype = _go_receiver_type(self.text(node.child_by_field_name("receiver")))
+                qual_scope = [rtype] if rtype else []
             is_public = name[:1].isupper()
         elif lang == "rust" and t == "function_item":
             name = self.text(node.child_by_field_name("name"))
