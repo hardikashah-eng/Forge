@@ -88,13 +88,46 @@ def verify_immutable(repo: Path, base: str, head: str) -> list[str]:
     if listing.returncode != 0:
         raise SpecError(f"cannot list spec files at {base}: {listing.stderr.strip()}")
     violations: list[str] = []
+    # Judge the change against the commit it branched from, as a merge would: a spec that
+    # ``base`` added after that commit isn't one the change deleted, and a spec ``base``
+    # edited after it isn't one the change modified. Without a merge base, the tip decides.
+    fork = _merge_base(repo, base, head)
     for line in listing.stdout.splitlines():
         blob, path = line.split(" ", 1)
         if not path.endswith(".md") or path == "spec/README.md":
             continue
-        after = _git(repo, "rev-parse", "--verify", "--quiet", f"{head}:{path}")
-        if after.returncode != 0:
-            violations.append(f"{path} was deleted")
-        elif after.stdout.strip() != blob:
-            violations.append(f"{path} was modified")
+        problem = _changed_by(repo, head, fork, path, blob)
+        if problem:
+            violations.append(f"{path} {problem}")
     return violations
+
+
+def _changed_by(repo: Path, head: str, fork: str | None, path: str, tip: str) -> str | None:
+    """How ``head`` changed a spec whose bytes on the target's tip are ``tip``, or None.
+
+    Only a change relative to ``fork`` counts (the tip when there is no fork point), plus a
+    copy of a spec the target added later that differs from the target's.
+    """
+    after = _blob(repo, head, path)
+    if after == tip:
+        return None
+    before = _blob(repo, fork, path) if fork else tip
+    if after is None:
+        return "was deleted" if before is not None else None
+    return "was modified" if after != before else None
+
+
+def _merge_base(repo: Path, base: str, head: str) -> str | None:
+    """The commit ``head`` branched from ``base`` at, or None (unrelated, a tree, shallow)."""
+    found = _git(repo, "merge-base", base, head)
+    if found.returncode != 0:
+        return None
+    return found.stdout.strip() or None
+
+
+def _blob(repo: Path, rev: str, path: str) -> str | None:
+    """The object id of ``path`` at ``rev``, or None if it isn't there."""
+    found = _git(repo, "rev-parse", "--verify", "--quiet", f"{rev}:{path}")
+    if found.returncode != 0:
+        return None
+    return found.stdout.strip() or None
