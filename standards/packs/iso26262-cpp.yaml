@@ -1,0 +1,120 @@
+# Forge policy pack: ISO 26262-6 coding and unit-design topics mapped to checks Forge runs.
+#
+# Turn it on in .forge/standards/cpp.yaml with `packs: [iso26262-cpp]`. Every rule ships
+# as `proposed`, so turning the pack on changes no verdict until a reviewer makes rules
+# active (all at once with `status: active`, or one by one under `rules:`).
+#
+# `refs` name the tables of ISO 26262-6:2018 (Table 1: topics for modelling and coding
+# guidelines; Table 6: design principles for software unit design and implementation).
+# The mapping is Forge's own; check it against your copy of the standard and your
+# safety plan. The standard asks for these topics per ASIL and allows justified
+# deviations; this pack checks code, it doesn't record the justification. Items with
+# `check: { manual: ... }` have no static check here and are listed on every PR as not
+# enforced, so a reviewer answers them.
+pack: iso26262-cpp
+version: 0.1.0
+language: cpp
+title: ISO 26262-6 coding and unit design (Forge mapping)
+standard: ISO 26262-6:2018
+
+rules:
+  - id: iso26262.low-complexity
+    title: Keep functions simple
+    description: Keep each function's cognitive complexity under clang-tidy's default threshold.
+    rationale: Low complexity is the first topic coding guidelines must cover.
+    refs: ["ISO 26262-6:2018 Table 1, 1a"]
+    severity: warning
+    check: { clang_tidy: [readability-function-cognitive-complexity] }
+
+  - id: iso26262.single-entry-exit
+    title: One entry and one exit point
+    description: A reviewer confirms new functions have one entry and one exit point, or the deviation is justified.
+    rationale: Single exit simplifies reasoning about resource release and postconditions.
+    refs: ["ISO 26262-6:2018 Table 6, 1a"]
+    severity: warning
+    check: { manual: "no reliable static check; reviewer confirms" }
+
+  - id: iso26262.no-dynamic-objects
+    title: No dynamic objects
+    description: No heap allocation in safety-related units.
+    rationale: Dynamic objects make memory use and timing hard to bound.
+    refs: ["ISO 26262-6:2018 Table 6, 1b"]
+    severity: error
+    check:
+      clang_tidy: [cppcoreguidelines-owning-memory]
+      banned_calls: [malloc, calloc, realloc, free]
+    supersedes: [cpp.no-raw-new-delete, cpp.no-raw-malloc]
+
+  - id: iso26262.init-variables
+    title: Initialise variables
+    description: Give every local variable a value where it is declared.
+    rationale: Reading an uninitialised variable is undefined behaviour.
+    refs: ["ISO 26262-6:2018 Table 6, 1c"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-init-variables] }
+
+  - id: iso26262.no-name-reuse
+    title: No reuse of variable names
+    description: A reviewer confirms no variable shadows another in an enclosing scope.
+    rationale: Shadowed names make it unclear which variable a line reads or writes.
+    refs: ["ISO 26262-6:2018 Table 6, 1d"]
+    severity: warning
+    check: { manual: "compile with -Wshadow in the build; reviewer confirms" }
+
+  - id: iso26262.no-global-variables
+    title: Avoid global variables
+    description: No new mutable global variables, or a justified deviation.
+    rationale: Globals create hidden coupling between units.
+    refs: ["ISO 26262-6:2018 Table 6, 1e"]
+    severity: warning
+    check: { clang_tidy: [cppcoreguidelines-avoid-non-const-global-variables] }
+
+  - id: iso26262.restricted-pointers
+    title: Restrict pointer use
+    description: No pointer arithmetic; use spans, arrays or iterators.
+    rationale: Pointer arithmetic is the main source of out-of-bounds access.
+    refs: ["ISO 26262-6:2018 Table 6, 1f"]
+    severity: warning
+    check: { clang_tidy: [cppcoreguidelines-pro-bounds-pointer-arithmetic] }
+
+  - id: iso26262.no-implicit-conversions
+    title: No implicit narrowing conversions
+    description: Convert explicitly where a value may lose range or precision.
+    rationale: Implicit conversions hide loss of data and weaken strong typing (Table 1, 1c).
+    refs: ["ISO 26262-6:2018 Table 6, 1g", "ISO 26262-6:2018 Table 1, 1c"]
+    severity: error
+    check: { clang_tidy: [bugprone-narrowing-conversions, readability-implicit-bool-conversion] }
+
+  - id: iso26262.no-hidden-flow
+    title: No hidden control flow
+    description: No setjmp or longjmp.
+    rationale: Non-local jumps are control flow a reader of the function can't see.
+    refs: ["ISO 26262-6:2018 Table 6, 1h"]
+    severity: error
+    check:
+      banned_includes: ["<csetjmp>", "<setjmp.h>"]
+      banned_calls: [setjmp, longjmp]
+
+  - id: iso26262.no-unconditional-jumps
+    title: No unconditional jumps
+    description: No goto.
+    rationale: Unconditional jumps make control flow hard to verify.
+    refs: ["ISO 26262-6:2018 Table 6, 1i"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-avoid-goto] }
+
+  - id: iso26262.no-recursion
+    title: No recursion
+    description: No function calls itself, directly or through other functions.
+    rationale: Stack use must be bounded.
+    refs: ["ISO 26262-6:2018 Table 6, 1j"]
+    severity: error
+    check: { clang_tidy: [misc-no-recursion] }
+
+  - id: iso26262.concurrency-reviewed
+    title: Concurrency reviewed
+    description: A reviewer confirms changes to threads, interrupts or shared data follow the project's concurrency rules.
+    rationale: Concurrency is a topic coding guidelines must cover, and needs design context to judge.
+    refs: ["ISO 26262-6:2018 Table 1, 1i"]
+    severity: warning
+    check: { manual: "reviewer confirms; turn on cpp.no-threads where threads are banned" }

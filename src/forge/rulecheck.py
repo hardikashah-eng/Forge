@@ -68,6 +68,9 @@ def _matches(rule: Rule, path: str, text: str) -> list[tuple[int, str]]:
 def check(root: Path, files: list[str], standards: Standards) -> list[Finding]:
     findings: list[Finding] = []
     rules = [r for r in standards.active_rules() if set(r.check) & BUILTIN]
+    # A hit counts once, under the first rule that claims it (e.g. two policy packs both
+    # banning malloc), as linter findings do in compliance._classify.
+    seen: set[tuple[str, int, str]] = set()
     for path in files:
         try:
             text = (root / path).read_text(encoding="utf-8", errors="replace")
@@ -77,6 +80,9 @@ def check(root: Path, files: list[str], standards: Standards) -> list[Finding]:
             if not rule.applies_to(path):
                 continue
             for line, what in _matches(rule, path, text):
+                if (path, line, what) in seen:
+                    continue
+                seen.add((path, line, what))
                 findings.append(
                     Finding(
                         kind="rule",
