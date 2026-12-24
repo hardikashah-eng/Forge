@@ -709,7 +709,8 @@ def _clang_tidy_settings(name: str, data: dict[str, Any], out: LintConfigs) -> N
             pairs.append((str(item.get("key", "")), item.get("value")))
     else:
         pairs = [(str(k), v) for k, v in _table(options, "CheckOptions").items()]
-    for key, value in sorted(pairs):
+    # by key alone: a key listed twice may carry values that don't compare (25 and '30')
+    for key, value in sorted(pairs, key=lambda pair: pair[0]):
         kind: Kind = "native"
         if "cognitive-complexity" in key:
             kind = "complexity"
