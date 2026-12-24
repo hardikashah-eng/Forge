@@ -38,6 +38,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET  # noqa: S405 - parses reports Forge's own run wrote
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -198,6 +199,63 @@ def _files(root: Path) -> list[str]:
     )
 
 
+def _through_link(root: Path, rel: str) -> bool:
+    """Whether ``root / rel``, or a directory on the way to it, is a symlink."""
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
+
+
+def _runner_config_under(src: str, dest: Path, root: Path) -> Callable[[str, list[str]], set[str]]:
+    """A copytree filter for copying ``src`` to ``dest`` that leaves out runner config.
+
+    The PR's own runner config never runs (the base's is restored on its own), so a copy
+    made while restoring mustn't bring any back under a new path.
+    """
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        under = dest / os.path.relpath(directory, src)
+        rels = {n: (under / n).relative_to(root).as_posix() for n in names}
+        return {n for n, r in rels.items() if globs.match_any(r, RUNNER_CONFIG)}
+
+    return ignore
+
+
+def _restore(src: Path, root: Path, rel: str) -> None:
+    """Put ``src`` at ``root / rel`` as a regular file, never writing through a symlink.
+
+    A PR can turn a trusted file, or a directory above it, into a symlink to another file
+    in the tree. Copying through the link would write the base content into that other
+    file and leave the trusted path showing whatever the link's target ends up holding.
+    A linked directory becomes a real one holding a copy of what the link showed (left
+    empty when the link shows one of its own ancestors, which would copy forever).
+    """
+    real_root = os.path.realpath(root)
+    path = root
+    for part in Path(rel).parent.parts:
+        path = path / part
+        if path.is_symlink():
+            shown = os.path.realpath(path)
+            path.unlink()
+            inside = os.path.commonpath([shown, real_root]) == real_root
+            parent = os.path.realpath(path.parent)
+            loops = os.path.commonpath([shown, parent]) == shown  # it shows its own ancestor
+            if inside and not loops and os.path.isdir(shown):
+                shutil.copytree(
+                    shown, path, symlinks=True, ignore=_runner_config_under(shown, path, root)
+                )
+        path.mkdir(exist_ok=True)
+    target = root / rel
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(target)
+    shutil.copy2(src, target)
+
+
 def prepare(
     base_tree: Path, head_tree: Path, dest: Path, standards: Standards
 ) -> tuple[list[str], list[str]]:
@@ -215,9 +273,12 @@ def prepare(
             or globs.match_any(rel, RUNNER_CONFIG)
         ):
             target = dest / rel
-            if not target.is_file() or target.read_bytes() != (base_tree / rel).read_bytes():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(base_tree / rel, target)
+            if (
+                _through_link(dest, rel)
+                or not target.is_file()
+                or target.read_bytes() != (base_tree / rel).read_bytes()
+            ):
+                _restore(base_tree / rel, dest, rel)
                 restored.append(rel)
     ignored = [
         rel
