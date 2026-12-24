@@ -398,9 +398,10 @@ def _test_findings(
     out.check_errors += [f"tests: {e}" for e in errors]
     out.test_evidence_problems += notes
     base_results = base.results if base else []
-    base_failed = {r.name for r in base_results if r.outcome == "failed"}
+    base_failed = {r.key for r in base_results if r.outcome == "failed"}  # scope and name
     base_ran = {r.name for r in base_results if r.outcome != "skipped"}
-    failed = sorted({r.name for r in head.results if r.outcome == "failed"} - base_failed)
+    newly = {r.name for r in head.results if r.outcome == "failed" and r.key not in base_failed}
+    failed = sorted(newly)
     findings = [
         _failure(name, head.tool or "tests", name in base_ran, name in weakened,
                  name in head.edited_tests)
