@@ -17,6 +17,9 @@ from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, 
 from forge.spec import Spec
 
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+# A bare URL or VCS link (https://…, git+ssh://…, file:///…) names no package; a name that
+# merely starts with "http" (httpx, httplib2) is a package.
+_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 def _normalize(name: str) -> str:
@@ -27,7 +30,7 @@ def _names(requirements: list[str]) -> set[str]:
     found: set[str] = set()
     for line in requirements:
         line = line.split("#", 1)[0].strip()
-        if not line or line.startswith(("-", "git+", "http")):
+        if not line or line.startswith(("-", "git+")) or _URL.match(line):
             continue
         match = _REQ_NAME.match(line)
         if match:
