@@ -12,7 +12,8 @@ module makes that affordable and repeatable:
   same plan skips PRs already in the file. ``plan.json`` records the selection, and a rerun
   with a different plan is refused rather than mixed.
 - **Parallel**: PRs are scored in ``jobs`` worker processes. Each PR is still scored
-  ``runs`` times and any fingerprint mismatch stops the replay.
+  ``runs`` times and any fingerprint mismatch stops the replay (PRs not started are
+  cancelled; rows already scored are kept for the resume).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import json
 import random
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import Future, ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from pydantic import BaseModel, PrivateAttr
@@ -155,7 +156,28 @@ def run(repo: Path, p: Plan, out: Path, runs: int = 2, only: list[str] | None = 
             for a in args:
                 keep(_score(*a))
         else:
-            with ProcessPoolExecutor(max_workers=jobs) as pool:
-                for future in as_completed([pool.submit(_score, *a) for a in args]):
-                    keep(future.result())
+            _parallel(args, jobs, keep)
     return [done[k.sha[:12]] for k in mine if k.sha[:12] in done]
+
+
+def _parallel(args: list[tuple[str, Outcome, Pick, int, list[str] | None, str]], jobs: int,
+              keep: Callable[[Row], None]) -> None:  # fmt: skip
+    """Score ``args`` in ``jobs`` processes, keeping each row as it finishes.
+
+    The first error (a fingerprint mismatch, Ctrl-C) stops the replay as it does with one
+    job: PRs not started yet are cancelled rather than all scored and thrown away, and rows
+    that finished while the running ones wound down are still kept, so a rerun resumes.
+    """
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(_score, *a) for a in args]
+        seen: set[Future[Row]] = set()
+        try:
+            for future in as_completed(futures):
+                seen.add(future)
+                keep(future.result())
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            for future in futures:
+                if future not in seen and not future.cancelled() and not future.exception():
+                    keep(future.result())
+            raise
