@@ -107,7 +107,8 @@ def _cargo_dependencies(text: str) -> set[str]:
         return set()
     sections = [data.get(k, {}) for k in ("dependencies", "dev-dependencies",
                                           "build-dependencies")]  # fmt: skip
-    for target in data.get("target", {}).values():
+    targets = data.get("target", {})
+    for target in targets.values() if isinstance(targets, dict) else []:
         if isinstance(target, dict):
             sections += [target.get("dependencies", {})]
     workspace = data.get("workspace", {})
@@ -124,8 +125,12 @@ def _npm_dependencies(text: str) -> set[str]:
         data = json.loads(text)
     except ValueError:
         return set()
+    if not isinstance(data, dict):  # a JSON array, string or null: declares nothing
+        return set()
     keys = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
-    return {"npm:" + name for key in keys for name in (data.get(key) or {})}
+    sections = [data.get(key) for key in keys]
+    return {"npm:" + name for section in sections if isinstance(section, dict)
+            for name in section}  # fmt: skip
 
 
 def _vcpkg_dependencies(text: str) -> set[str]:
@@ -135,8 +140,9 @@ def _vcpkg_dependencies(text: str) -> set[str]:
         data = json.loads(text)
     except ValueError:
         return set()
+    deps = data.get("dependencies") if isinstance(data, dict) else None
     out = set()
-    for dep in data.get("dependencies", []):
+    for dep in deps if isinstance(deps, list) else []:
         name = dep if isinstance(dep, str) else dep.get("name") if isinstance(dep, dict) else None
         if name:
             out.add("vcpkg:" + str(name))
