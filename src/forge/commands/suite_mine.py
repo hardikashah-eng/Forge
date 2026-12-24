@@ -37,7 +37,11 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge suite-mine``; None for other commands."""
     if args.command != "suite-mine":
         return None
-    reviewed = suite_mine.load_reviewed(args.reviewed) if args.reviewed else None
+    try:
+        reviewed = suite_mine.load_reviewed(args.reviewed) if args.reviewed else None
+    except suite_mine.ReviewedFileError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     with tempfile.TemporaryDirectory(prefix="forge-mine-home-") as home:
         runner = suite_mine.sandbox_runner(Sandbox(args.sandbox_user, args.timeout), Path(home))
         result = suite_mine.mine(args.repo, args.head, command=args.test_command, runner=runner,

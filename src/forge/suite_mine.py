@@ -74,15 +74,59 @@ def sandbox_runner(sandbox: Sandbox, home: Path) -> Runner:
     return run
 
 
+class ReviewedFileError(ValueError):
+    """A ``--reviewed`` file that can't be read, naming the file and, for a bad row, its line."""
+
+
 def load_reviewed(path: Path) -> set[str]:
     """PR numbers with at least one human review comment, one JSON object per line
-    (``{"pr": 123}`` or ``{"pr": "#123"}``), e.g. exported from the platform's API."""
+    (``{"pr": 123}`` or ``{"pr": "#123"}``), e.g. exported from the platform's API.
+
+    Raises ``ReviewedFileError`` naming the file (and the line, for a row that isn't a JSON
+    object with a ``pr`` number), rather than skipping it: a dropped row would silently turn
+    a reviewed PR into a "no human review comment" rejection."""
     reviewed: set[str] = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for number, line in enumerate(_read_reviewed(path).splitlines(), start=1):
         if line.strip():
-            value = str(json.loads(line)["pr"]).lstrip("#")
-            reviewed.add(f"#{value}")
+            reviewed.add(f"#{_reviewed_row(path, number, line)}")
     return reviewed
+
+
+def _read_reviewed(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReviewedFileError(f"{path}: cannot read the reviewed-PR list: {exc}") from exc
+
+
+def _reviewed_row(path: Path, number: int, line: str) -> str:
+    """The PR number's digits from one row of the ``--reviewed`` file."""
+    try:
+        row = json.loads(line)
+    except ValueError as exc:  # json.JSONDecodeError
+        raise ReviewedFileError(f"{path}:{number}: not valid JSON ({exc})") from exc
+    if not isinstance(row, dict) or "pr" not in row:
+        raise ReviewedFileError(f'{path}:{number}: expected an object like {{"pr": 123}}')
+    value = _pr_number(row["pr"])
+    if value is None:
+        raise ReviewedFileError(
+            f'{path}:{number}: "pr" must be a PR number like 123 or "#123", '
+            f"not {json.dumps(row['pr'])}"
+        )
+    return value
+
+
+def _pr_number(value: object) -> str | None:
+    """The digits of a PR number given as ``123``, ``"123"`` or ``"#123"``; else None."""
+    if isinstance(value, bool):  # bool is an int subclass: true would read as PR #True
+        return None
+    if isinstance(value, int):
+        digits = str(value)
+    elif isinstance(value, str):
+        digits = value.strip().lstrip("#")
+    else:
+        return None
+    return digits if digits.isascii() and digits.isdigit() else None
 
 
 def candidates(repo: Path, head: str, test_globs: list[str]) -> Iterator[Candidate]:
