@@ -220,15 +220,45 @@ def _added_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
     diff = gitdiff.patch(repo, "--no-renames", "-U0", base, head)
     path = ""
+    header = False  # between a file's "diff --git" line and its first hunk
     for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else ""
-        elif line.startswith("@@") and path:
-            new = line.split()[2].lstrip("+")
-            start, _, count = new.partition(",")
-            n = int(count) if count else 1
-            out.setdefault(path, []).extend(range(int(start), int(start) + n))
+        if line.startswith("diff --git "):
+            path, header = "", True
+        elif header and line.startswith("+++ "):
+            name = _git_path(line[4:].removesuffix("\t"))  # git adds a tab after a space
+            path = name[2:] if name.startswith("b/") else ""
+        elif line.startswith("@@"):  # a hunk; an added line here starts with "+", never "@@"
+            header = False
+            if path:
+                new = line.split()[2].lstrip("+")
+                start, _, count = new.partition(",")
+                n = int(count) if count else 1
+                out.setdefault(path, []).extend(range(int(start), int(start) + n))
     return out
+
+
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _git_path(text: str) -> str:
+    """A file name as git prints it in a diff or blame: as is, or C-quoted when it has
+    special or (with ``core.quotePath``) non-ASCII characters, as in ``"caf\\303\\251.py"``."""
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    raw = bytearray()
+    body, i = text[1:-1], 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\" or i + 1 == len(body):
+            raw += ch.encode("utf-8", "surrogateescape")
+            i += 1
+        elif body[i + 1] in _C_ESCAPES:
+            raw.append(_C_ESCAPES[body[i + 1]])
+            i += 2
+        else:  # three octal digits: one byte of the UTF-8 name
+            raw.append(int(body[i + 1 : i + 4], 8) & 0xFF)
+            i += 4
+    return raw.decode("utf-8", "surrogateescape")
 
 
 def _blame(repo: Path, head: str, path: str, lines: list[int]) -> dict[int, tuple[str, str, int]]:
@@ -252,7 +282,7 @@ def _parse_blame(porcelain: str, path: str) -> dict[int, tuple[str, str, int]]:
         if header:
             current = (header.group(1), int(header.group(2)), int(header.group(3)))
         elif row.startswith("filename "):
-            names[current[0]] = row[len("filename ") :]
+            names[current[0]] = _git_path(row[len("filename ") :])
         elif row.startswith("\t"):
             out[current[2]] = (current[0], names.get(current[0], path), current[1])
     return out
