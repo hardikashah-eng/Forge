@@ -83,7 +83,7 @@ The token needs, on every member repo: read access to pull requests, reviews, st
 |---|---|---|
 | `--post` | off | set the statuses and keep the comments; without it, print the decision and exit 1 unless the set may merge |
 | `--no-comment` | off | with `--post`: statuses only |
-| `--min-approvals N` | 1 | approvals each member needs at its head commit |
+| `--min-approvals N` | 1 | approvals each member needs at its head commit; at least 1 (0 or below is refused, exit 2) |
 | `--json` | off | print the decision as JSON |
 | `--target-url URL` | none | the link on every status |
 | `--trusted-creator LOGIN` | `github-actions[bot]` | GitHub logins whose *Forge linked merge* statuses count; repeatable |

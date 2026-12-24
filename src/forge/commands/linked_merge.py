@@ -28,8 +28,9 @@ def add_parsers(sub: Any) -> None:
     )
     lm.add_argument("verdict", type=argparse.FileType("r", encoding="utf-8"),
                     help="JSON from `forge changeset --json`")  # fmt: skip
-    lm.add_argument("--min-approvals", type=int, default=1,
-                    help="approvals each member needs at its head commit (default 1)")  # fmt: skip
+    lm.add_argument("--min-approvals", type=_min_approvals, default=1,
+                    help="approvals each member needs at its head commit "
+                    "(default 1, at least 1)")  # fmt: skip
     lm.add_argument("--post", action="store_true",
                     help="set the status and keep a comment on each member")  # fmt: skip
     lm.add_argument("--no-comment", action="store_true", help="with --post: statuses only")
@@ -44,6 +45,21 @@ def add_parsers(sub: Any) -> None:
     lm.add_argument("--ignore-check", action="append", default=[],
                     help="a check or status that doesn't count, e.g. the job running this "
                     "command (repeatable)")  # fmt: skip
+
+
+def _min_approvals(text: str) -> int:
+    """``--min-approvals`` for argparse: a whole number, at least 1.
+
+    0 or a negative would mark a member with no approval at all as ready and set its
+    *Forge linked merge* status to success, so it is refused (exit 2) before any call.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
 
 
 def _providers(cs: Changeset, args: argparse.Namespace) -> dict[str, linked_merge.Provider]:
