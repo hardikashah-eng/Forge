@@ -49,6 +49,8 @@ def _dependencies(tree: Path) -> set[str]:
         for group in data.get("dependency-groups", {}).values():
             found |= _names([g for g in group if isinstance(g, str)])
     for req in sorted(tree.glob("requirements*.txt")):
+        if not req.is_file():  # a directory or dangling link with the name declares nothing
+            continue
         found |= _names(req.read_text(encoding="utf-8", errors="replace").splitlines())
     return found
 
@@ -62,8 +64,10 @@ def _other_dependencies(tree: Path) -> set[str]:
     found: set[str] = set()
     for path in sorted(tree.rglob("*")):
         rel = path.relative_to(tree).as_posix()
-        if path.name not in _MANIFESTS or any(
-            part in ("node_modules", "vendor", "target", ".git") for part in rel.split("/")
+        if (
+            path.name not in _MANIFESTS
+            or any(part in ("node_modules", "vendor", "target", ".git") for part in rel.split("/"))
+            or not path.is_file()  # a directory or dangling link with a manifest's name
         ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

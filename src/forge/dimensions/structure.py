@@ -187,6 +187,8 @@ def _go_modules(tree: Path) -> list[tuple[str, str]]:
     """(module path, directory) for every go.mod, longest module path first."""
     found = []
     for gomod in tree.rglob("go.mod"):
+        if not gomod.is_file():  # a directory or dangling link named go.mod isn't a module
+            continue
         for line in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("module "):
                 directory = gomod.parent.relative_to(tree).as_posix()
