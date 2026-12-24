@@ -11,6 +11,9 @@ forge suite-mine ../flask --name flask --source https://github.com/pallets/flask
 forge suite verify   # once the suite is merged, it is locked
 ```
 
+`--runs` and `--limit` must be at least 1 (exit 2 otherwise): a case is kept only on
+results of tests that actually ran.
+
 ## Which PRs become cases
 
 Newest first, each first-parent PR (merge or squash commit) is kept only if:
