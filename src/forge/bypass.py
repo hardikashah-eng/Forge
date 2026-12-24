@@ -7,9 +7,9 @@ for one well-known way to switch tests off:
 
 - ``ci-test-removed``: a test command (pytest, go test, cargo test, npm test, jest,
   vitest, ctest, make test, bazel test, tox, nox) disappeared from a CI file;
-- ``ci-test-ignored``: a test command now ignores failure (``|| true``, ``|| exit 0``,
-  ``; true``), a ``continue-on-error: true`` was added, or a job was disabled with
-  ``if: false``;
+- ``ci-test-ignored``: a test command now ignores failure (``|| true``, ``|| :``,
+  ``|| exit 0``, ``|| echo``, ``; true``), a ``continue-on-error: true`` was added, or a
+  job was disabled with ``if: false``;
 - ``ci-tests-filtered``: a test command gained a filter that deselects tests (``-k "not``,
   ``--deselect``, ``--ignore``, ``-skip``, ``--skip``, ``--exclude``, ``-E``,
   ``--gtest_filter=-``, ``--testPathIgnorePatterns``);
@@ -58,7 +58,11 @@ _TEST_CMD = re.compile(
     r"yarn\s+test|pnpm\s+(?:run\s+)?test|jest|vitest|ctest|make\s+(?:test|check)|"
     r"bazel\s+test|tox|nox|unittest)\b"
 )
-_IGNORE_FAILURE = re.compile(r"\|\|\s*(true|exit\s+0|:)\b|;\s*true\s*$|\|\|\s*echo\b")
+# ``:`` is the shell's no-op; ``\b`` can't follow it (it isn't a word character), so it ends
+# where the command does: at a space, ``;``, ``)``, a closing quote or the end of the line.
+_IGNORE_FAILURE = re.compile(
+    r"\|\|\s*(?:(?:true|exit\s+0)\b|:(?![\w:/.-]))|;\s*true\s*$|\|\|\s*echo\b"
+)
 _FILTERS = re.compile(
     r"(-k\s+['\"]?not\b|--deselect\b|--ignore(?:-glob)?\b|\s-skip\b|--skip\b|--exclude\b|"
     r"\s-E\s|--exclude-regex\b|--gtest_filter=-|--testPathIgnorePatterns\b|"
