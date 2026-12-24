@@ -318,7 +318,10 @@ def szz_links(repo: Path, head: str = "HEAD", szz_days: int = 365, max_files: in
 def _changed(repo: Path, pr: _Pr) -> list[str]:
     if pr.parent is None:
         return []
-    return _git(repo, "diff", "--name-only", pr.parent, pr.sha).splitlines()
+    # -z: raw paths, not C-quoted ones (same as gitpaths.split_paths, inlined so this file
+    # keeps its imports unchanged for the open PRs that edit them).
+    raw = _git(repo, "diff", "-z", "--name-only", pr.parent, pr.sha)
+    return [path for path in raw.split("\0") if path]
 
 
 def label(repo: Path, head: str = "HEAD", window_days: int = 180, szz_days: int = 365,

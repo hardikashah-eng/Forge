@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from forge import compliance
+from forge import compliance, gitpaths
 
 _PR_NUMBER = re.compile(r"(?:#|pull request #)(\d+)")
 
@@ -71,6 +71,12 @@ def _diff_size(repo: Path, base: str, head: str) -> tuple[int, int]:
 _CODE = (".py",)
 
 
+def _changes_code(repo: Path, parent: str, sha: str) -> bool:
+    """Whether the commit changes a code file (``-z``: paths as on disk, not C-quoted)."""
+    changed = gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", parent, sha))
+    return any(path.endswith(_CODE) for path in changed)
+
+
 def score_project(url: str, count: int, runs: int, work: Path) -> list[PrResult]:
     """Score the last ``count`` merged PRs that change code (docs-only and CI-only PRs are
     skipped, since there is nothing to rank them on)."""
@@ -87,8 +93,7 @@ def score_project(url: str, count: int, runs: int, work: Path) -> list[PrResult]
             parent = _git(repo, "rev-parse", f"{sha}^1").strip()
         except subprocess.CalledProcessError:
             continue  # reached the shallow boundary
-        changed = _git(repo, "diff", "--name-only", parent, sha).splitlines()
-        if not any(path.endswith(_CODE) for path in changed):
+        if not _changes_code(repo, parent, sha):
             continue
         verdicts = [compliance.check(repo, parent, sha, use_merge_base=False) for _ in range(runs)]
         first = verdicts[0]

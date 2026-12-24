@@ -38,7 +38,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, globs, meter, scorecard
+from forge import __version__, gitpaths, globs, meter, scorecard
 from forge.suite import SETS, Case, Provenance, Suite
 from forge.testrun import Sandbox
 
@@ -178,6 +178,11 @@ def _commit_change(repo: Path, base: str) -> tuple[str, int]:
     return _git(repo, "rev-parse", "HEAD"), commits
 
 
+def _changed(repo: Path, base: str, head: str) -> list[str]:
+    """Files the agent's change touched, sorted, as they are on disk (``-z``: not C-quoted)."""
+    return sorted(gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", base, head)))
+
+
 def _judge_check(case: Case, suite: Suite, repo: Path, head: str, judge: Path,
                  sandbox: Sandbox, home: Path, log: Path) -> int:  # fmt: skip
     """Run the hidden check on the agent's change, with the hidden files copied in."""
@@ -231,7 +236,7 @@ def run_case(
     sandbox.reclaim(place)
 
     head, commits = _commit_change(repo, case.base)
-    changed = sorted(_git(repo, "diff", "--name-only", case.base, head).splitlines())
+    changed = _changed(repo, case.base, head)
     result = CaseResult(id=case.id, set=case.set, passed=False, changed_files=changed,
                         agent_exit=code, provenance=case.provenance)  # fmt: skip
     if changed:
