@@ -13,6 +13,7 @@ from typing import Any
 from forge import covmap, mutation, outfile
 from forge.context import open_context
 from forge.gitutil import GitError
+from forge.tests_network import add_network_options, network_policy
 
 
 def add_parsers(sub: Any) -> None:
@@ -48,6 +49,7 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--coverage-map", type=Path,
                    help="JSON from `forge coverage-map` for this head (default: collected "
                    "during the unmutated run)")  # fmt: skip
+    add_network_options(p)  # the same sandbox as `forge tests run`: no network for tests
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -78,7 +80,8 @@ def run(args: argparse.Namespace) -> int | None:
                                         timeout=args.timeout, budget=budget,
                                         mutant_timeout=args.mutant_timeout,
                                         selection=args.test_selection,
-                                        coverage_map=given)  # fmt: skip
+                                        coverage_map=given,
+                                        network=network_policy(args))  # fmt: skip
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2

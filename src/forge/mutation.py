@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 
 from forge import __version__, covmap, mdtable, testrun
 from forge.standards import Standards
+from forge.tests_network import NetworkPolicy, SandboxRecord, seal_payload
 
 if TYPE_CHECKING:
     from forge.context import Context
@@ -148,6 +149,9 @@ class MutationEvidence(BaseModel):
     test_selection: Selection = "full"
     selection_reason: str | None = None
     coverage_map: str | None = None  # fingerprint of the map used
+    # The network isolation the mutants ran under (as in `forge tests run`'s evidence);
+    # None: run without a network policy, as before it existed.
+    sandbox: SandboxRecord | None = None
     fingerprint: str = ""
 
     def seal(self) -> MutationEvidence:
@@ -159,6 +163,7 @@ class MutationEvidence(BaseModel):
             "mutants": {"__all__": {"tests_run"}},
         }  # fmt: skip
         payload = self.model_dump(mode="json", exclude=exclude)
+        seal_payload(payload)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -477,6 +482,7 @@ def run(
     mutant_timeout: int | None = None,
     selection: Selection = "coverage",
     coverage_map: covmap.CoverageMap | None = None,
+    network: NetworkPolicy | None = None,
 ) -> MutationEvidence:
     """Mutate the changed lines and run the trusted tests once per mutant.
 
@@ -487,14 +493,18 @@ def run(
     With ``selection="coverage"`` each mutant runs only the tests that execute its line,
     from ``coverage_map`` or, without one, from a map collected during the unmutated run.
     When no usable map is available, the whole suite runs; the verdicts are the same.
+
+    ``network`` runs setup and every mutant in the hardened sandbox ``forge tests run``
+    uses (no network for the tests); None keeps the old behaviour.
     """
     budget = budget or Budget()
     started = time.monotonic()
     base_sha, head_sha, policy_sha = shas
-    sandbox = testrun.Sandbox(sandbox_user, timeout)
+    sandbox = testrun.Sandbox(sandbox_user, timeout, network)
     evidence = MutationEvidence(base=base_sha, head=head_sha, policy_revision=policy_sha,
                                 budget=budget, status="n/a", isolation=sandbox.isolation,
                                 not_measured=list(not_measured or []))  # fmt: skip
+    evidence.sandbox = sandbox.record()
     evidence.mutants = plan(head_tree, changed, budget.per_line)
     if not evidence.mutants:
         evidence.status = "none"
@@ -592,7 +602,8 @@ def _clean_run(
     cmap = covmap.CoverageMap(base=evidence.base, head=evidence.head,
                               policy_revision=evidence.policy_revision, status="n/a",
                               isolation=evidence.isolation, tool=runner.tool,
-                              commands=evidence.commands)  # fmt: skip
+                              commands=evidence.commands,
+                              sandbox=evidence.sandbox)  # fmt: skip
     _, session = covmap.read_records(runner.report / out.name)
     covmap.fill(cmap, runner.report / out.name, clean, runner.tree, standards,
                 runner.sandbox.timeout)  # fmt: skip
@@ -618,6 +629,11 @@ def _run_all(
     testrun.prepare(base_tree, head_tree, tree, standards)
     tool = testrun.detect_tool(tree, "python", standards)
     evidence.tool = tool
+    sandbox.begin(tool)
+    evidence.sandbox = sandbox.record()
+    if sandbox.refused:
+        evidence.reason = sandbox.refused
+        return
     if tool is None or tool not in testrun.DEFAULTS:
         evidence.reason = "no Python test runner configured"
         return
@@ -630,10 +646,12 @@ def _run_all(
     for path in (tree, runner.home):
         sandbox.own(path)
     for step in setup:
-        code = sandbox.run(step, tree, runner.home)
+        code = sandbox.run(step, tree, runner.home, phase="setup")
         if code != 0:
             evidence.reason = f"setup failed ({code}): {step}"
+            evidence.sandbox = sandbox.record()
             return
+    evidence.sandbox = sandbox.record()
     if tool != "pytest" and selection == "coverage":
         selection = "full"
         evidence.selection_reason = f"test selection needs pytest; the test runner is {tool}"
@@ -701,6 +719,7 @@ def collect(
     mutant_timeout: int | None = None,
     selection: Selection = "coverage",
     coverage_map: covmap.CoverageMap | None = None,
+    network: NetworkPolicy | None = None,
 ) -> MutationEvidence:
     """Mutation evidence for the PR a scoring context describes."""
     changed, other = targets(ctx)
@@ -708,7 +727,7 @@ def collect(
         ctx.base_tree, ctx.head_tree, ctx.standards["python"], changed,
         (ctx.compare_sha, ctx.head_sha, ctx.policy_sha), sandbox_user=sandbox_user,
         timeout=timeout, budget=budget, not_measured=other, mutant_timeout=mutant_timeout,
-        selection=selection, coverage_map=coverage_map,
+        selection=selection, coverage_map=coverage_map, network=network,
     )  # fmt: skip
 
 
