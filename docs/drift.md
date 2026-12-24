@@ -30,7 +30,7 @@ the profile gives the files the pattern covers.
 | hot spot | the draft scores it at least `--threshold` (0.2) above the profile | the draft's score |
 | reverted | a reverted or regression-linked PR since the review touched a file the profile rates below 0.5 | the profile's score + 0.2 |
 | cooled | the draft scores it at least `--threshold` below the profile | nothing: report only |
-| stale | a rule matches no code file any more | `status: proposed: remove` |
+| stale | a rule matches no file any more (schema, CI and build files count: Risk scores them) | `status: proposed: remove` |
 
 Drift never proposes lowering a score. History can't see why a person rated code as
 critical (a rarely touched brake controller is still a brake controller), so cooled areas
