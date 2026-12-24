@@ -47,7 +47,7 @@ def parse(text: str | None) -> ast.Module | None:
     if text is None:
         return None
     try:
-        return ast.parse(text)
+        return ast.parse(text.removeprefix("\ufeff"))  # a UTF-8 BOM, as CPython itself allows
     except (SyntaxError, ValueError):
         return None
 
