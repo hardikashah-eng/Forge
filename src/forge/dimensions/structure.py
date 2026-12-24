@@ -387,4 +387,7 @@ class Structure(Dimension):
         if not path.is_file():
             return []
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return [list(layer) for layer in data.get("layers", [])]
+        # A layer written as a plain string (``- pkg.api``) is one prefix, not its letters.
+        return [
+            [layer] if isinstance(layer, str) else list(layer) for layer in data.get("layers", [])
+        ]
