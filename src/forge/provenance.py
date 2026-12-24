@@ -92,8 +92,35 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
-def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, str | None]:
-    obj = obj or {}
+class _Malformed(ValueError):
+    """A field of an Agent Trace record has the wrong type for the spec."""
+
+
+def _obj(value: Any, where: str) -> dict[str, Any]:
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise _Malformed(f"{where} isn't an object")
+    return value
+
+
+def _objs(value: Any, where: str) -> list[dict[str, Any]]:
+    if not value:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise _Malformed(f"{where} isn't a list of objects")
+    return value
+
+
+def _line(r: dict[str, Any], key: str) -> int:
+    try:
+        return int(r.get(key, 0))
+    except (TypeError, ValueError, OverflowError):
+        raise _Malformed(f"{key} isn't a line number") from None
+
+
+def _contributor(obj: Any, tool: str | None) -> tuple[Kind, str | None]:
+    obj = _obj(obj, "contributor")
     kind = str(obj.get("type") or "unknown")
     if kind not in ("ai", "human", "mixed", "unknown"):
         kind = "unknown"
@@ -104,29 +131,47 @@ def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, st
 
 def _trace_ranges(record: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], Any]]:
     """(path, range, the conversation's contributor) for every range in a record."""
-    for f in record.get("files") or []:
+    for f in _objs(record.get("files"), "files"):
         path = str(f.get("path") or "").removeprefix("./")
         if path:
-            yield from _file_ranges(path, f.get("conversations") or [])
+            yield from _file_ranges(path, _objs(f.get("conversations"), "conversations"))
 
 
 def _file_ranges(
     path: str, conversations: list[dict[str, Any]]
 ) -> Iterator[tuple[str, dict[str, Any], Any]]:
     for conv in conversations:
-        for r in conv.get("ranges") or []:
+        for r in _objs(conv.get("ranges"), "ranges"):
             yield path, r, conv.get("contributor")
 
 
-def add_agent_trace(sources: Sources, record: dict[str, Any], revision: str | None = None) -> None:
-    """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes)."""
-    rev = revision or (record.get("vcs") or {}).get("revision")
-    tool = (record.get("tool") or {}).get("name")
+def _trace_spans(
+    record: dict[str, Any], revision: str | None
+) -> Iterator[tuple[str | None, str, Span]]:
+    rev = revision or _obj(record.get("vcs"), "vcs").get("revision")
+    tool = _obj(record.get("tool"), "tool").get("name")
     for path, r, contributor in _trace_ranges(record):
         kind, agent = _contributor(r.get("contributor") or contributor, tool)
-        start, end = int(r.get("start_line", 0)), int(r.get("end_line", 0))
+        start, end = _line(r, "start_line"), _line(r, "end_line")
         if 1 <= start <= end:
-            sources.add(str(rev) if rev else None, path, Span(start, end, kind, agent))
+            yield str(rev) if rev else None, path, Span(start, end, kind, agent)
+
+
+def add_agent_trace(
+    sources: Sources, record: dict[str, Any], revision: str | None = None, origin: str = "record"
+) -> None:
+    """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes).
+
+    A record with a field of the wrong type is skipped whole and named in ``problems``
+    (``origin`` says where it came from), so its lines stay *unknown* rather than half
+    attributed, and one bad record never stops the scorecard."""
+    try:
+        spans = list(_trace_spans(record, revision))
+    except _Malformed as exc:
+        sources.problems.append(f"{origin}: skipped an Agent Trace record ({exc})")
+        return
+    for rev, path, span in spans:
+        sources.add(rev, path, span)
 
 
 _RANGE = re.compile(r"^(\d+)(?:-(\d+))?$")
@@ -139,9 +184,12 @@ def _git_ai_agents(meta_text: str) -> dict[str, str]:
     except (ValueError, AttributeError):
         return {}
     agents: dict[str, str] = {}
-    for prompt, record in prompts.items():
-        agent_id = (record or {}).get("agent_id") or {}
-        agents[prompt] = " / ".join(str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k))
+    for prompt, record in prompts.items() if isinstance(prompts, dict) else ():
+        agent_id = record.get("agent_id") if isinstance(record, dict) else None
+        if isinstance(agent_id, dict):  # else the spans are labelled plain "git-ai"
+            agents[prompt] = " / ".join(
+                str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k)
+            )
     return agents
 
 
@@ -182,7 +230,7 @@ def add_note(sources: Sources, text: str, commit: str) -> None:
         sources.problems.append(f"note on {commit[:12]} isn't valid JSON")
         return
     for record in _records(data):
-        add_agent_trace(sources, record, revision=commit)
+        add_agent_trace(sources, record, revision=commit, origin=f"note on {commit[:12]}")
 
 
 def load_notes(repo: Path, commits: Iterable[str], refs: Iterable[str] = DEFAULT_NOTES,
@@ -212,7 +260,7 @@ def load_files(paths: Iterable[Path], sources: Sources | None = None) -> Sources
             sources.problems.append(f"{f.name}: {exc}")
             continue
         for record in _records(data):
-            add_agent_trace(sources, record)
+            add_agent_trace(sources, record, origin=f.name)
     return sources
 
 
