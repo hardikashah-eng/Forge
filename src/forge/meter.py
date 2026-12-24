@@ -225,12 +225,16 @@ def proxy(meter: Meter, upstreams: dict[str, str] | None = None) -> Iterator[dic
 
 
 class Price(BaseModel):
-    """USD per million tokens."""
+    """USD per million tokens.
+
+    A cache price the table leaves out is unknown, not free: cache tokens it would have
+    priced make the cost partial, like a model with no price. Write ``0`` for free.
+    """
 
     input: float
     output: float
-    cache_read: float = 0.0
-    cache_write: float = 0.0
+    cache_read: float | None = None
+    cache_write: float | None = None
 
 
 class Pricing(BaseModel):
@@ -267,6 +271,23 @@ class Effort(BaseModel):
         return sum(t.total for t in self.tokens.values())
 
 
+_CACHE_NAMES = {"cache_read": "cache reads", "cache_write": "cache writes"}
+
+
+def _model_cost(tokens: Tokens, price: Price) -> tuple[float, list[str]]:
+    """USD for one model's tokens, and the token kinds it used that have no price."""
+    cost = 0.0
+    missing: list[str] = []
+    for field in _FIELDS:
+        count, rate = getattr(tokens, field), getattr(price, field)
+        if rate is None:
+            if count:
+                missing.append(field)
+            continue
+        cost += count * rate / 1_000_000
+    return cost, missing
+
+
 def effort(meter: Meter, seconds: float, commits: int, pricing: Pricing | None) -> Effort:
     out = Effort(tokens=dict(meter.models), requests=meter.requests,
                  refused_requests=meter.refused, seconds=round(seconds, 1),
@@ -280,7 +301,9 @@ def effort(meter: Meter, seconds: float, commits: int, pricing: Pricing | None) 
         if price is None:
             unknown.append(model)
             continue
-        cost += sum(getattr(tokens, f) * getattr(price, f) for f in _FIELDS) / 1_000_000
+        priced, missing = _model_cost(tokens, price)
+        cost += priced
+        unknown += [f"{model} {_CACHE_NAMES[f]}" for f in missing]
     out.cost_usd = round(cost, 4)
     out.pricing_as_of = pricing.as_of
     out.cost_note = f"partial: no price for {', '.join(unknown)}" if unknown else "priced"
