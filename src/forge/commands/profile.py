@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import profiling
+from forge import gitutil, profiling
 
 LIVE = Path(".forge/risk-profile.yaml")
 
@@ -36,13 +36,21 @@ def add_parsers(sub: Any) -> None:
                            help="where to write the proposal ('-' for stdout)")  # fmt: skip
 
 
-def _scan(args: argparse.Namespace) -> profiling.Scan:
-    return profiling.scan(args.repo, args.rev, args.window_days, args.depth)
+def _scan(args: argparse.Namespace, commit: str) -> profiling.Scan:
+    return profiling.scan(args.repo, commit, args.window_days, args.depth)
 
 
 def run(args: argparse.Namespace) -> int | None:
+    if args.command not in ("scan-repo", "propose-profile"):
+        return None
+    try:  # a typo'd --rev or a --repo that isn't a checkout: one line, not a traceback.
+        # The commit, not the name: profiling.scan reads a tag object's time as the commit's
+        commit = gitutil.resolve(args.repo, args.rev)
+    except gitutil.GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     if args.command == "scan-repo":
-        top = profiling.summary(_scan(args), args.top)
+        top = profiling.summary(_scan(args, commit), args.top)
         if args.json:
             print(json.dumps(top, indent=2))
             return 0
@@ -53,14 +61,12 @@ def run(args: argparse.Namespace) -> int | None:
                   f"{r['fan_in']} | {'yes' if r['tested'] else 'no'} | "
                   f"{'yes' if r['owned'] else 'no'} |")  # fmt: skip
         return 0
-    if args.command != "propose-profile":
-        return None
     out = args.out if str(args.out) == "-" or args.out.is_absolute() else args.repo / args.out
     if str(args.out) != "-" and out.resolve() == (args.repo / LIVE).resolve():
         print("forge: won't write the live profile; a person saves it after review",
               file=sys.stderr)  # fmt: skip
         return 2
-    text = profiling.to_yaml(profiling.propose(_scan(args)))
+    text = profiling.to_yaml(profiling.propose(_scan(args, commit)))
     if str(args.out) == "-":
         print(text, end="")
         return 0
