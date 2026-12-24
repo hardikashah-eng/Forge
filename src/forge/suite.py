@@ -114,14 +114,19 @@ def load(directory: Path) -> Suite:
     for case in suite.cases:
         if case.set != "noop" and not case.check:
             raise SuiteError(f"{case.id}: a {case.set} case needs a hidden check")
-        for hidden in case.hidden:
-            if not _inside(directory, hidden.source):
-                raise SuiteError(
-                    f"{case.id}: hidden file {hidden.source} is not inside {directory.name}/"
-                )
-            if not (directory / hidden.source).is_file():
-                raise SuiteError(f"{case.id}: hidden file {hidden.source} is missing")
+        _check_hidden(directory, case)
     return suite.model_copy(update={"fingerprint": fingerprint(directory)})
+
+
+def _check_hidden(directory: Path, case: Case) -> None:
+    """Each hidden file of ``case`` is a file inside ``directory``; SuiteError otherwise."""
+    for hidden in case.hidden:
+        if not _inside(directory, hidden.source):
+            raise SuiteError(
+                f"{case.id}: hidden file {hidden.source} is not inside {directory.name}/"
+            )
+        if not (directory / hidden.source).is_file():
+            raise SuiteError(f"{case.id}: hidden file {hidden.source} is missing")
 
 
 def _inside(directory: Path, relative: str) -> bool:
