@@ -30,7 +30,7 @@ the profile gives the files the pattern covers.
 | hot spot | the draft scores it at least `--threshold` (0.2) above the profile | the draft's score |
 | reverted | a reverted or regression-linked PR since the review touched a file the profile rates below 0.5 | the profile's score + 0.2 |
 | cooled | the draft scores it at least `--threshold` below the profile | nothing: report only |
-| stale | a rule matches no code file any more | `status: proposed: remove` |
+| stale | a rule matches no file any more (schema, CI and build files count: Risk scores them) | `status: proposed: remove` |
 
 Drift never proposes lowering a score. History can't see why a person rated code as
 critical (a rarely touched brake controller is still a brake controller), so cooled areas
@@ -40,7 +40,11 @@ are listed for the reviewer to decide.
 
 `.forge/risk-profile.drift.yaml` is the reviewed profile with the raises applied. Each
 changed rule has `status: proposed`, `was:` (the reviewed score) and `drift:` (the
-finding and its evidence); unchanged rules are untouched. To adopt it, check each changed
+finding and its evidence); unchanged rules are untouched. The longest matching pattern
+wins, so a rule drift adds (`src/api/**`) would outrank a shorter reviewed rule
+(`**/auth*`, `**/*.sql`) for every file both match. Where that would lower a file, the
+proposal also pins the file to its reviewed score with an exact-path rule (`drift: kept at
+the reviewed score`); every tracked file is checked, not only code. To adopt it, check each changed
 rule, remove those three keys, and save it as `.forge/risk-profile.yaml` in a PR. The
 command refuses to write the live file.
 

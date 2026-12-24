@@ -20,7 +20,7 @@ import shutil
 import subprocess
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -162,6 +162,42 @@ def track(root: Path, agent: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+def _read_json(path: Path, what: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:  # missing, unreadable, not UTF-8 or not JSON
+        raise RegistryError(f"can't read the {what} {path}: {err}") from err
+
+
+_JSON_KIND = {list: "an array", str: "a string", int: "a number", float: "a number",
+              bool: "a boolean", type(None): "null"}  # fmt: skip
+
+
+def _scorecard(path: Path) -> dict[str, Any]:
+    """A ``forge score --json`` card, checked before it becomes a track-record line.
+
+    The track is append-only (``verify`` refuses a removed line), so a card that isn't a
+    scorecard (the effort JSON passed by mistake, a hand-edited file) is refused with a
+    RegistryError rather than written as a line with no gate, or crashing half-way.
+    """
+    card = _read_json(path, "scorecard")
+    problem = None
+    if not isinstance(card, dict):
+        problem = f"is {_JSON_KIND.get(type(card), 'not an object')}, not a JSON object"
+    elif card.get("gate") not in ("pass", "review", "block"):
+        problem = f"has no gate of pass, review or block (gate: {card.get('gate')!r})"
+    elif not isinstance(dimensions := card.get("dimensions", []), list):
+        problem = f"has dimensions that are {_JSON_KIND.get(type(dimensions), 'an object')}"
+    else:
+        bad = [i for i, d in enumerate(dimensions)
+               if not isinstance(d, dict) or not isinstance(d.get("id"), str)]  # fmt: skip
+        if bad:
+            problem = f"has dimension(s) at position {', '.join(map(str, bad))} without a string id"
+    if problem:
+        raise RegistryError(f"scorecard {path} {problem}; pass `forge score --json` output")
+    return cast(dict[str, Any], card)
+
+
 # ── writing ─────────────────────────────────────────────────────────────────────────
 
 
@@ -224,7 +260,8 @@ def register(root: Path, agent: str, identity: Identity, by: str) -> Path:
         raise RegistryError(f"{agent} is already registered; a new version is a requalification")
     if not identity.logins:
         raise RegistryError("give at least one login its PRs come from (--login)")
-    taken = {login: a.agent for a in agents(root) if a.identity for login in a.identity.logins}
+    taken = {login: a.agent for a in agents(root) if a.identity and a.status != "retired"
+             for login in a.identity.logins}  # a retired agent's logins are free  # fmt: skip
     clash = [f"{login} ({taken[login]})" for login in identity.logins if login in taken]
     if clash:
         raise RegistryError(f"logins already belong to another agent: {', '.join(clash)}")
@@ -350,26 +387,50 @@ def record(root: Path, agent: str, line: dict[str, Any]) -> Path:
         raise RegistryError(f"{agent} isn't registered")
     path = root / "track" / f"{agent}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"date": _today(), **line}, sort_keys=True) + "\n"
+    if _lacks_final_newline(path):
+        # Someone saved the file without its last newline (an editor, a web edit): end
+        # that line first, or the new record joins it and the track no longer parses.
+        text = "\n" + text
     with path.open("a", encoding="utf-8") as out:
-        out.write(json.dumps({"date": _today(), **line}, sort_keys=True) + "\n")
+        out.write(text)
     return path
+
+
+def _lacks_final_newline(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as existing:
+        existing.seek(-1, 2)
+        return existing.read(1) != b"\n"
 
 
 def track_line(scorecard_path: Path, effort_path: Path | None, repository: str,
                pr: int) -> dict[str, Any]:  # fmt: skip
     """A track-record line from a scorecard (and optional effort) JSON."""
-    card = json.loads(scorecard_path.read_text(encoding="utf-8"))
+    card = _scorecard(scorecard_path)
     line: dict[str, Any] = {
         "repository": repository, "pr": pr, "head": card.get("head"),
         "gate": card.get("gate"), "fingerprint": card.get("fingerprint"),
         "scores": {d["id"]: d.get("score") for d in card.get("dimensions", [])},
     }  # fmt: skip
     if effort_path is not None:
-        line["effort"] = json.loads(effort_path.read_text(encoding="utf-8"))
+        line["effort"] = _read_json(effort_path, "effort JSON")
     return line
 
 
 # ── using it at the gate ────────────────────────────────────────────────────────────
+
+
+def _login_holders(statuses: list[AgentStatus], login: str) -> list[AgentStatus]:
+    """The agents whose identity lists ``login``, the ones not retired first.
+
+    A retired agent's logins are free for a new registration (a retired agent comes back
+    under a new name, and its bot account usually stays the same), so the same login can
+    sit in a retired agent's record and in its successor's.
+    """
+    held = [a for a in statuses if a.identity and login in a.identity.logins]
+    return sorted(held, key=lambda a: a.status == "retired")  # stable: registry order within
 
 
 class Check(BaseModel):
@@ -390,7 +451,13 @@ def check(root: Path, login: str, version: str | None = None, today: str | None 
     """
     config = load_config(root)
     today = today or _today()
-    match = next((a for a in agents(root) if a.identity and login in a.identity.logins), None)
+    holders = _login_holders(agents(root), login)
+    live = [a for a in holders if a.status != "retired"]
+    if len(live) > 1:  # two registrations raced each other: don't guess which one it is
+        return Check(login=login, agent=live[0].agent, allowed=False, gate="block",
+                     message=f"{login} belongs to several agents "
+                     f"({', '.join(a.agent for a in live)}); retire all but one")  # fmt: skip
+    match = holders[0] if holders else None
     if match is None:
         return Check(login=login, agent=None, allowed=config.unregistered_agent == "pass",
                      gate=config.unregistered_agent,

@@ -38,6 +38,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET  # noqa: S405 - parses reports Forge's own run wrote
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -103,6 +104,15 @@ class TestOutcome(BaseModel):
 
     name: str  # normalized, comparable with forge.codemodel test names
     outcome: Outcome
+    # Where the runner says the test lives (JUnit classname, Go package, Cargo test binary
+    # and module, Jest test file). Names drop it, so two ``test_parse`` in different files
+    # share a name; the scope tells them apart. None: the report doesn't say.
+    scope: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """The test's identity within one run: its scope and its name."""
+        return (self.scope or "", self.name)
 
 
 class Run(BaseModel):
@@ -152,6 +162,9 @@ class Evidence(BaseModel):
             else:
                 for seen in ("hosts_contacted", "hosts_denied"):  # observations, not config
                     run["sandbox"].pop(seen, None)
+            for result in run["results"]:
+                if result.get("scope") is None:  # evidence from before scopes seals as before
+                    result.pop("scope", None)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -186,6 +199,63 @@ def _files(root: Path) -> list[str]:
     )
 
 
+def _through_link(root: Path, rel: str) -> bool:
+    """Whether ``root / rel``, or a directory on the way to it, is a symlink."""
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
+
+
+def _runner_config_under(src: str, dest: Path, root: Path) -> Callable[[str, list[str]], set[str]]:
+    """A copytree filter for copying ``src`` to ``dest`` that leaves out runner config.
+
+    The PR's own runner config never runs (the base's is restored on its own), so a copy
+    made while restoring mustn't bring any back under a new path.
+    """
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        under = dest / os.path.relpath(directory, src)
+        rels = {n: (under / n).relative_to(root).as_posix() for n in names}
+        return {n for n, r in rels.items() if globs.match_any(r, RUNNER_CONFIG)}
+
+    return ignore
+
+
+def _restore(src: Path, root: Path, rel: str) -> None:
+    """Put ``src`` at ``root / rel`` as a regular file, never writing through a symlink.
+
+    A PR can turn a trusted file, or a directory above it, into a symlink to another file
+    in the tree. Copying through the link would write the base content into that other
+    file and leave the trusted path showing whatever the link's target ends up holding.
+    A linked directory becomes a real one holding a copy of what the link showed (left
+    empty when the link shows one of its own ancestors, which would copy forever).
+    """
+    real_root = os.path.realpath(root)
+    path = root
+    for part in Path(rel).parent.parts:
+        path = path / part
+        if path.is_symlink():
+            shown = os.path.realpath(path)
+            path.unlink()
+            inside = os.path.commonpath([shown, real_root]) == real_root
+            parent = os.path.realpath(path.parent)
+            loops = os.path.commonpath([shown, parent]) == shown  # it shows its own ancestor
+            if inside and not loops and os.path.isdir(shown):
+                shutil.copytree(
+                    shown, path, symlinks=True, ignore=_runner_config_under(shown, path, root)
+                )
+        path.mkdir(exist_ok=True)
+    target = root / rel
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(target)
+    shutil.copy2(src, target)
+
+
 def prepare(
     base_tree: Path, head_tree: Path, dest: Path, standards: Standards
 ) -> tuple[list[str], list[str]]:
@@ -203,9 +273,12 @@ def prepare(
             or globs.match_any(rel, RUNNER_CONFIG)
         ):
             target = dest / rel
-            if not target.is_file() or target.read_bytes() != (base_tree / rel).read_bytes():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(base_tree / rel, target)
+            if (
+                _through_link(dest, rel)
+                or not target.is_file()
+                or target.read_bytes() != (base_tree / rel).read_bytes()
+            ):
+                _restore(base_tree / rel, dest, rel)
                 restored.append(rel)
     ignored = [
         rel
@@ -224,7 +297,7 @@ def tests_in(base_tree: Path, files: list[str]) -> list[str]:
         path = base_tree / rel
         module = codemodel.parse(rel, path.read_text(errors="replace")) if path.is_file() else None
         if module is not None:
-            names |= {normalize(t.name) for t in module.tests}
+            names |= {normalize(t.report_name or t.name) for t in module.tests}
     return sorted(names)
 
 
@@ -239,7 +312,7 @@ def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
             continue
         module = codemodel.parse(rel, (base_tree / rel).read_text(errors="replace"))
         if module is not None:
-            names |= {normalize(t.name) for t in module.tests if not t.skipped}
+            names |= {normalize(t.report_name or t.name) for t in module.tests if not t.skipped}
     return sorted(names)
 
 
@@ -508,22 +581,72 @@ def run_tree(
     out.exit_code = sandbox.run(final, tree, home)
     out.seconds = round(time.monotonic() - started, 1)
     out.sandbox = sandbox.record()
-    read_report(out, tool, report)
+    read_report(out, tool, report, root=tree)
     return out
 
 
-def read_report(out: Run, tool: str, report: Path) -> None:
-    """Fill in a finished run's results from its report, and cross-check them."""
+def _jest_suite_failures(report_file: Path, root: Path | None = None) -> list[TestOutcome]:
+    """Jest test files that failed without a failing test, each as one failed result.
+
+    A file that fails to load (a syntax or import error) or whose ``beforeAll`` or
+    ``afterAll`` throws is reported with status ``failed`` and no failing assertion, so
+    its tests are simply absent. pytest's JUnit report lists such a module as an errored
+    test case; this does the same for Jest, so the failure is charged like a test failure
+    instead of disappearing. The result is named by the file's path inside ``root`` (the
+    tree the run used), so base and head runs, which use different trees, name it alike.
+    They are added only to a run in which some test ran: a run where every file failed
+    still has no results, so it stays a check that couldn't run.
+    """
+    try:
+        suites = json.loads(report_file.read_text(errors="replace"))["testResults"]
+        failed = [
+            s.get("name")
+            for s in suites
+            if s.get("status") == "failed"  # with a failing test, that test is in the results
+            and not any(a.get("status") == "failed" for a in s.get("assertionResults") or [])
+        ]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return []  # not a report _jest could read either
+    return [TestOutcome(name=_jest_suite_name(n, root), outcome="failed") for n in failed]
+
+
+def _no_test_ran(failed_files: list[TestOutcome]) -> str:
+    """What the error of a run with no results adds when its test files failed."""
+    if not failed_files:
+        return ""
+    names = ", ".join(r.name for r in failed_files[:5])
+    return f": no test ran; {len(failed_files)} test file(s) failed: {names}"
+
+
+def _jest_suite_name(name: object, root: Path | None) -> str:
+    text = name if isinstance(name, str) and name else "(unnamed Jest suite)"
+    if root is not None:
+        with contextlib.suppress(OSError, ValueError):
+            return Path(text).resolve().relative_to(root.resolve()).as_posix()
+    return text
+
+
+def read_report(out: Run, tool: str, report: Path, root: Path | None = None) -> None:
+    """Fill in a finished run's results from its report, and cross-check them.
+
+    ``root`` is the tree the run used; Jest suites that failed to load are named by
+    their path inside it (see :func:`_jest_suite_failures`).
+    """
     file = report / REPORT_FILES[tool]
     out.report_sha256, problem = crosscheck.digest(file)
+    failed_files: list[TestOutcome] = []
     if problem is None:
         out.results = parse(tool, report)
+        if tool == "jest":
+            failed_files = _jest_suite_failures(file, root)
         problem = crosscheck.unchanged(file, out.report_sha256)
     out.ran = bool(out.results)
     if not out.ran:
         why = f": {problem.message}" if problem else ""
         out.error = f"the test run produced no results (exit {out.exit_code}){why}"
+        out.error += _no_test_ran(failed_files)
         return
+    out.results = sorted([*out.results, *failed_files], key=lambda r: (r.name, r.outcome))
     failed = sum(1 for r in out.results if r.outcome == "failed")
     status = crosscheck.exit_status(out.exit_code or 0, failed)
     out.problems = [p for p in (problem, status) if p is not None]
@@ -532,7 +655,10 @@ def read_report(out: Run, tool: str, report: Path) -> None:
 # ── reports ─────────────────────────────────────────────────────────────────────────
 
 
-def _junit(path: Path) -> list[TestOutcome]:
+def _junit(path: Path, pytest_classes: bool = False) -> list[TestOutcome]:
+    """A JUnit XML report. ``pytest_classes``: the report is pytest's, whose ``classname``
+    is ``module.TestClass`` for a class-based test. Other runners put other things there
+    (ctest the test's own name, vitest the file), so only pytest's names get the class."""
     if not path.is_file():
         return []
     try:
@@ -544,21 +670,59 @@ def _junit(path: Path) -> list[TestOutcome]:
         name = case.get("name", "")
         classname = case.get("classname", "")
         last = classname.split(".")[-1] if classname else ""
-        if last[:1].isupper() and last.startswith("Test"):
+        if pytest_classes and last.startswith("Test"):
             name = f"{last}.{name}"  # pytest class-based tests, as the code model names them
         outcome: Outcome = "passed"
         if case.find("failure") is not None or case.find("error") is not None:
             outcome = "failed"
         elif case.find("skipped") is not None:
             outcome = "skipped"
-        out.append(TestOutcome(name=normalize(name), outcome=outcome))
+        scope = case.get("classname") or case.get("file") or None
+        out.append(TestOutcome(name=normalize(name), outcome=outcome, scope=scope))
     return out
 
 
 def _go(path: Path) -> list[TestOutcome]:
+    """A ``go test -json`` report: each test's result, and each package that failed alone.
+
+    A package that failed with no failing test is added only to a run in which some test
+    reported: a run with no results stays a check that couldn't run.
+    """
+    tests = _go_tests(path)
+    return [*tests, *_go_package_failures(path)] if tests else tests
+
+
+def _go_package_failures(path: Path) -> list[TestOutcome]:
+    """Go packages that failed without a failing test, each as one failed result.
+
+    ``go test -json`` reports a package whose test binary fails to build, whose setup
+    fails, or whose binary exits non-zero after its tests passed (``TestMain``, a leak
+    check) with a ``fail`` event that has no ``Test``. Its tests are then absent, or all
+    passed, so without this the failure would disappear from the results. A package with
+    a failing test is left out: that test is already in the results. The result is named
+    ``package <import path>``, which the base and head runs share.
+    """
     if not path.is_file():
         return []
-    final: dict[str, Outcome] = {}
+    failed: set[str] = set()
+    explained: set[str] = set()  # packages with a failing test (or subtest)
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("Action") != "fail":
+            continue
+        package = event.get("Package")
+        if isinstance(package, str) and package:
+            (explained if event.get("Test") else failed).add(package)
+    return [TestOutcome(name=f"package {p}", outcome="failed") for p in sorted(failed - explained)]
+
+
+def _go_tests(path: Path) -> list[TestOutcome]:
+    if not path.is_file():
+        return []
+    final: dict[tuple[str, str], Outcome] = {}
     for line in path.read_text(errors="replace").splitlines():
         try:
             event = json.loads(line)
@@ -569,22 +733,31 @@ def _go(path: Path) -> list[TestOutcome]:
             continue
         mapping: dict[str, Outcome] = {"pass": "passed", "fail": "failed", "skip": "skipped"}
         if action in mapping:
-            final[f"{event.get('Package', '')}:{test}"] = mapping[action]
-    return [TestOutcome(name=normalize(k.split(":")[-1]), outcome=v) for k, v in final.items()]
+            final[(event.get("Package") or "", test)] = mapping[action]
+    return [
+        TestOutcome(name=normalize(test), outcome=v, scope=package or None)
+        for (package, test), v in final.items()
+    ]
 
 
 _CARGO = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)")
+_CARGO_BINARY = re.compile(r"^\s*Running (.+?)(?: \(.*\))?\s*$")  # "Running tests/a.rs (…)"
 
 
 def _cargo(path: Path) -> list[TestOutcome]:
     if not path.is_file():
         return []
     mapping: dict[str, Outcome] = {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}
-    return [
-        TestOutcome(name=normalize(m[1]), outcome=mapping[m[2]])
-        for line in path.read_text(errors="replace").splitlines()
-        if (m := _CARGO.match(line))
-    ]
+    out: list[TestOutcome] = []
+    binary = ""  # each test binary's results follow its "Running" line
+    for line in path.read_text(errors="replace").splitlines():
+        if running := _CARGO_BINARY.match(line):
+            binary = re.sub(r"-[0-9a-f]{16}$", "", running[1])  # old cargo: the hashed path
+        elif m := _CARGO.match(line):
+            module = m[1].rpartition("::")[0]
+            scope = " ".join(part for part in (binary, module) if part) or None
+            out.append(TestOutcome(name=normalize(m[1]), outcome=mapping[m[2]], scope=scope))
+    return out
 
 
 def _jest(path: Path) -> list[TestOutcome]:
@@ -597,17 +770,38 @@ def _jest(path: Path) -> list[TestOutcome]:
         TestOutcome(
             name=normalize(" › ".join([*a.get("ancestorTitles", []), a.get("title", "")])),
             outcome=mapping.get(a.get("status", ""), "skipped"),
+            scope=_jest_file(path, suite.get("name")),
         )
         for suite in data.get("testResults", [])
         for a in suite.get("assertionResults", [])
     ]
 
 
+def _jest_file(report_file: Path, name: object) -> str | None:
+    """A Jest suite's test file, relative to the tree the run used.
+
+    Jest reports absolute paths, and the base and head runs use different trees, so only
+    the path inside the tree identifies the file. The tree sits beside the report
+    directory (``<language>-<base|head>-report`` beside ``<language>-<base|head>-tree``).
+    None when the file isn't inside that tree.
+    """
+    if not isinstance(name, str) or not name:
+        return None
+    report_dir = report_file.parent
+    if not report_dir.name.endswith("-report"):
+        return None
+    tree = report_dir.with_name(report_dir.name.removesuffix("-report") + "-tree")
+    try:
+        return Path(name).resolve().relative_to(tree.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
 def parse(tool: str, report: Path) -> list[TestOutcome]:
     """Read a test runner's report from the report directory."""
     path = report / REPORT_FILES[tool]
-    reader = {"go-test": _go, "cargo-test": _cargo, "jest": _jest}.get(tool, _junit)
-    results = reader(path)
+    reader = {"go-test": _go, "cargo-test": _cargo, "jest": _jest}.get(tool)
+    results = reader(path) if reader else _junit(path, pytest_classes=tool == "pytest")
     return sorted(results, key=lambda r: (r.name, r.outcome))
 
 

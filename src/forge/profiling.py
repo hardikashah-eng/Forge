@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from forge import codeowners, globs
+from forge import codeowners, gitpaths, globs
 
 DAY = 86_400
 CODE = (".py", ".go", ".rs", ".ts", ".tsx", ".js", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp",
@@ -89,14 +89,13 @@ def area_of(path: str, depth: int) -> str:
 
 def _history(repo: Path, rev: str, since: int, recent: int) -> dict[str, list[int]]:
     """path -> [commits in window, commits in the last 90 days, bug-fix commits]."""
-    raw = _git(repo, "log", "--no-merges", "--format=\x1e%ct\x1f%s", "--name-only",
+    raw = _git(repo, "log", "-z", "--no-merges", "--format=\x1e%ct\x1f%s", "--name-only",
                f"--since={since}", rev)  # fmt: skip
     stats: dict[str, list[int]] = {}
-    for record in raw.split("\x1e")[1:]:
-        header, _, names = record.partition("\n")
+    for header, names in gitpaths.log_records(raw):
         when, _, subject = header.partition("\x1f")
         fix = bool(BUGFIX.search(subject))
-        for name in filter(None, names.splitlines()):
+        for name in names:
             row = stats.setdefault(name, [0, 0, 0])
             row[0] += 1
             row[1] += int(when) >= recent
@@ -154,7 +153,8 @@ def scan(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2,
     """Measure every code file at ``rev`` from the tree and the history before it."""
     sha = _git(repo, "rev-parse", rev).strip()
     now = int(_git(repo, "show", "-s", "--format=%ct", sha).strip())
-    tree = sorted(p for p in _git(repo, "ls-tree", "-r", "--name-only", sha).splitlines()
+    listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", sha)
+    tree = sorted(p for p in gitpaths.split_paths(listing)
                   if p.endswith(CODE) and not globs.match_any(p, SKIP_PATHS))  # fmt: skip
     code = [p for p in tree if not globs.match_any(p, TEST_PATHS)][:max_files]
     tests = [p for p in tree if globs.match_any(p, TEST_PATHS)]

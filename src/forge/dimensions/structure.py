@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import yaml
@@ -17,7 +18,7 @@ Graph = dict[str, set[str]]
 def _modules(ctx: Context, tree: Path) -> dict[str, str]:
     """Module name -> path for every non-test Python file in an exported tree."""
     found: dict[str, str] = {}
-    for file in sorted(tree.rglob("*.py")):
+    for file in pyast.python_files(tree):
         rel = file.relative_to(tree).as_posix()
         if ctx.is_test(rel):
             continue
@@ -35,19 +36,44 @@ def _resolve(name: str, modules: dict[str, str]) -> str | None:
     return None
 
 
+def _one_name_imports(parsed: ast.Module) -> list[ast.Module]:
+    """Each name an import statement brings in, as its own one-import module."""
+    statements: list[ast.stmt] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            statements += [ast.Import(names=[alias]) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            statements += [
+                ast.ImportFrom(module=node.module, names=[alias], level=node.level)
+                for alias in node.names
+            ]
+    return [ast.Module(body=[statement], type_ignores=[]) for statement in statements]
+
+
+def _targets(
+    parsed: ast.Module, module: str, is_package: bool, modules: dict[str, str]
+) -> set[str]:
+    """The modules one file imports: each imported name is an edge to the longest module
+    it refers to. ``from pkg import mod`` names both pkg and pkg.mod, so it is an edge to
+    pkg.mod alone; ``from pkg import helper`` (defined in pkg) is an edge to pkg, also when
+    the same statement or file imports a submodule of pkg too."""
+    targets: set[str] = set()
+    for single in _one_name_imports(parsed):
+        found = {
+            target
+            for name in pyast.imports(single, module, is_package)
+            if (target := _resolve(name, modules)) is not None and target != module
+        }
+        targets |= {t for t in found if not any(o.startswith(t + ".") for o in found)}
+    return targets
+
+
 def _graph(tree: Path, modules: dict[str, str]) -> Graph:
     graph: Graph = {}
     for module, rel in modules.items():
         parsed = pyast.parse((tree / rel).read_text(encoding="utf-8", errors="replace"))
-        targets: set[str] = set()
-        if parsed is not None:
-            is_package = rel.endswith("__init__.py")
-            for name in pyast.imports(parsed, module, is_package):
-                target = _resolve(name, modules)
-                if target is not None and target != module:
-                    targets.add(target)
-        # `from pkg import mod` names both pkg and pkg.mod: keep the most specific.
-        graph[module] = {t for t in targets if not any(o.startswith(t + ".") for o in targets)}
+        is_package = rel.endswith("__init__.py")
+        graph[module] = set() if parsed is None else _targets(parsed, module, is_package, modules)
     return graph
 
 
@@ -112,7 +138,9 @@ def _layer_of(module: str, layers: list[list[str]], sep: str = ".") -> int | Non
 
 
 _TS_EXTS = (".ts", ".tsx", ".mts", ".cts", "/index.ts", "/index.tsx")
-_EXT = (".tsx", ".ts", ".mts", ".cts", ".rs", ".go")
+# A declaration file's extension is ``.d.ts`` (``.d.mts``, ``.d.cts``), not ``.ts``: TypeScript
+# resolves ``./types`` to ``types.d.ts``, so its node is ``types``. Longest suffix first.
+_EXT = (".d.ts", ".d.mts", ".d.cts", ".tsx", ".ts", ".mts", ".cts", ".rs", ".go")
 
 
 def _strip(path: str) -> str:
@@ -151,7 +179,7 @@ def _node_of(tree: Path, rel: str, lang: str) -> str:
     if lang == "rust":
         return _rust_node(tree, rel)
     if lang == "typescript":
-        return _strip(rel).removesuffix("/index")
+        return _strip(_langs.strip_js(rel)).removesuffix("/index")
     return rel
 
 
@@ -159,12 +187,43 @@ def _go_modules(tree: Path) -> list[tuple[str, str]]:
     """(module path, directory) for every go.mod, longest module path first."""
     found = []
     for gomod in tree.rglob("go.mod"):
+        if not gomod.is_file():  # a directory or dangling link named go.mod isn't a module
+            continue
         for line in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("module "):
                 directory = gomod.parent.relative_to(tree).as_posix()
                 found.append((line.split()[1], directory))
                 break
     return sorted(found, key=lambda m: -len(m[0]))
+
+
+# TypeScript resolves a relative import written with the JavaScript extension it compiles to
+# (``moduleResolution`` node16 and nodenext require it, bundler allows it) to the source file:
+# ``./a.js`` -> ``a.ts``/``a.tsx``, ``./a.jsx`` -> ``a.tsx``, ``./a.mjs`` -> ``a.mts``,
+# ``./a.cjs`` -> ``a.cts``.
+_JS_EXTS = (".jsx", ".mjs", ".cjs", ".js")
+
+
+def _ts_target(rel: str, imp: str) -> str | None:
+    """The graph node a TypeScript relative import names, or ``None`` for a package import.
+
+    Written the way TypeScript resolves it: with or without an extension (``.ts`` or the
+    ``.js`` it compiles to), and ``dir``, ``dir/index`` and ``dir/index.js`` all name the
+    folder's ``index`` file, which ``_node_of`` folds into the folder."""
+    if not imp.startswith("."):
+        return None
+    joined = Path(_parent(rel), imp).as_posix()
+    parts: list[str] = []
+    for part in joined.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in (".", ""):
+            parts.append(part)
+    target = "/".join(parts)
+    js = next((ext for ext in _JS_EXTS if target.endswith(ext)), None)
+    target = target.removesuffix(js) if js else _strip(target)
+    return target.removesuffix("/index")
 
 
 def _resolve_other(tree: Path, rel: str, imp: str, lang: str, nodes: set[str],
@@ -197,18 +256,8 @@ def _resolve_other(tree: Path, rel: str, imp: str, lang: str, nodes: set[str],
                 return candidate
         return None
     if lang == "typescript":
-        if not imp.startswith("."):
-            return None
-        joined = Path(_parent(rel), imp).as_posix()
-        parts: list[str] = []
-        for part in joined.split("/"):
-            if part == "..":
-                if parts:
-                    parts.pop()
-            elif part not in (".", ""):
-                parts.append(part)
-        target = _strip("/".join(parts))
-        return target if target in nodes else None
+        node = _ts_target(rel, imp)
+        return node if node in nodes else None
     # C++: quoted includes, relative to the file, then the repo's usual include roots
     if imp.startswith("<"):
         return None
@@ -387,4 +436,7 @@ class Structure(Dimension):
         if not path.is_file():
             return []
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return [list(layer) for layer in data.get("layers", [])]
+        # A layer written as a plain string (``- pkg.api``) is one prefix, not its letters.
+        return [
+            [layer] if isinstance(layer, str) else list(layer) for layer in data.get("layers", [])
+        ]

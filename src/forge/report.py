@@ -11,20 +11,25 @@ from pathlib import Path
 from forge import sarif
 from forge.compliance import LanguageResult, ScoredFinding, Verdict
 from forge.dimensions import DimensionResult
-from forge.scorecard import Scorecard
+from forge.scorecard import Scorecard, is_custom
 
 _GATE_LABEL = {"pass": "✅ PASS", "review": "⚠️ REVIEW", "block": "⛔ BLOCK"}
 _MAX_ROWS = 50
+
+
+def _cell(text: str) -> str:
+    """Text made safe for one Markdown table cell: a ``|`` ends a cell even inside backticks
+    in GitHub's tables, and a line break ends the row."""
+    return " ".join(text.splitlines()).replace("|", "\\|")
 
 
 def _rows(findings: list[ScoredFinding]) -> list[str]:
     lines = ["| Points | Kind | Where | Code | Message |", "|---|---|---|---|---|"]
     for s in findings[:_MAX_ROWS]:
         f = s.finding
-        where = f"`{f.path}:{f.line}`" if f.line else f"`{f.path}`"
-        code = f"{f.code} ({f.rule_id})" if f.rule_id else f.code
-        message = f.message.replace("|", "\\|")
-        lines.append(f"| −{s.penalty} | {f.kind} | {where} | `{code}` | {message} |")
+        where = f"`{_cell(f.path)}:{f.line}`" if f.line else f"`{_cell(f.path)}`"
+        code = _cell(f"{f.code} ({f.rule_id})" if f.rule_id else f.code)
+        lines.append(f"| −{s.penalty} | {f.kind} | {where} | `{code}` | {_cell(f.message)} |")
     if len(findings) > _MAX_ROWS:
         lines.append(f"| | | | | …and {len(findings) - _MAX_ROWS} more |")
     return lines
@@ -33,8 +38,16 @@ def _rows(findings: list[ScoredFinding]) -> list[str]:
 def _tier_cell(r: LanguageResult, tier: str) -> str:
     count = sum(1 for s in r.new if s.finding.tier == tier)
     points = getattr(r.tiers, tier)
-    capped = " (capped)" if getattr(r.tiers, f"{tier}_capped", False) else ""
+    capped = " (capped)" if _tier_capped(r, tier) else ""
     return f"{count} · −{points}{capped}" if count else "—"
+
+
+def _tier_capped(r: LanguageResult, tier: str) -> bool:
+    """Whether a tier's points were capped. Defect points hold the test-integrity findings,
+    whose total is capped too (``integrity_capped``); other defects never are."""
+    if tier == "defect":
+        return r.tiers.integrity_capped
+    return bool(getattr(r.tiers, f"{tier}_capped", False))
 
 
 def markdown(verdict: Verdict) -> str:
@@ -103,9 +116,20 @@ _BETTER = {"higher_is_better": "higher", "lower_is_better": "lower"}
 
 
 def _fmt(value: float | None) -> str:
+    """A number for a table cell: three significant figures, never scientific notation
+    (``:.3g`` alone turns a size ratio of 1234.5 into ``1.23e+03``)."""
     if value is None:
         return "—"
-    return str(int(value)) if float(value).is_integer() else f"{value:.3g}"
+    if float(value).is_integer():
+        return str(int(value))
+    short = f"{value:.3g}"
+    if "e" not in short:
+        return short
+    mantissa, exponent = short.split("e")
+    if int(exponent) > 0:  # 1000 or more: keep every whole digit, drop the fraction
+        return f"{value:.0f}"
+    decimals = len(mantissa.partition(".")[2]) - int(exponent)
+    return f"{value:.{decimals}f}"
 
 
 def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
@@ -140,17 +164,21 @@ def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
     if d.items:
         lines += ["", "| Signal | Where | What |", "|---|---|---|"]
         for item in d.items[:_MAX_ROWS]:
-            where = f"`{item.path}:{item.line}`" if item.line else f"`{item.path}`"
-            lines.append(f"| {item.signal} | {where} | {item.message.replace('|', '\\|')} |")
+            where = f"`{_cell(item.path)}:{item.line}`" if item.line else f"`{_cell(item.path)}`"
+            lines.append(f"| {item.signal} | {where} | {_cell(item.message)} |")
         if len(d.items) > _MAX_ROWS:
             lines.append(f"| | | …and {len(d.items) - _MAX_ROWS} more |")
     if d.spec_path:
-        lines += [
-            "",
-            f"<sub>Formula: `spec/{d.spec_path}` (v{d.spec_version}, "
-            f"sha256 `{d.spec_sha256[:12]}`), locked.</sub>",
-        ]
+        lines += ["", _defined_by(d)]
     return "\n".join(lines) + "\n"
+
+
+def _defined_by(d: DimensionResult) -> str:
+    """Where the formula lives: a built-in's locked spec, or a custom dimension's file."""
+    version = f"v{d.spec_version}, sha256 `{d.spec_sha256[:12]}`"
+    if is_custom(d.spec_path):
+        return f"<sub>Defined in `{d.spec_path}` ({version}) in the policy revision.</sub>"
+    return f"<sub>Formula: `spec/{d.spec_path}` ({version}), locked.</sub>"
 
 
 def scorecard_markdown(card: Scorecard) -> str:
@@ -165,7 +193,7 @@ def scorecard_markdown(card: Scorecard) -> str:
         why = "; ".join(d.reasons[:2]) or ("partial: " + d.incomplete[0] if d.incomplete else "")
         lines.append(
             f"| {d.title} | {score} | {_BETTER[d.direction]} | {_GATE_LABEL[d.gate]} "
-            f"| {why.replace('|', '\\|')} |"
+            f"| {_cell(why)} |"
         )
     for d in card.dimensions:
         lines += [
@@ -202,8 +230,8 @@ def advisory_markdown(reports: list[Path], limit: int = 30) -> str:
              f"{len(findings)}</summary>", "", "| Tool | Where | Rule | Finding |",
              "|---|---|---|---|"]  # fmt: skip
     for f in sorted(findings, key=lambda f: (f.path, f.start, f.rule))[:limit]:
-        message = f.message.replace("|", "\\|")
-        lines.append(f"| {f.tool} | `{f.path}:{f.start}` | {f.rule} | {message} |")
+        lines.append(f"| {_cell(f.tool)} | `{_cell(f.path)}:{f.start}` | {_cell(f.rule)} "
+                     f"| {_cell(f.message)} |")  # fmt: skip
     if len(findings) > limit:
         lines.append(f"| | | | …and {len(findings) - limit} more |")
     lines += [f"- could not read {p}" for p in problems]

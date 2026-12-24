@@ -19,6 +19,22 @@ def evidence_paths(spec: Spec) -> list[Path]:
     return [Path(p) for p in raw.split(os.pathsep) if p.strip()]
 
 
+def _labels(reports: list[Path]) -> dict[Path, str]:
+    """Each distinct report (named twice, read once) -> its shortest trailing path that no
+    other report shares: the base name unless two reports in different folders share it."""
+    unique = sorted({Path(os.path.abspath(p)): p for p in reports}.values())
+    labels: dict[Path, str] = {}
+    for report in unique:
+        parts = report.parts
+        depth = 1
+        while depth < len(parts) and any(
+            other != report and other.parts[-depth:] == parts[-depth:] for other in unique
+        ):
+            depth += 1
+        labels[report] = Path(*parts[-depth:]).as_posix()
+    return labels
+
+
 class Security(Dimension):
     id = "security"
     title = "Security"
@@ -51,15 +67,15 @@ class Security(Dimension):
     def _load(reports: list[Path], result: DimensionResult) -> list[sarif.Finding]:
         findings: list[sarif.Finding] = []
         hashes: dict[str, str] = {}
-        for report in sorted(reports):
+        for report, label in _labels(reports).items():
             if not report.is_file():
-                result.incomplete.append(f"SARIF report {report.name} is missing")
+                result.incomplete.append(f"SARIF report {label} is missing")
                 continue
-            hashes[report.name] = hashlib.sha256(report.read_bytes()).hexdigest()
+            hashes[label] = hashlib.sha256(report.read_bytes()).hexdigest()
             try:
                 findings += sarif.load(report)
             except (ValueError, TypeError, AttributeError) as exc:
-                result.incomplete.append(f"SARIF report {report.name} can't be read: {exc}")
+                result.incomplete.append(f"SARIF report {label} can't be read: {exc}")
         result.extra["sarif_sha256"] = hashes
         result.extra["tools"] = sorted({f.tool for f in findings})
         return findings

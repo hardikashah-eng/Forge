@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from urllib.error import URLError
 
@@ -21,7 +22,9 @@ from forge import (
     spec,
     testrun,
 )
+from forge.configerror import ConfigError
 from forge.context import open_context
+from forge.github_errors import guard_github_calls
 from forge.gitutil import GitError
 
 _EXIT_ON = platform_post.EXIT_ON
@@ -102,6 +105,12 @@ def _parser() -> argparse.ArgumentParser:
     ex.add_argument("--policy-ref")
     ex.add_argument("--no-merge-base", action="store_true")
     ex.add_argument("--formula", action="store_true", help="also print the locked spec")
+    # The evidence `forge score` was given, so the explanation shows the score it posted.
+    ex.add_argument("--allow-exec", action="store_true",
+                    help="as `forge score --allow-exec`: may run the PR's code")  # fmt: skip
+    ex.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
+    ex.add_argument("--sarif", type=Path, nargs="+",
+                    help="trusted scanner reports for the Security dimension")  # fmt: skip
 
     sv = sub.add_parser("spec", help="Locked scoring specs")
     sv_sub = sv.add_subparsers(dest="spec_command", required=True)
@@ -274,7 +283,7 @@ def _score(args: argparse.Namespace) -> int:
             allow_exec=args.allow_exec,
             test_evidence=_evidence(args),
         )
-    except GitError as exc:
+    except (GitError, ConfigError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.scorecard_markdown(card) + commands.score_extras(args, card)
@@ -289,8 +298,11 @@ def _score(args: argparse.Namespace) -> int:
 
 def _explain(args: argparse.Namespace) -> int:
     if args.dimension not in scorecard.available():
-        print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}")
+        print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}",
+              file=sys.stderr)  # fmt: skip
         return 2
+    if args.sarif:  # as `forge score --sarif` (commands/evidence.py): one process per run
+        os.environ["FORGE_SARIF"] = os.pathsep.join(str(p) for p in args.sarif)
     card = scorecard.score(
         args.repo,
         args.base,
@@ -298,6 +310,8 @@ def _explain(args: argparse.Namespace) -> int:
         policy_ref=args.policy_ref,
         only=[args.dimension],
         use_merge_base=not args.no_merge_base,
+        allow_exec=args.allow_exec,
+        test_evidence=_evidence(args),
     )
     result = card.dimension(args.dimension)
     if result is None:
@@ -305,8 +319,17 @@ def _explain(args: argparse.Namespace) -> int:
         return 0
     print(report.explain_markdown(result, heading="##"))
     if args.formula and result.spec_path:
-        print(spec.read_bytes(result.spec_path).decode("utf-8"))
+        print(scorecard.definition(args.repo, card.policy_revision, result))
     return 0
+
+
+def _input_errors(run: Callable[[argparse.Namespace], int], args: argparse.Namespace) -> int:
+    """Run a command; a revision git can't resolve is an input error (exit 2), not a crash."""
+    try:
+        return run(args)
+    except GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
 
 
 def _comment(args: argparse.Namespace, text: str, pr: int | None = None) -> None:
@@ -379,13 +402,16 @@ def _review_status(args: argparse.Namespace, token: str, fingerprint: str) -> tu
     return state, github.review_description(fingerprint, decision.reason, decision.approved)
 
 
+@guard_github_calls
 def _approve(args: argparse.Namespace) -> int:
     """Re-check approvals after a review, against the verdict the gate last set."""
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         print("forge: approve needs FORGE_GITHUB_TOKEN or GITHUB_TOKEN", file=sys.stderr)
         return 2
-    verdict = github.current_review_verdict(github.statuses(token, args.repository, args.sha))
+    creators = _approval_policy(args.policy).status_creators
+    entries = github.statuses(token, args.repository, args.sha)
+    verdict = github.current_review_verdict(entries, creators)
     if verdict is None:
         print("forge: the gate's current verdict for this commit isn't REVIEW; nothing to do",
               file=sys.stderr)  # fmt: skip
@@ -396,6 +422,7 @@ def _approve(args: argparse.Namespace) -> int:
     return 0
 
 
+@guard_github_calls
 def _post(args: argparse.Namespace) -> int:
     token = os.environ.get("FORGE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -428,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "approve":
         return _approve(args)
     if args.command == "tests":
-        return _tests_run(args)
+        return _input_errors(_tests_run, args)
     if args.command == "baseline":
         return _baseline(args)
     if args.command == "spec":
@@ -438,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "score":
         return _score(args)
     if args.command == "explain":
-        return _explain(args)
+        return _input_errors(_explain, args)
     try:
         verdict = compliance.check(
             args.repo,
@@ -450,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_exec=args.allow_exec,
             test_evidence=_evidence(args),
         )
-    except GitError as exc:
+    except (GitError, ConfigError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     text = report.markdown(verdict)

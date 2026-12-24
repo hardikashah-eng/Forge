@@ -4,6 +4,7 @@ most other scanners. Reading only; Forge never runs a scanner."""
 from __future__ import annotations
 
 import json
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,13 @@ class Finding:
 
 
 def _norm(uri: str) -> str:
-    uri = uri.removeprefix("file://")
+    """The file path a SARIF ``artifactLocation.uri`` names.
+
+    SARIF URIs are percent-encoded (CodeQL writes ``my%20file.py`` and ``caf%C3%A9.py``),
+    so escapes are decoded to match the file names git reports; text that isn't an escape,
+    such as a bare ``%`` from a scanner that doesn't encode, stays as it is.
+    """
+    uri = urllib.parse.unquote(uri.removeprefix("file://"))
     while uri.startswith("./"):
         uri = uri[2:]
     return uri
@@ -53,8 +60,19 @@ def _get(obj: Any, *keys: str | int) -> Any:
     return obj
 
 
+# SARIF 2.1.0 §3.27.9: a result whose ``kind`` is one of these says the rule found no
+# problem (it passed, didn't apply, or only reported information). An absent ``kind`` means
+# "fail"; "review", "open" and values Forge doesn't know stay findings, so nothing that
+# might be a problem is dropped.
+NOT_PROBLEMS = frozenset({"pass", "notApplicable", "informational"})
+
+
 def _finding(tool: str, res: dict[str, Any], rules: dict[str, dict[str, Any]]) -> Finding | None:
-    """One result at its first file location, or None if it has no file location."""
+    """One result at its first file location, or None if it has no file location or its
+    ``kind`` says it isn't a problem."""
+    kind = _get(res, "kind")
+    if isinstance(kind, str) and kind in NOT_PROBLEMS:
+        return None
     location = _get(res, "locations", 0, "physicalLocation")
     uri = _get(location, "artifactLocation", "uri")
     if not uri:
@@ -73,7 +91,7 @@ def _finding(tool: str, res: dict[str, Any], rules: dict[str, dict[str, Any]]) -
 
 
 def load(path: Path) -> list[Finding]:
-    """Every result with a file location, in report order."""
+    """Every problem result with a file location, in report order."""
     data = json.loads(path.read_text(encoding="utf-8"))
     findings: list[Finding] = []
     for run in data.get("runs") or []:

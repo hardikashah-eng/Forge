@@ -124,6 +124,31 @@ def host_allowed(host: str, allowlist: list[str]) -> bool:
     return False
 
 
+# IPv6 ranges that carry an IPv4 address in their last 32 bits. ``ipaddress`` judges the
+# IPv6 address, not the IPv4 one inside it: NAT64 ``64:ff9b::7f00:1`` and IPv4-compatible
+# ``::7f00:1`` are both "global" there, though the first reaches 127.0.0.1 through a NAT64
+# gateway (DNS64 synthesises such answers for any A record).
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")  # RFC 6052 well-known prefix
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")  # RFC 4291, deprecated
+
+
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether the setup proxy may connect to ``address``: public, also inside IPv6.
+
+    An IPv4-mapped (``::ffff:a.b.c.d``) or NAT64 (``64:ff9b::a.b.c.d``) address is public
+    only if the IPv4 address it carries is. Deprecated IPv4-compatible addresses
+    (``::a.b.c.d``) never are.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped.is_global
+        if address in _NAT64:
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF).is_global
+        if address in _IPV4_COMPATIBLE:
+            return False
+    return address.is_global
+
+
 # ── namespaces ──────────────────────────────────────────────────────────────────────
 
 
@@ -187,16 +212,35 @@ Connector = Callable[[str, int], socket.socket]
 
 
 def connect_public(host: str, port: int) -> socket.socket:
-    """Connect to ``host:port`` if every address it resolves to is public."""
+    """Connect to ``host:port`` if every address it resolves to is public.
+
+    The name is resolved once and the connection goes to the addresses that were checked.
+    Resolving it again to connect would let a name that answers with a public address
+    first and a private one next (DNS rebinding) reach the host's loopback or a metadata
+    service through the proxy.
+    """
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, sockaddr in infos:
         address = ipaddress.ip_address(sockaddr[0])
-        if not address.is_global:
+        if not is_public_address(address):
             raise PermissionError(f"{host} resolves to a non-public address {address}")
-    return socket.create_connection((host, port), timeout=15)
+    error: OSError = OSError(f"{host} resolves to no address")
+    for family, kind, proto, _, sockaddr in infos:  # in order, like create_connection
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(15)
+            sock.connect(sockaddr)
+        except OSError as e:
+            sock.close()
+            error = e
+            continue
+        return sock
+    raise error
 
 
 _CONNECT = re.compile(rb"^CONNECT ([A-Za-z0-9.-]{1,253}):(\d{1,5}) HTTP/1\.[01]\r\n")
+CLIENT_TIMEOUT = 30.0  # seconds a client may take to send its CONNECT request
+MAX_HEAD = 8192  # bytes of request line and headers the proxy reads before refusing
 
 
 class IndexProxy:
@@ -232,16 +276,24 @@ class IndexProxy:
 
     def _refuse(self, client: socket.socket, status: str, what: str) -> None:
         self.denied.add(what)
-        client.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
+        try:
+            client.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
+        except OSError:
+            pass  # the client already hung up; it was refused either way
 
     def _handle(self, client: socket.socket) -> None:
-        client.settimeout(30)
-        head = b""
-        while b"\r\n\r\n" not in head and len(head) < 8192:
-            chunk = client.recv(4096)
-            if not chunk:
-                return
-            head += chunk
+        client.settimeout(CLIENT_TIMEOUT)
+        try:
+            head = _read_head(client)
+        except OSError as e:  # the client stalled or reset before finishing its request
+            self.denied.add(f"incomplete request ({e.__class__.__name__})")
+            return
+        if not head:
+            return
+        if b"\r\n\r\n" not in head:
+            self._refuse(client, "431 Request Header Fields Too Large",
+                         f"request head over {MAX_HEAD} bytes")  # fmt: skip
+            return
         match = _CONNECT.match(head)
         if match is None:
             first = head.split(b"\r\n", 1)[0][:80].decode("ascii", "replace")
@@ -257,11 +309,27 @@ class IndexProxy:
             self._refuse(client, "502 Bad Gateway", f"{host}:{port} ({e.__class__.__name__})")
             return
         self.contacted.add(host)
-        client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        rest = head.split(b"\r\n\r\n", 1)[1]
-        if rest:
-            upstream.sendall(rest)
+        try:
+            client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            rest = head.split(b"\r\n\r\n", 1)[1]
+            if rest:
+                upstream.sendall(rest)
+        except OSError:  # either side hung up before the tunnel started
+            upstream.close()
+            return
         _relay(client, upstream)
+
+
+def _read_head(client: socket.socket) -> bytes:
+    """The request line and headers, up to ``MAX_HEAD`` bytes (empty if the client hung up
+    first). The result may stop short of the blank line when the head is too large."""
+    head = b""
+    while b"\r\n\r\n" not in head and len(head) < MAX_HEAD:
+        chunk = client.recv(4096)
+        if not chunk:
+            return b""
+        head += chunk
+    return head
 
 
 def _relay(a: socket.socket, b: socket.socket) -> None:

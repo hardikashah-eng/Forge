@@ -135,6 +135,46 @@ def threshold_gate(
     return "pass", None
 
 
+# The gate keys each direction reads; ``threshold_gate`` ignores the other two.
+DIRECTION_GATES: dict[Direction, tuple[str, str]] = {
+    "higher_is_better": ("review_below", "block_below"),
+    "lower_is_better": ("review_above", "block_above"),
+}
+
+
+def misdirected(gates: dict[str, Any], direction: Direction) -> list[str]:
+    """Gate keys a score in this direction never reads, such as ``review_below`` on a
+    lower-is-better score: set, they would do nothing."""
+    return sorted(k for k in gates if k not in DIRECTION_GATES[direction])
+
+
+def apply_gates(
+    result: DimensionResult,
+    spec_gates: dict[str, Any],
+    policy_gates: dict[str, Any],
+    on_error: GateLevel,
+) -> None:
+    """Gate ``result`` on its spec's thresholds with the policy's overrides on top.
+
+    A policy key for the other direction fails closed (``on_error``, the policy's
+    ``on_check_error``) instead of being ignored, so a gate a team believes it set can't
+    silently do nothing.
+    """
+    wrong = misdirected(policy_gates, result.direction)
+    if wrong:
+        words = result.direction.replace("_", " ")
+        read = " and ".join(DIRECTION_GATES[result.direction])
+        refused = (f"policy gates {', '.join(wrong)} don't apply to {result.title}: "
+                   f"it is {words}, so only {read} gate it")  # fmt: skip
+        result.reasons.append(refused)
+        result.incomplete.append(refused)
+        result.gate = worst(result.gate, on_error)
+    level, why = threshold_gate(result.score, result.direction, {**spec_gates, **policy_gates})
+    if why:
+        result.reasons.append(why)
+    result.gate = worst(result.gate, level)
+
+
 def worst(*levels: GateLevel) -> GateLevel:
     return max(levels, key=lambda level: _GATE_ORDER[level])
 
@@ -165,11 +205,8 @@ class Dimension(ABC):
         result.spec_version = spec.version
         result.spec_sha256 = spec.sha256
         overrides = ctx.policy.dimensions.get(self.id)
-        gates = {**spec.params.get("gates", {}), **(overrides.gates if overrides else {})}
-        level, why = threshold_gate(result.score, result.direction, gates)
-        if why:
-            result.reasons.append(why)
-        result.gate = worst(result.gate, level)
+        apply_gates(result, spec.params.get("gates", {}), overrides.gates if overrides else {},
+                    ctx.policy.gate.on_check_error)  # fmt: skip
         return result
 
     @abstractmethod

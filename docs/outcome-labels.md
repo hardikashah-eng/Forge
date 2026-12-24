@@ -27,7 +27,9 @@ forge outcomes . --ci-history ci-history.jsonl --positives
 timed out, otherwise `success` if any run succeeded; cancelled and skipped runs are ignored.
 `--workflow CI` restricts it to one workflow, which avoids counting flaky side workflows. The
 file is plain JSON lines (`{"sha": …, "ci": "success" | "failure"}`), so history from another
-CI system can be written in the same shape.
+CI system can be written in the same shape. GitHub lists at most 1,000 runs for a query filtered
+by branch or event, so when the listing stops at 1,000, `forge ci-history` asks again for runs
+created at or before the oldest it has read; `--pages` still caps the total number of requests.
 
 A PR only gets L4 when it turned main red: a PR merged while main was already red isn't
 blamed, and neither is one whose files the repairing PR didn't touch.

@@ -75,29 +75,69 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--json", action="store_true")
 
 
+def _own_tag(body: str) -> re.Match[str] | None:
+    """The verdict tag Forge wrote in ``body``: at the start of a line, outside code blocks.
+
+    ``post_note`` writes the tag at the start of a line of the scorecard comment. A reply
+    that quotes an older scorecard (``> <!-- forge-verdict … -->``), pastes it in a fenced
+    or indented code block, or mentions it mid-sentence carries the tag too, but that is a
+    stale verdict in someone else's comment, not one Forge recorded there.
+    """
+    fence = ""
+    for line in body.splitlines():
+        opener = line.lstrip(" ")[:3]
+        if len(line) - len(line.lstrip(" ")) < 4 and opener in ("```", "~~~"):
+            fence = "" if fence == opener else fence or opener
+            continue
+        match = None if fence else VERDICT.match(line)
+        if match:
+            return match
+    return None
+
+
 def recorded_verdict(comments: list[dict[str, Any]]) -> tuple[str, str] | None:
     """(gate, sha) from the newest scorecard comment that recorded one."""
     found = None
     for comment in comments:
-        match = VERDICT.search(str(comment.get("body") or ""))
+        match = _own_tag(str(comment.get("body") or ""))
         if match:
             found = (match.group(1), match.group(2))
     return found
 
 
+def _measure(repo: Path, sha: str) -> tuple[int, int, int] | None:
+    """(files, lines, churn) of a merged PR, measured in the clone exactly as ``forge
+    backtest`` measures them: its merge commit against its first parent."""
+    parents = backtest._git(repo, "log", "-1", "--format=%P", sha).split()
+    if not parents:
+        return None
+    files, lines, paths = backtest._size(repo, parents[0], sha)
+    return files, lines, backtest._churn(repo, parents[0], paths)
+
+
 def rows(prs: list[dict[str, Any]], verdicts: dict[int, str],
-         ledger: dict[str, outcomes.Outcome]) -> list[backtest.Row]:  # fmt: skip
-    """Backtest rows for merged PRs that have a recorded verdict and a known outcome."""
+         ledger: dict[str, outcomes.Outcome],
+         repo: Path | None = None) -> list[backtest.Row]:  # fmt: skip
+    """Backtest rows for merged PRs that have a recorded verdict and a known outcome.
+
+    GitHub's PR list leaves out additions, deletions and changed files, so with ``repo`` (the
+    clone the ledger came from) size and churn are measured there; without it they come from
+    the PR objects, when those carry them, and are otherwise 0."""
     out: list[backtest.Row] = []
     for pr in prs:
         number = int(pr["number"])
         outcome = ledger.get(str(pr.get("merge_commit_sha") or ""))
         if number not in verdicts or outcome is None or outcome.censored:
             continue
+        measured = _measure(repo, outcome.sha) if repo is not None else None
+        files, lines, churn = measured or (
+            int(pr.get("changed_files") or 0),
+            int(pr.get("additions") or 0) + int(pr.get("deletions") or 0),
+            0,
+        )
         out.append(backtest.Row(
             sha=outcome.sha[:12], pr=f"#{number}", title=str(pr.get("title", ""))[:100],
-            lines_changed=int(pr.get("additions", 0)) + int(pr.get("deletions", 0)),
-            files_changed=int(pr.get("changed_files", 0)), churn=0, gate=verdicts[number],
+            lines_changed=lines, files_changed=files, churn=churn, gate=verdicts[number],
             fingerprint="", positive=outcome.positive, positive_any=outcome.positive_any,
             labels=[f"{lab.level} {lab.kind} by {lab.by}" for lab in outcome.labels],
         ))  # fmt: skip
@@ -120,7 +160,7 @@ def run(args: argparse.Namespace) -> int | None:
         )
         if found:
             verdicts[int(pr["number"])] = found[0]
-    graded = rows(prs, verdicts, ledger)
+    graded = rows(prs, verdicts, ledger, args.repo)
     feedback = github_history.issues_with_label(token, args.repository, FEEDBACK_LABEL)
     m = backtest.metrics(graded)
     if args.json:

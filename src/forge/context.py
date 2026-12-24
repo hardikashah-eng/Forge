@@ -14,9 +14,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from forge import gitutil, globs
+from forge import gitdiff, gitutil, globs
 from forge import policy as policy_mod
 from forge import standards as std_mod
+from forge.configerror import reading as reading_config
 from forge.policy import Policy
 from forge.standards import Standards
 from forge.testrun import Evidence
@@ -65,14 +66,11 @@ class Context:
 
     def line_changes(self, path: str) -> tuple[set[int], set[int]]:
         """(lines added or modified in head, lines removed or modified in base) for a file."""
+        path = gitutil.literal_pathspec(path)  # this file only, never a pattern; also the key
         if path not in self._hunks:
-            out = subprocess.run(
-                [
-                    "git", "-C", str(self.repo), "diff", "--no-renames", "-U0",
-                    self.compare_sha, self.head_sha, "--", path,
-                ],
-                capture_output=True, text=True, check=True,
-            ).stdout  # fmt: skip
+            out = gitdiff.patch(
+                self.repo, "--no-renames", "-U0", self.compare_sha, self.head_sha, "--", path
+            )
             added: set[int] = set()
             removed: set[int] = set()
             for line in out.splitlines():
@@ -87,20 +85,26 @@ class Context:
         return self._hunks[path]
 
     def git(self, *args: str) -> str:
-        """Run a read-only git command in the repository and return its output."""
+        """Run a read-only git command in the repository and return its output.
+
+        Read as UTF-8 whatever the locale, with undecodable bytes replaced: an old commit
+        message or a Latin-1 source file in a diff must not stop the whole scoring run.
+        """
         return subprocess.run(
-            ["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True
-        ).stdout
+            ["git", "-C", str(self.repo), *args],
+            capture_output=True, encoding="utf-8", errors="replace", check=True,
+        ).stdout  # fmt: skip
 
     def trailers(self, key: str) -> list[str]:
         """Values of a git trailer (e.g. ``Forge-Scope``) in the PR's commit messages.
 
         Only real trailers count: ``Key: value`` lines in the last paragraph of a message,
         as git itself parses them, so a sentence that happens to start with the key
-        doesn't declare anything.
+        doesn't declare anything. A value folded over several lines is unfolded to one
+        line, as ``git interpret-trailers`` reads it, so it can't break a report table.
         """
         out = self.git(
-            "log", f"--format=%(trailers:key={key},valueonly,separator=%x00)%x1e",
+            "log", f"--format=%(trailers:key={key},valueonly,unfold,separator=%x00)%x1e",
             f"{self.compare_sha}..{self.head_sha}",
         )  # fmt: skip
         values = [v.strip() for chunk in out.split("\x1e") for v in chunk.split("\x00")]
@@ -147,7 +151,8 @@ def open_context(
             if policy_sha == compare_sha
             else gitutil.export_tree(repo, policy_sha, tmp_path / "policy")
         )
-        loaded_policy = policy_mod.load(policy_tree)
+        with reading_config(".forge/policy.yaml", policy_sha):
+            loaded_policy = policy_mod.load(policy_tree)
         policy = loaded_policy.policy
         if review_below is not None:
             gate_rules = policy.gate.model_copy(update={"review_below": review_below})
@@ -155,7 +160,8 @@ def open_context(
         standards: dict[str, Standards] = {}
         sources: dict[str, dict[str, str]] = {}
         for language in std_mod.available_languages():
-            loaded = std_mod.load(language, policy_tree)
+            with reading_config(f".forge/standards/{language}.yaml", policy_sha):
+                loaded = std_mod.load(language, policy_tree)
             standards[language] = loaded.standards
             sources[language] = loaded.sources
         yield Context(

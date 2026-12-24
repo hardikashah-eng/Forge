@@ -23,7 +23,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
-from forge import gitlab, http
+from forge import gitlab, http, mdtable
 from forge.changeset import Changeset, Member
 
 CONTEXT = "Forge linked merge"
@@ -312,8 +312,9 @@ def markdown(d: Decision) -> str:
         state = {"merged": "merged", "closed": "closed"}.get(
             m.pr_state, "ready" if m.ready else "not ready"
         )
-        blocking = "; ".join(m.blockers) or "—"
-        lines.append(f"| {i} | {m.name} | {m.label} | `{m.head[:7]}` | `{m.scored_head[:7]}` "
+        blocking = mdtable.cell("; ".join(m.blockers)) or "—"
+        name, label = mdtable.cell(m.name), mdtable.cell(m.label)
+        lines.append(f"| {i} | {name} | {label} | `{m.head[:7]}` | `{m.scored_head[:7]}` "
                      f"| {state} | {blocking} |")  # fmt: skip
     lines += [
         "",
@@ -335,6 +336,16 @@ class Provider(Protocol):
 
 
 Request = Callable[[str, str, dict[str, Any] | None], Any]  # (method, url, body) -> JSON
+
+
+def _is_own_comment(body: Any) -> bool:
+    """Whether a comment is Forge's own linked-merge comment.
+
+    Forge writes the marker as the comment's first line, so only a body that starts with it
+    is Forge's. A reply that quotes or pastes the comment carries the marker further down
+    and is someone else's: editing it would overwrite their words.
+    """
+    return str(body or "").lstrip().startswith(MARKER)
 
 
 def review_summary(
@@ -437,7 +448,7 @@ class GitHubProvider:
         base = f"{GITHUB_API}/repos/{ref.repository}/issues"
         text = f"{MARKER}\n{markdown}"
         for comment in http.numbered_pages(self._get, f"{base}/{ref.number}/comments"):
-            if MARKER in str(comment.get("body", "")):
+            if _is_own_comment(comment.get("body")):
                 if comment.get("body") == text:
                     return False
                 self.request("PATCH", f"{base}/comments/{comment['id']}", {"body": text})
@@ -450,6 +461,27 @@ _GITLAB_STATES = {"success": "success", "failure": "failed", "error": "failed",
                   "pending": "pending"}  # fmt: skip
 _FROM_GITLAB = {"success": "success", "failed": "failure", "canceled": "failure",
                 "pending": "pending", "running": "pending", "created": "pending"}  # fmt: skip
+
+
+def _pipeline_blocker(pipeline: dict[str, Any], own: OwnStatus | None, jobs: bool) -> str | None:
+    """The head pipeline's status as a blocker (``failure``, ``pending``) or None.
+
+    GitLab adds an external status to the newest pipeline for its commit, so Forge's own
+    pending or failed status makes the head pipeline running or failed by itself. The jobs
+    (``jobs``: some other status was read on the commit) are read one by one, so the
+    pipeline's overall status counts only when Forge's own status can't be why; otherwise
+    the set would wait on itself for good. A failed pipeline with no jobs to read (a CI
+    configuration error) still counts, unless it is an ``external`` one, which holds only
+    statuses set through the API.
+    """
+    status = str(pipeline.get("status"))
+    if status in ("success", "skipped", "manual"):
+        return None
+    if status == "failed" and own is not None and own.state == "failure":
+        return None if jobs or pipeline.get("source") == "external" else "failure"
+    if status in ("failed", "canceled"):
+        return "failure"
+    return None if own is not None and own.state == "pending" else "pending"
 
 
 @dataclass
@@ -493,6 +525,8 @@ class GitLabProvider:
         for entry_name, entry in sorted(latest.items()):
             if entry_name in self.ignore or entry.get("allow_failure"):
                 continue
+            if entry.get("status") == "skipped":  # never ran (e.g. `when: on_failure`)
+                continue
             status = _FROM_GITLAB.get(str(entry.get("status")), "pending")
             if status == "failure":
                 failing.append(entry_name)
@@ -500,10 +534,10 @@ class GitLabProvider:
                 running.append(entry_name)
         pipeline = mr.get("head_pipeline") or {}
         if pipeline and str(pipeline.get("sha", head)) == head:
-            status = str(pipeline.get("status"))
-            if status in ("failed", "canceled"):
+            blocker = _pipeline_blocker(pipeline, own, bool(latest))
+            if blocker == "failure":
                 failing.append("pipeline")
-            elif status not in ("success", "skipped", "manual"):
+            elif blocker == "pending":
                 running.append("pipeline")
         detail = str(mr.get("detailed_merge_status") or "")
         mergeable: bool | None
@@ -520,12 +554,7 @@ class GitLabProvider:
 
     def set_status(self, ref: Ref, sha: str, state: str, description: str,
                    target_url: str | None) -> None:  # fmt: skip
-        c = self._for(ref.repository)
-        body: dict[str, Any] = {"state": _GITLAB_STATES[state], "name": CONTEXT,
-                                "description": description[:255]}  # fmt: skip
-        if target_url:
-            body["target_url"] = target_url
-        c.request("POST", f"{c.project}/statuses/{sha}", body)
+        self._for(ref.repository).set_status(sha, state, description, target_url, CONTEXT)
 
     def upsert_comment(self, ref: Ref, markdown: str) -> bool:
         c = self._for(ref.repository)
@@ -533,7 +562,7 @@ class GitLabProvider:
         text = f"{MARKER}\n{markdown}"
         notes = http.numbered_pages(lambda page: c.request("GET", page), f"{base}?sort=asc")
         for note in notes:
-            if MARKER in str(note.get("body", "")) and not note.get("system"):
+            if _is_own_comment(note.get("body")) and not note.get("system"):
                 if note.get("body") == text:
                     return False
                 c.request("PUT", f"{base}/{note['id']}", {"body": text})

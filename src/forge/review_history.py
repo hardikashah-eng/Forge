@@ -15,11 +15,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from forge import github, github_history
 
 MIN_ROUNDS = 2  # reviewed at two or more head commits: a reviewer looked again after a push
+
+
+class ReviewHistoryError(ValueError):
+    """A review-history file that can't be read, naming the file and, for a bad row, its line."""
 
 
 class Review(BaseModel):
@@ -39,15 +43,41 @@ def _is_bot(user: dict[str, Any]) -> bool:
     return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]")
 
 
+# GitHub's placeholder for deleted accounts: every deleted user reads as ``ghost`` (or as a
+# null user), so the login no longer says who wrote the PR or the review.
+_GHOST = "ghost"
+# Review states GitHub won't let a PR's author submit on their own PR; a dismissed review
+# was one of them. A review in one of these states is never the author's.
+_NOT_THE_AUTHORS = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+
+
+def _login(user: dict[str, Any]) -> str | None:
+    """The account's login, or None when it is unknown (deleted, or no user given)."""
+    login = user.get("login")
+    return None if not login or login == _GHOST else str(login)
+
+
+def _by_author(review: dict[str, Any], author: str | None) -> bool:
+    """Could this review be the PR author's own? Yes when both logins match; when either
+    account is unknown, only a comment-only review could be the author's."""
+    login = _login(review.get("user") or {})
+    if login is not None and author is not None:
+        return login == author
+    if login is not None or author is not None:
+        return False  # one side is a known account the other can't be
+    return review.get("state") not in _NOT_THE_AUTHORS
+
+
 def reduce(pr: dict[str, Any], reviews: list[dict[str, Any]]) -> Review | None:
-    """One PR's record from its reviews. The author's own reviews and bots' don't count;
-    a round is a distinct head commit someone reviewed. None if the PR has no merge commit."""
+    """One PR's record from its submitted reviews. The author's own reviews and bots' don't
+    count; a round is a distinct head commit someone reviewed. None if the PR has no merge
+    commit. A pending review was never submitted, so nobody saw it: it doesn't count."""
     sha = pr.get("merge_commit_sha")
     if not sha:
         return None
-    author = (pr.get("user") or {}).get("login")
-    people = [r for r in reviews if (user := r.get("user") or {}).get("login") != author
-              and not _is_bot(user)]  # fmt: skip
+    author = _login(pr.get("user") or {})
+    people = [r for r in reviews if r.get("state") != "PENDING" and not _by_author(r, author)
+              and not _is_bot(r.get("user") or {})]  # fmt: skip
     return Review(
         sha=str(sha), pr=int(pr["number"]),
         changes_requested=any(r.get("state") == "CHANGES_REQUESTED" for r in people),
@@ -73,13 +103,33 @@ def save(records: list[Review], path: Path) -> None:
 
 
 def load(path: Path) -> dict[str, Review]:
-    """The records ``save`` wrote, by merge commit."""
+    """The records ``save`` wrote, by merge commit. Raises ``ReviewHistoryError`` naming the
+    file (and the line, for a row that isn't valid JSON or isn't a ``Review``)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReviewHistoryError(f"{path}: cannot read the review history: {exc}") from exc
     out: dict[str, Review] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
             record = Review.model_validate(json.loads(line))
-            out[record.sha] = record
+        except ValueError as exc:  # json.JSONDecodeError and pydantic's ValidationError
+            raise ReviewHistoryError(
+                f"{path}:{number}: not a review-history row ({_reason(exc)})"
+            ) from exc
+        out[record.sha] = record
     return out
+
+
+def _reason(exc: ValueError) -> str:
+    """One line for a bad row: pydantic's first error (field and message), or the JSON error."""
+    if isinstance(exc, ValidationError):
+        first = exc.errors()[0]
+        field = ".".join(str(part) for part in first["loc"])
+        return f"{field}: {first['msg']}" if field else first["msg"]
+    return str(exc)
 
 
 def load_optional(path: Path | None) -> dict[str, Review] | None:

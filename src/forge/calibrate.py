@@ -13,6 +13,7 @@ positive labels the fit is refused and only diagnostics are reported.
 
 from __future__ import annotations
 
+import argparse
 import math
 import random
 from collections.abc import Sequence
@@ -37,7 +38,7 @@ class SignalFit(BaseModel):
 class DimensionFit(BaseModel):
     id: str
     signals: list[SignalFit] = Field(default_factory=list)
-    threshold: float | None = None  # riskiness 0..1 at which to send to review
+    threshold: float | None = None  # riskiness 0..1 above which to send to review
     test_auc: float | None = None
     size_auc: float | None = None
     lift: float | None = None
@@ -149,7 +150,11 @@ def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool], sw: l
 
 
 def _threshold(scores: list[float], budget: float, sw: list[float]) -> float:
-    """The riskiness above which at most ``budget`` of PRs (by weight) are flagged."""
+    """The riskiness above which at most ``budget`` of PRs (by weight) are flagged.
+
+    Only scores strictly above it are flagged: riskiness is clamped to 0..1, so many PRs tie
+    at the same value, and flagging the tie at the quantile could send every PR to review.
+    """
     return _quantile(scores, 1 - budget, sw) if scores else 1.0
 
 
@@ -190,7 +195,7 @@ def _fit_dimension(dim: str, fit: list[Row], pick: list[Row], test: list[Row],
     threshold = _threshold(_score(_matrix(pick, dim, ids), weights), budget, _w(pick))
     test_scores = _score(_matrix(test, dim, ids), weights)
     y_test = [y_of(r) for r in test]
-    flagged = [s >= threshold for s in test_scores]
+    flagged = [s > threshold for s in test_scores]
     tw = _w(test)
     positives = sum(w for w, y in zip(tw, y_test, strict=True) if y)
     size_test = _size(test)
@@ -220,9 +225,36 @@ def _go(dims: list[DimensionFit]) -> dict[str, bool | None]:
     }
 
 
+def check_budget(budget: float) -> float:
+    """``budget`` if it is a share of PRs (more than 0, at most 1); ValueError otherwise.
+
+    A percentage (``20`` for 20%) would put the threshold at the lowest score and send
+    every PR to review, and 0, a negative or NaN at the highest, so it is refused.
+    """
+    if not 0 < budget <= 1:
+        raise ValueError(
+            "review budget must be a share of PRs above 0 and at most 1 (0.2 for 20%), "
+            f"got {budget:g}"
+        )
+    return budget
+
+
+def budget_arg(text: str) -> float:
+    """``--budget`` for argparse: a float that ``check_budget`` accepts."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    try:
+        return check_budget(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def run(rows: list[Row], review_budget: float = 0.2, label: str = "headline",
         min_positives: int = MIN_POSITIVES) -> Calibration:  # fmt: skip
     """Split by merge time, fit each dimension, and evaluate once on the newest 20%."""
+    check_budget(review_budget)
     ordered = sorted(rows, key=lambda r: (r.merged_at, r.sha))
     n = len(ordered)
     a, b = int(n * 0.6), int(n * 0.8)
@@ -232,8 +264,8 @@ def run(rows: list[Row], review_budget: float = 0.2, label: str = "headline",
                          fitted=False, review_budget=review_budget)  # fmt: skip
     fit_pos = sum((r.positive_any if label == "any" else r.positive) for r in fit)
     test_pos = sum((r.positive_any if label == "any" else r.positive) for r in test)
-    if fit_pos < min_positives or test_pos < max(5, min_positives // 4):
-        need = (min_positives, max(5, min_positives // 4))
+    need = (max(1, min_positives), max(5, min_positives // 4))  # never fit on no positives
+    if fit_pos < need[0] or test_pos < need[1]:
         result.reason = (f"too few positive labels to fit: {fit_pos} in the fit split and "
                          f"{test_pos} in the test split (need {need[0]} and {need[1]}); "
                          "add repositories or label sets")  # fmt: skip
@@ -278,7 +310,7 @@ def markdown(c: Calibration) -> str:
         if c.fitted:
             lines += [f"Test AUC {f(d.test_auc)} vs size {f(d.size_auc)}; lift {f(d.lift)} "
                       f"(95% CI {d.lift_ci or 'n/a'}); catch rate {f(d.test_catch_rate)} "
-                      f"at review load {f(d.test_review_load)}; threshold {f(d.threshold)}.",
+                      f"at review load {f(d.test_review_load)}; review above {f(d.threshold)}.",
                       ""]  # fmt: skip
         else:
             lines += [f"Size alone: AUC {f(d.size_auc)}.", ""]

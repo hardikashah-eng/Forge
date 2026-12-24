@@ -20,12 +20,14 @@ The model is deliberately small:
 from __future__ import annotations
 
 import ast
+import dataclasses
 import io
 import keyword
 import re
 import tokenize
+from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 import tree_sitter as ts
@@ -52,6 +54,7 @@ class Function:
     complexity: int
     nesting: int
     decorated: bool = False
+    overload: str = ""  # C++ only: parameter types and qualifiers, e.g. "(int, long) const"
 
     @property
     def length(self) -> int:
@@ -69,6 +72,9 @@ class TestCase:
     asserts: int
     skipped: bool
     trivial: int  # assertions that can never fail
+    # The name test runners' reports give it, where that differs from ``name``: pytest names
+    # a test in a unittest class not called Test… by the method alone (see testrun._junit).
+    report_name: str = ""
 
 
 @dataclass
@@ -76,17 +82,60 @@ class Module:
     language: str
     path: str
     functions: list[Function] = field(default_factory=list)
+    # C++ only: public function declarations (prototypes) in a header, which are public
+    # API but carry no code, so no other dimension reads them; Breaks compares them.
+    declarations: list[Function] = field(default_factory=list)
     tests: list[TestCase] = field(default_factory=list)
     imports: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
     public_types: set[str] = field(default_factory=set)
 
     def public(self) -> dict[str, Function]:
-        return {f.qualname: f for f in self.functions if f.is_public}
+        """Public functions by qualified name. C++ overloads (two or more public
+        definitions with one qualified name) are keyed by name and parameter types,
+        ``ns::f(int)``, so none hides another; every other function keeps its plain name."""
+        found = [f for f in self.functions if f.is_public]
+        names = Counter(f.qualname for f in found)
+        return {
+            f.qualname + f.overload if names[f.qualname] > 1 and f.overload else f.qualname: f
+            for f in found
+        }
 
     def in_test(self, fn: Function) -> bool:
         """True for a function that is itself a test (e.g. Rust ``#[test]`` in a source file)."""
         return any(t.start <= fn.start and fn.end <= t.end for t in self.tests)
+
+
+def match_public(old: dict[str, Function], new: dict[str, Function]) -> dict[str, Function | None]:
+    """Each base key of ``Module.public()`` mapped to the same function at the head, or
+    None when it's gone.
+
+    Keys that are equal pair first, then C++ overloads with the same name and parameter
+    types. What's left of one name pairs only when exactly one function of that name is
+    left on each side (a single function whose parameters changed); otherwise the base
+    overloads left over have no counterpart."""
+    pairs: dict[str, str | None] = {k: k for k in old if k in new}
+    taken = set(pairs)
+    by_overload = {(f.qualname, f.overload): k for k, f in new.items() if k not in taken}
+    for key, func in old.items():
+        found = by_overload.get((func.qualname, func.overload))
+        if key not in pairs and found is not None and found not in taken:
+            pairs[key] = found
+            taken.add(found)
+    left_old: dict[str, list[str]] = {}
+    left_new: dict[str, list[str]] = {}
+    for key, func in old.items():
+        if key not in pairs:
+            left_old.setdefault(func.qualname, []).append(key)
+    for key, func in new.items():
+        if key not in taken:
+            left_new.setdefault(func.qualname, []).append(key)
+    for qualname, keys in left_old.items():
+        heads = left_new.get(qualname, [])
+        single = len(keys) == 1 and len(heads) == 1
+        for key in keys:
+            pairs[key] = heads[0] if single else None
+    return {key: new[found] if found is not None else None for key, found in pairs.items()}
 
 
 _SUFFIXES: dict[str, str] = {
@@ -97,6 +146,10 @@ _SUFFIXES: dict[str, str] = {
     ".mts": "typescript",
     ".cts": "typescript",
     ".tsx": "typescript",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "javascript",
     ".c": "cpp",
     ".cc": "cpp",
     ".cpp": "cpp",
@@ -137,7 +190,7 @@ def parse(path: str, text: str | None) -> Module | None:
     if language is None or text is None:
         return None
     if language == "python":
-        return _python(path, text)
+        return _py_with_unittest_tests(_python(path, text), text)
     return _TreeSitter(LANGS[language], path, text).module()
 
 
@@ -172,7 +225,72 @@ def function_tokens(path: str, text: str, fn: Function, normalize_names: bool) -
 
 # ── Python ──────────────────────────────────────────────────────────────────────────────
 
-_PY_SKIP_WORDS = ("skip", "xfail")
+_PY_SKIP_WORDS = ("skip", "xfail", "expectedFailure")
+
+
+def _py_own_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements of a module or class body, also inside its ``if``/``try``/``with``
+    blocks, but not inside the functions and classes it defines."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield node
+        for block in ("body", "orelse", "finalbody"):
+            yield from _py_own_statements(getattr(node, block, []))
+        for handler in getattr(node, "handlers", []):
+            yield from _py_own_statements(handler.body)
+
+
+def _py_names_skip(mark: ast.expr) -> bool:
+    """Whether a mark or decorator names a skip (``pytest.mark.skipif(...)``), by its callee."""
+    callee = mark.func if isinstance(mark, ast.Call) else mark
+    return any(w in ast.unparse(callee) for w in _PY_SKIP_WORDS)
+
+
+def _py_pytestmark(node: ast.stmt) -> ast.expr | None:
+    """The value a statement assigns to ``pytestmark``, if it assigns one."""
+    if isinstance(node, ast.Assign):
+        targets, value = node.targets, node.value
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+        targets, value = [node.target], node.value
+    else:
+        return None
+    named = any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
+    return value if named else None
+
+
+def _py_skips_all(node: ast.stmt) -> bool:
+    """Whether one statement of a module or class body skips all of its tests:
+    ``pytestmark`` set to a skip or xfail mark (alone or in a list), or
+    ``pytest.skip(..., allow_module_level=True)``."""
+    value = _py_pytestmark(node)
+    if value is not None:
+        marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+        return any(_py_names_skip(m) for m in marks)
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        call = node.value
+        named_skip = ast.unparse(call.func).rsplit(".", 1)[-1] == "skip"
+        return named_skip and any(k.arg == "allow_module_level" for k in call.keywords)
+    return False
+
+
+def _py_skipped_prefixes(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
+    """Name prefixes of the tests that a module's or ``Test*`` class's own statements skip
+    as a whole: ``""`` for the module, ``"TestX."`` for a class."""
+    if any(_py_skips_all(node) for node in _py_own_statements(body)):
+        yield prefix
+        return
+    for node in body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            yield from _py_skipped_prefixes(node.body, f"{prefix}{node.name}.")
+
+
+def _py_with_body_skips(tree: ast.Module, tests: list[TestCase]) -> list[TestCase]:
+    """``tests`` with those in a module or class that is skipped as a whole marked skipped."""
+    prefixes = tuple(_py_skipped_prefixes(tree.body))
+    return [
+        dataclasses.replace(t, skipped=True) if t.name.startswith(prefixes) else t for t in tests
+    ]
 
 
 def _python(path: str, text: str) -> Module | None:
@@ -202,7 +320,7 @@ def _python(path: str, text: str) -> Module | None:
     name = pyast.module_name(path)
     module.imports = pyast.imports(tree, name, path.endswith("__init__.py"))
     module.names = pyast.names_used(tree)
-    module.tests = _python_tests(tree)
+    module.tests = _py_with_body_skips(tree, _python_tests(tree))
     return module
 
 
@@ -219,18 +337,25 @@ def _py_is_trivial(node: ast.AST) -> bool:
     return False
 
 
-def _python_tests(tree: ast.Module) -> list[TestCase]:
-    found: list[TestCase] = []
+def _py_skip_decorated(decorators: list[ast.expr]) -> bool:
+    """Whether any of these decorators skips a test or class: only what one names counts
+    (``pytest.mark.skipif``, ``unittest.skip``), never its arguments, so
+    ``@mock.patch("app.skip_cache")`` or a parametrize value of "skip" doesn't."""
+    callees = (ast.unparse(d.func if isinstance(d, ast.Call) else d) for d in decorators)
+    return any(w in name for name in callees for w in _PY_SKIP_WORDS)
 
-    def skipped_by(decorators: list[ast.expr]) -> bool:
-        return any(w in ast.unparse(d) for d in decorators for w in _PY_SKIP_WORDS)
+
+def _python_tests(tree: ast.Module) -> list[TestCase]:
+    """Every ``test*`` function, also inside ``Test*`` classes, with its assertion counts
+    and whether a decorator, its class or a skip call inside it skips it."""
+    found: list[TestCase] = []
 
     def visit(body: list[ast.stmt], class_skipped: bool, prefix: str) -> None:
         for node in body:
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
                 visit(
                     node.body,
-                    class_skipped or skipped_by(node.decorator_list),
+                    class_skipped or _py_skip_decorated(node.decorator_list),
                     f"{prefix}{node.name}.",
                 )
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
@@ -258,13 +383,70 @@ def _python_tests(tree: ast.Module) -> list[TestCase]:
                         start=node.lineno,
                         end=node.end_lineno or node.lineno,
                         asserts=asserts,
-                        skipped=class_skipped or skipped_by(node.decorator_list) or skip_call,
+                        skipped=class_skipped
+                        or _py_skip_decorated(node.decorator_list)
+                        or skip_call,
                         trivial=trivial,
                     )
                 )
 
     visit(tree.body, False, "")
     return found
+
+
+def _py_with_unittest_tests(module: Module | None, text: str) -> Module | None:
+    """``module`` with the tests of its unittest classes not named ``Test…`` added: pytest
+    collects every ``unittest.TestCase`` subclass whatever its name, ``Test…`` classes
+    are already searched."""
+    tree = pyast.parse(text) if module is not None and "TestCase" in text else None
+    if module is None or tree is None:
+        return module
+    unittest_classes = _py_unittest_classes(tree)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name in unittest_classes:
+            module.tests += _py_class_tests(node)
+    return module
+
+
+def _py_unittest_classes(tree: ast.Module) -> set[str]:
+    """The module's classes not named ``Test…`` that subclass unittest's ``TestCase``: a
+    base named ``…TestCase`` (``unittest.TestCase``, ``IsolatedAsyncioTestCase``, Django's)
+    or another such class of this module. Bases imported under other names aren't followed."""
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    found: set[str] = set()
+    for _ in classes:  # each pass adds the subclasses of the last pass's classes
+        for cls in classes:
+            bases = [ast.unparse(b).rsplit(".", 1)[-1] for b in cls.bases]
+            if any(b.endswith("TestCase") or b in found for b in bases):
+                found.add(cls.name)
+    return {name for name in found if not name.startswith("Test")}
+
+
+def _py_class_tests(cls: ast.ClassDef) -> list[TestCase]:
+    """The tests of one class, found as in a ``Test…`` class (its skip decorators too),
+    named ``Class.test_x`` and reported as pytest reports them."""
+    alias = ast.ClassDef(
+        name="Test",
+        bases=[],
+        keywords=[],
+        body=cls.body,
+        decorator_list=cls.decorator_list,
+        type_params=[],
+    )
+    tests = _python_tests(ast.Module(body=[alias], type_ignores=[]))
+    return [
+        _py_with_report_name(replace(t, name=cls.name + t.name[len(alias.name) :])) for t in tests
+    ]
+
+
+def _py_with_report_name(test: TestCase) -> TestCase:
+    """A test with the name pytest's report gives it: reports keep only the ``Test…`` classes
+    inside the innermost other class, so ``AddCase.test_add`` is reported as ``test_add``."""
+    parts = test.name.split(".")
+    other = [i for i, part in enumerate(parts[:-1]) if not part.startswith("Test")]
+    if not other:
+        return test
+    return replace(test, report_name=".".join(parts[other[-1] + 1 :]))
 
 
 _PY_SKIP_TOKENS = {
@@ -437,6 +619,20 @@ LANGS: dict[str, Lang] = {
     ),
 }
 
+# JavaScript is read as TypeScript's untyped subset: the same functions, tests, imports and
+# measurements, with the TSX grammar so JSX parses in any JavaScript file. Its modules carry
+# the language "typescript", so every dimension scores it as TypeScript.
+JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx")
+LANGS["javascript"] = Lang(
+    **{**LANGS["typescript"].__dict__, "grammar": tree_sitter_typescript.language_tsx}
+)
+
+
+def is_javascript(path: str) -> bool:
+    """A JavaScript file (which the model reads as TypeScript)."""
+    return path.endswith(JS_SUFFIXES)
+
+
 _BOOL_OPS = {"&&", "||"}
 _GTEST = {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "FRIEND_TEST"}
 _CATCH = {"TEST_CASE", "SCENARIO", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE"}
@@ -453,6 +649,16 @@ def _kids(node: ts.Node | None) -> list[ts.Node]:
     return list(node.named_children) if node is not None else []
 
 
+def _go_receiver_type(receiver: str) -> str:
+    """The type a Go method belongs to, from its receiver's source text.
+
+    ``(s *Stack[T])`` gives ``Stack``: a generic receiver's type parameters are dropped,
+    since they are names chosen per method, not the type. Empty if there is no type.
+    """
+    names = re.findall(r"[A-Za-z_]\w*", re.sub(r"\[[^\]]*\]", " ", receiver).replace("*", " "))
+    return names[-1] if names else ""
+
+
 @lru_cache(maxsize=8)
 def _parser(grammar: Callable[[], object]) -> ts.Parser:
     return ts.Parser(ts.Language(grammar()))
@@ -463,7 +669,10 @@ class _TreeSitter:
         self.lang = lang
         self.path = path
         self.src = text.encode("utf-8", errors="replace")
-        self.lines = text.splitlines()
+        # Rows as tree-sitter counts them: it breaks lines at "\n" only, while
+        # str.splitlines() also breaks at \f, \v, \x1c-\x1e, \x85, U+2028, U+2029 and a
+        # lone \r, which would shift every row below such a character.
+        self.lines = text.split("\n")
         grammar = lang.tsx_grammar if lang.tsx_grammar and path.endswith(".tsx") else lang.grammar
         self.tree = _parser(grammar).parse(self.src)
 
@@ -499,6 +708,11 @@ class _TreeSitter:
         root = self.tree.root_node
         module = Module(language=self.lang.name, path=self.path)
         self._functions(root, [], module, public_scope=True)
+        if self.lang.name == "cpp":
+            overloads = self._cpp_overloads(root)
+            module.functions = [
+                replace(f, overload=overloads.get((f.start, f.end), "")) for f in module.functions
+            ]
         module.tests = self._tests(root)
         module.imports = self._imports(root)
         module.names = {
@@ -581,7 +795,7 @@ class _TreeSitter:
             return [*scope, name], public
         if lang == "rust" and t in ("trait_item", "mod_item"):
             name = self.text(node.child_by_field_name("name"))
-            vis = any(c.type == "visibility_modifier" for c in node.children)
+            vis = self._rust_pub(node)
             if t == "trait_item" and vis:
                 module.public_types.add(name)
             return [*scope, name], public and (vis or t == "trait_item")
@@ -621,10 +835,19 @@ class _TreeSitter:
                     module.public_types.add(name)
             return None, public
         if lang == "rust" and t in ("struct_item", "enum_item"):
-            if any(c.type == "visibility_modifier" for c in node.children):
+            if self._rust_pub(node):
                 module.public_types.add(self.text(node.child_by_field_name("name")))
             return None, public
         return None, public
+
+    def _rust_pub(self, node: ts.Node) -> bool:
+        """Whether a Rust item is visible outside its crate: a bare ``pub``. Restricted
+        visibility (``pub(crate)``, ``pub(super)``, ``pub(self)``, ``pub(in path)``) keeps
+        the item inside the crate, so it isn't public API."""
+        return any(
+            c.type == "visibility_modifier" and "".join(self.text(c).split()) == "pub"
+            for c in node.children
+        )
 
     def _cpp_class(
         self, body: ts.Node, scope: list[str], module: Module, public: bool, is_struct: bool
@@ -661,15 +884,14 @@ class _TreeSitter:
             params_node = node.child_by_field_name("parameters")
             body = node.child_by_field_name("body")
             if t == "method_declaration":
-                receiver = self.text(node.child_by_field_name("receiver"))
-                rtype = re.findall(r"[A-Za-z_]\w*", receiver.replace("*", " "))
-                qual_scope = [rtype[-1]] if rtype else []
+                rtype = _go_receiver_type(self.text(node.child_by_field_name("receiver")))
+                qual_scope = [rtype] if rtype else []
             is_public = name[:1].isupper()
         elif lang == "rust" and t == "function_item":
             name = self.text(node.child_by_field_name("name"))
             params_node = node.child_by_field_name("parameters")
             body = node.child_by_field_name("body")
-            is_public = public and any(c.type == "visibility_modifier" for c in node.children)
+            is_public = public and self._rust_pub(node)
         elif lang == "typescript" and t in (
             "function_declaration",
             "generator_function_declaration",
@@ -700,45 +922,11 @@ class _TreeSitter:
             decl = node.parent
             is_public = bool(decl and decl.parent and decl.parent.type == "export_statement")
         elif lang == "cpp" and t in ("function_definition", "declaration", "field_declaration"):
-            declarator = node.child_by_field_name("declarator")
-            while declarator is not None and declarator.type in (
-                "pointer_declarator",
-                "reference_declarator",
-                "init_declarator",
-            ):
-                declarator = declarator.child_by_field_name("declarator")
-            if declarator is None or declarator.type != "function_declarator":
-                return False
-            body = node.child_by_field_name("body")
-            if t != "function_definition":
-                return False  # declarations only describe API; definitions carry code
-            inner = declarator.child_by_field_name("declarator")
-            full = self.text(inner)
-            parts = [p for p in re.split(r"::", full) if p]
-            name = parts[-1] if parts else full
-            if name in _GTEST or name in _CATCH:
-                return True  # a test macro, not a function (see _tests)
-            qual_scope = [*scope, *parts[:-1]]
-            params_node = declarator.child_by_field_name("parameters")
-            storage = {self.text(c) for c in node.children if c.type == "storage_class_specifier"}
-            header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
-            is_public = (
-                public
-                and "static" not in storage
-                and (header or in_class)
-                and "anonymous" not in qual_scope
-            )
+            return self._cpp_function(node, scope, module, public, in_class)
         else:
             return False
         if not name:
             return False
-        params, required = self._params(params_node)
-        qualname = (
-            "::".join(qual_scope + [name])
-            if lang in ("rust", "cpp")
-            else ".".join(qual_scope + [name])
-        )
-        complexity, nesting = self._complexity(body, name) if body is not None else (0, 0)
         target = node.parent if lang == "typescript" and t == "variable_declarator" else node
         if (
             target is not None
@@ -746,9 +934,68 @@ class _TreeSitter:
             and target.parent.type == "export_statement"
         ):
             target = target.parent
-        module.functions.append(
+        self._add(module.functions, node, target, name, qual_scope, params_node, body, is_public)
+        return True
+
+    def _cpp_function(
+        self, node: ts.Node, scope: list[str], module: Module, public: bool, in_class: bool
+    ) -> bool:
+        """A C++ function definition, or a function declaration (a prototype).
+
+        Definitions go to ``Module.functions``. A prototype is API without code: a public
+        one in a header goes to ``Module.declarations`` (Breaks compares them), and other
+        prototypes are left out, as are function pointers and test macros."""
+        declarator = node.child_by_field_name("declarator")
+        while declarator is not None and declarator.type in (
+            "pointer_declarator",
+            "reference_declarator",
+            "init_declarator",
+        ):
+            declarator = declarator.child_by_field_name("declarator")
+        if declarator is None or declarator.type != "function_declarator":
+            return False
+        prototype = node.type != "function_definition"
+        inner = declarator.child_by_field_name("declarator")
+        if prototype and inner is not None and inner.type == "parenthesized_declarator":
+            return False  # e.g. ``void (*handler)(int);``, a variable
+        full = self.text(inner)
+        parts = [p for p in re.split(r"::", full) if p]
+        name = parts[-1] if parts else full
+        if name in _GTEST or name in _CATCH:
+            return True  # a test macro, not a function (see _tests)
+        if not name:
+            return False
+        qual_scope = [*scope, *parts[:-1]]
+        storage = {self.text(c) for c in node.children if c.type == "storage_class_specifier"}
+        header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
+        is_public = (
+            public
+            and "static" not in storage
+            and (header or in_class)
+            and "anonymous" not in qual_scope
+        )
+        if not prototype:
+            found = module.functions
+        elif is_public and header:
+            found = module.declarations
+        else:
+            return False
+        params_node = declarator.child_by_field_name("parameters")
+        body = node.child_by_field_name("body")
+        self._add(found, node, node, name, qual_scope, params_node, body, is_public)
+        return True
+
+    def _add(
+        self, found: list[Function], node: ts.Node, target: ts.Node | None, name: str,
+        qual_scope: list[str], params_node: ts.Node | None, body: ts.Node | None, is_public: bool,
+    ) -> None:  # fmt: skip
+        """Append one function, described by its syntax tree parts, to ``found``."""
+        params, required = self._params(params_node)
+        sep = "::" if self.lang.name in ("rust", "cpp") else "."
+        complexity, nesting = self._complexity(body, name) if body is not None else (0, 0)
+        found.append(
             Function(
-                qualname=qualname,
+                qualname=sep.join(qual_scope + [name]),
                 name=name,
                 start=node.start_point[0] + 1,
                 end=node.end_point[0] + 1,
@@ -761,7 +1008,6 @@ class _TreeSitter:
                 decorated=self._decorated(node),
             )
         )
-        return True
 
     def _decorated(self, node: ts.Node) -> bool:
         prev = node.prev_named_sibling
@@ -802,6 +1048,59 @@ class _TreeSitter:
                 if p.type == "parameter_declaration":
                     required.append(ident)
         return tuple(names), tuple(required)
+
+    def _cpp_overloads(self, root: ts.Node) -> dict[tuple[int, int], str]:
+        """Each C++ function definition's line span mapped to its ``_overload``."""
+        found: dict[tuple[int, int], str] = {}
+        for node in self.walk(root):
+            if node.type != "function_definition":
+                continue
+            declarator = node.child_by_field_name("declarator")
+            while declarator is not None and declarator.type != "function_declarator":
+                declarator = declarator.child_by_field_name("declarator")
+            if declarator is not None:
+                span = (node.start_point[0] + 1, node.end_point[0] + 1)
+                found[span] = self._overload(declarator.child_by_field_name("parameters"))
+        return found
+
+    def _overload(self, params: ts.Node | None) -> str:
+        """C++: what tells overloads apart, the parameter types and the function's own
+        ``const``, ``volatile`` and ``&``/``&&`` qualifiers, e.g. ``(int, long) const``.
+        Parameter names and default values are left out. Empty for other languages."""
+        if self.lang.name != "cpp" or params is None:
+            return ""
+        types: list[str] = []
+        for p in params.children:
+            if p.type == "...":
+                types.append("...")
+            elif p.type in (
+                "parameter_declaration",
+                "optional_parameter_declaration",
+                "variadic_parameter_declaration",
+            ):
+                types.append(self._cpp_param_type(p))
+        owner = params.parent
+        quals = [
+            self.text(c)
+            for c in (owner.children if owner is not None else [])
+            if c.start_byte >= params.end_byte and c.type in ("type_qualifier", "ref_qualifier")
+        ]
+        return "(" + ", ".join(types) + ")" + "".join(" " + q for q in quals)
+
+    def _cpp_param_type(self, p: ts.Node) -> str:
+        """One C++ parameter without its name and default value: ``const std::string& s =
+        ""`` is ``const std::string&``."""
+        default = p.child_by_field_name("default_value")
+        end = default.start_byte if default is not None else p.end_byte
+        declarator = p.child_by_field_name("declarator")
+        names = self.walk(declarator) if declarator is not None else iter(())
+        name = next((n for n in names if n.type == "identifier"), None)
+        if name is not None and name.end_byte <= end:
+            raw = self.src[p.start_byte : name.start_byte] + self.src[name.end_byte : end]
+        else:
+            raw = self.src[p.start_byte : end]
+        text = re.sub(r"\s+", " ", raw.decode("utf-8", errors="replace")).strip().rstrip("=")
+        return re.sub(r"\s*([&*,<>:()\[\]])\s*", r"\1", text.strip())
 
     # cognitive complexity --------------------------------------------------------------
 

@@ -8,7 +8,7 @@ from fractions import Fraction
 
 import yaml
 
-from forge import globs, pyast
+from forge import gitutil, globs, pyast
 from forge.context import Context
 from forge.dimensions import (
     Dimension,
@@ -20,6 +20,8 @@ from forge.dimensions import (
     round_half_up,
     worst,
 )
+from forge.risk_profile import ProfileError, refuse
+from forge.risk_profile import load as load_profile
 from forge.spec import Spec
 
 _DAY = 86400
@@ -49,6 +51,10 @@ class Risk(Dimension):
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
+        try:  # checked first: a profile that can't be used holds every PR, code or not
+            load_profile(ctx.policy_tree)
+        except ProfileError as exc:
+            return refuse(result, ctx.policy.gate.on_check_error, exc)
         build_paths = list(spec.params["build_paths"])
         code_like = (".py", ".c", ".cc", ".cpp", ".h", ".hpp", ".go", ".rs", ".ts", ".tsx",
                      ".js", ".java", ".proto", ".sql")  # fmt: skip
@@ -214,7 +220,7 @@ class Risk(Dimension):
         base = _langs.module(ctx, "base", path)
         markers = concurrency.get(lang, [])
         uses_concurrency = any(
-            imp == m or imp.startswith((m + "/", m + "::")) or imp.strip("<>\"") == m.strip("<>")
+            imports_marker(lang, imp, m)
             for mod in (head, base) if mod is not None
             for imp in mod.imports for m in markers
         )  # fmt: skip
@@ -251,7 +257,7 @@ class Risk(Dimension):
     def _references(self, ctx: Context) -> tuple[dict[str, set[str]], set[str]]:
         refs: dict[str, set[str]] = {}
         test_refs: set[str] = set()
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))
             if tree is None:
@@ -304,7 +310,8 @@ class _History:
 
     def _subjects(self, path: str, days: int) -> list[str]:
         since = self.now - days * _DAY
-        out = self._git("log", "--format=%ct%x09%s", self.ctx.compare_sha, "--", path)
+        out = self._git("log", "--format=%ct%x09%s", self.ctx.compare_sha, "--",
+                        gitutil.literal_pathspec(path))  # fmt: skip
         subjects = []
         for line in out.splitlines():
             stamp, _, subject = line.partition("\t")
@@ -317,3 +324,18 @@ class _History:
 
     def bugfixes(self, path: str) -> int:
         return sum(1 for s in self._subjects(path, 365) if self.pattern.search(s))
+
+
+def imports_marker(language: str, imported: str, marker: str) -> bool:
+    """True when an import names a ``concurrency_imports`` marker or a module inside it.
+
+    TypeScript's ``node:`` scheme names the same built-in module as the bare name
+    (``node:worker_threads`` is ``worker_threads``), so it is dropped before matching.
+    """
+    if language == "typescript":
+        imported = imported.removeprefix("node:")
+    return (
+        imported == marker
+        or imported.startswith((marker + "/", marker + "::"))
+        or imported.strip('<>"') == marker.strip("<>")
+    )

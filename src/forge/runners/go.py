@@ -30,6 +30,19 @@ def _module_root(root: Path, path: str) -> Path | None:
         current = current.parent
 
 
+def ignored_by_go(root: Path, path: str) -> bool:
+    """Whether the go tool leaves this file out of every package (``go help packages``):
+    it sits under a directory named ``testdata``, or its name or a directory between it and
+    its module root starts with ``.`` or ``_``. Such files are fixtures and scratch code that
+    ``go build``, ``go vet`` and ``go fmt`` never see, so the checks don't see them either."""
+    parts = path.split("/")
+    if "testdata" in parts[:-1]:
+        return True
+    module = _module_root(root, path)
+    inside = (root / path).relative_to(module).parts if module is not None else tuple(parts)
+    return any(part.startswith((".", "_")) for part in inside)
+
+
 class GoRunner:
     language = "go"
 
@@ -39,6 +52,7 @@ class GoRunner:
     ) -> RunResult:  # fmt: skip
         result = RunResult()
         result.checks_not_supported = sorted(set(standards.checks) - _SUPPORTED)
+        files = [f for f in files if not ignored_by_go(root, f)]
         if not files:
             return result
         go = which("go")
@@ -104,25 +118,47 @@ class GoRunner:
         extra: dict[str, str], result: RunResult,
     ) -> None:  # fmt: skip
         proc = run([go, "vet", "-json", *pkgs], module, work, extra)
+        text = proc.stderr + proc.stdout
+        findings = _vet_findings(text, root)
+        # Vet exits non-zero when it reports a problem or is invoked wrongly. A non-zero exit
+        # with no diagnostics and no error in the package's own code (which the type check
+        # reports) is vet itself failing: a bad flag, go.mod or toolchain. That isn't "clean".
+        if proc.returncode != 0 and not findings and not _package_errors(text):
+            why = text.strip()[:500] or f"go vet exited {proc.returncode}"
+            earlier = result.checks_failed_to_run.get("lint")
+            result.checks_failed_to_run["lint"] = f"{earlier}\n{why}"[:500] if earlier else why
+            return
         if "lint" not in result.checks_run:
             result.checks_run.append("lint")
-        text = proc.stderr + proc.stdout
-        for blob in re.findall(r"^\{.*?^\}", text, flags=re.M | re.S):
-            try:
-                data = json.loads(blob)
-            except json.JSONDecodeError:
-                continue
-            for analyzers in data.values():
-                for analyzer, diagnostics in analyzers.items():
-                    for diag in diagnostics if isinstance(diagnostics, list) else []:
-                        posn = str(diag.get("posn", ""))
-                        match = re.match(r"^(.*\.go):(\d+)", posn)
-                        if not match:
-                            continue
-                        path = rel(root, match[1])
-                        line = int(match[2])
-                        result.findings.append(
-                            Finding(kind="lint", tool="go-vet", code=analyzer, path=path,
-                                    line=line, message=str(diag.get("message", "")),
-                                    snippet=read_line(root, path, line))
-                        )  # fmt: skip
+        result.findings += findings
+
+
+def _package_errors(text: str) -> bool:
+    """Whether go vet's output names an error at a position in a .go file: code that
+    doesn't build or imports a module that can't be found, not a vet that couldn't start."""
+    return any(_POS.match(line.strip().removeprefix("vet: ")) for line in text.splitlines())
+
+
+def _vet_findings(text: str, root: Path) -> list[Finding]:
+    """The diagnostics in go vet's -json output."""
+    findings: list[Finding] = []
+    for blob in re.findall(r"^\{.*?^\}", text, flags=re.M | re.S):
+        try:
+            data = json.loads(blob)
+        except json.JSONDecodeError:
+            continue
+        for analyzers in data.values():
+            for analyzer, diagnostics in analyzers.items():
+                for diag in diagnostics if isinstance(diagnostics, list) else []:
+                    posn = str(diag.get("posn", ""))
+                    match = re.match(r"^(.*\.go):(\d+)", posn)
+                    if not match:
+                        continue
+                    path = rel(root, match[1])
+                    line = int(match[2])
+                    findings.append(
+                        Finding(kind="lint", tool="go-vet", code=analyzer, path=path,
+                                line=line, message=str(diag.get("message", "")),
+                                snippet=read_line(root, path, line))
+                    )  # fmt: skip
+    return findings

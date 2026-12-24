@@ -8,8 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import calibrate
-from forge.backtest import Row
+from forge import calibrate, proof
 
 
 def add_parsers(sub: Any) -> None:
@@ -17,18 +16,21 @@ def add_parsers(sub: Any) -> None:
         "calibrate", help="Fit dimensions on backtest rows and evaluate once on held-out PRs"
     )
     p.add_argument("rows", type=Path, nargs="+", help="backtest.jsonl files (any number of repos)")
-    p.add_argument("--budget", type=float, default=0.2, help="share of PRs sent to review")
+    p.add_argument("--budget", type=calibrate.budget_arg, default=0.2,
+                   help="share of PRs sent to review, e.g. 0.2")  # fmt: skip
     p.add_argument("--label", choices=["headline", "any"], default="headline",
                    help="headline: reverted or regression-linked; any: also SZZ")  # fmt: skip
-    p.add_argument("--min-positives", type=int, default=calibrate.MIN_POSITIVES)
+    p.add_argument("--min-positives", type=_min_positives, default=calibrate.MIN_POSITIVES,
+                   help="positive PRs the fit split needs before fitting (at least 1)")  # fmt: skip
     p.add_argument("--out", type=Path, default=Path("calibration"))
 
 
 def run(args: argparse.Namespace) -> int | None:
     if args.command != "calibrate":
         return None
-    rows = [Row.model_validate_json(line) for path in args.rows
-            for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]  # fmt: skip
+    # One row per (repo, PR), as `forge proof-report` reads them: a PR listed in two files
+    # (a rerun beside a partial shard, a file named twice) must not count twice.
+    rows = proof.load(args.rows)
     if not any(r.signals for r in rows):
         print("forge: these rows have no signal values; re-run forge backtest", file=sys.stderr)
         return 2
@@ -42,3 +44,18 @@ def run(args: argparse.Namespace) -> int | None:
     print(f"forge: {result.rows} PRs, {result.positives} positive; {state}; "
           f"report at {args.out / 'calibration.md'}", file=sys.stderr)  # fmt: skip
     return 0
+
+
+def _min_positives(text: str) -> int:
+    """``--min-positives`` for argparse: a whole number, at least 1.
+
+    0 or a negative would let the fit run on a split with no positive PRs and report a
+    "fitted" proposal with nothing behind it, so it is refused.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value

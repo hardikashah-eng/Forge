@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from forge import github
 
 _API = "https://api.github.com"
 FAILED = {"failure", "timed_out"}
+_CAP = 1000  # GitHub lists at most this many runs for a query filtered by branch or event
 
 
 def reduce_runs(runs: list[dict[str, Any]], workflow: str | None = None) -> dict[str, str]:
@@ -39,13 +41,62 @@ def fetch_github(token: str, repository: str, branch: str = "main", pages: int =
     """Push-triggered Actions runs on ``branch``, newest first, up to ``pages`` × 100."""
     runs: list[dict[str, Any]] = []
     for page in range(1, pages + 1):
-        url = (f"{_API}/repos/{repository}/actions/runs?branch={branch}&event=push"
-               f"&per_page=100&page={page}")  # fmt: skip
+        # urlencode: a branch may hold ``&``, ``#``, ``+`` or a space, which would otherwise
+        # change the query or make urllib reject the URL.
+        query = urlencode({"branch": branch, "event": "push", "per_page": 100, "page": page})
+        url = f"{_API}/repos/{repository}/actions/runs?{query}"
         batch = (github._request(token, "GET", url) or {}).get("workflow_runs") or []
         runs += batch
         if len(batch) < 100:
             break
-    return reduce_runs(runs, workflow)
+    return reduce_runs(runs + _older_runs(token, repository, branch, pages, runs), workflow)
+
+
+def _older_runs(token: str, repository: str, branch: str, pages: int,
+                newer: list[dict[str, Any]]) -> list[dict[str, Any]]:  # fmt: skip
+    """Runs older than ``newer``, when ``fetch_github``'s listing stopped at GitHub's cap.
+
+    A listing filtered by branch or event returns at most 1,000 runs; past that GitHub answers
+    an empty page, which ``fetch_github`` takes as the end. From there, each window asks for
+    runs created at or before the oldest one read so far (at or before, so runs in that same
+    second aren't lost; repeats are dropped by run id), within what's left of ``pages`` after
+    the 11 pages already read. It stops at a short page, when the pages run out, or when a full
+    window can't get past the second it started from."""
+    oldest = _oldest(newer)
+    if len(newer) != _CAP or not oldest:
+        return []
+    pages -= min(pages, _CAP // 100 + 1)
+    seen = {run.get("id") for run in newer}
+    out: list[dict[str, Any]] = []
+    while pages > 0:
+        window, short = _window(token, repository, branch, oldest, min(pages, _CAP // 100))
+        pages = 0 if short else pages - _CAP // 100
+        out += [run for run in window if run.get("id") not in seen]
+        seen.update(run.get("id") for run in window)
+        start, oldest = oldest, _oldest(window)
+        if oldest == start:
+            break
+    return out
+
+
+def _window(token: str, repository: str, branch: str, oldest: str,
+            pages: int) -> tuple[list[dict[str, Any]], bool]:  # fmt: skip
+    """Up to ``pages`` pages of push runs created at or before ``oldest``; True if one was short."""
+    runs: list[dict[str, Any]] = []
+    for page in range(1, pages + 1):
+        query = urlencode({"branch": branch, "event": "push", "created": f"<={oldest}",
+                           "per_page": 100, "page": page})  # fmt: skip
+        batch = (github._request(token, "GET", f"{_API}/repos/{repository}/actions/runs?{query}")
+                 or {}).get("workflow_runs") or []  # fmt: skip
+        runs += batch
+        if len(batch) < 100:
+            return runs, True
+    return runs, False
+
+
+def _oldest(runs: list[dict[str, Any]]) -> str:
+    """The earliest ``created_at`` (GitHub's ISO-8601 UTC strings sort as times); "" if none."""
+    return min((str(run["created_at"]) for run in runs if run.get("created_at")), default="")
 
 
 def save(results: dict[str, str], path: Path) -> None:

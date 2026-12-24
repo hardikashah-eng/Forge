@@ -6,7 +6,9 @@ variables (``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``). The proxy forwards each
 unchanged, streams the answer back, and reads the ``usage`` the provider returns, in JSON
 or server-sent events, for the Anthropic Messages API and OpenAI's Chat Completions and
 Responses APIs. Once a case's token or request cap is reached it answers 429, so the cap
-holds even if the agent ignores it.
+holds even if the agent ignores it. If the provider can't be reached (DNS failure, connection
+refused, connection dropped before an answer) it answers 502 with the reason, and the call
+doesn't count against the request cap, because it never reached a model.
 
 Cost is tokens × a **pinned, dated price table** that the user supplies (``--pricing``,
 see ``pricing/README.md``). Forge ships no prices, because they change; without a table,
@@ -15,18 +17,20 @@ cost is reported as not priced rather than guessed.
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
 _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -101,6 +105,11 @@ class Meter:
             self.requests += 1
             return None
 
+    def release(self) -> None:
+        """Uncount a request that ``admit`` let through but that never reached a model."""
+        with self._lock:
+            self.requests = max(0, self.requests - 1)
+
     def record(self, model: str | None, counts: dict[str, int]) -> None:
         with self._lock:
             tokens = self.models.setdefault(model or "unknown", Tokens())
@@ -127,30 +136,23 @@ class _Handler(BaseHTTPRequestHandler):
         if upstream is None:
             self.send_error(404, f"unknown route /{prefix}; use /anthropic or /openai")
             return
-        refusal = self.server.meter.admit()
-        if refusal:
-            error = {"type": "rate_limit_error", "message": refusal}
-            body = json.dumps({"type": "error", "error": error}).encode()
-            self.send_response(429)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        length = int(self.headers.get("content-length") or 0)
-        data = self.rfile.read(length) if length else None
-        headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         target = f"{upstream.rstrip('/')}/{rest}"
         if not target.startswith(("https://", "http://")):
             self.send_error(502, "upstream must be http(s)")
             return
+        refusal = self.server.meter.admit()
+        if refusal:
+            self._error(429, "rate_limit_error", refusal)
+            return
+        length = int(self.headers.get("content-length") or 0)
+        data = self.rfile.read(length) if length else None
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         request = urllib.request.Request(  # noqa: S310 - scheme checked above
             target, data=data, headers=headers, method=self.command
         )
-        try:
-            response = urllib.request.urlopen(request, timeout=600)  # noqa: S310 - checked above
-        except urllib.error.HTTPError as err:
-            response = err
+        response = self._open(request, upstream)
+        if response is None:
+            return
         with response:
             self.send_response(response.status)
             for key, value in response.headers.items():
@@ -159,6 +161,29 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("connection", "close")
             self.end_headers()
             self._relay(response)
+
+    def _open(self, request: urllib.request.Request, upstream: str) -> Any:
+        """The provider's answer, or None once a 502 has said it couldn't be reached."""
+        try:
+            return urllib.request.urlopen(request, timeout=600)  # noqa: S310 - scheme checked
+        except urllib.error.HTTPError as err:
+            return err  # the provider answered with an error: relay it as it is
+        except (OSError, http.client.HTTPException) as err:
+            # No answer at all (DNS, refused, reset, timeout): nothing reached a model.
+            self.server.meter.release()
+            reason = err.reason if isinstance(err, urllib.error.URLError) else err
+            message = f"forge: upstream {upstream} unreachable: {reason or type(err).__name__}"
+            self._error(502, "api_error", message)
+            return None
+
+    def _error(self, status: int, kind: str, message: str) -> None:
+        """Answer with an error body both Anthropic and OpenAI clients can read."""
+        body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _relay(self, response: Any) -> None:
         streaming = "text/event-stream" in (response.headers.get("content-type") or "")
@@ -225,12 +250,16 @@ def proxy(meter: Meter, upstreams: dict[str, str] | None = None) -> Iterator[dic
 
 
 class Price(BaseModel):
-    """USD per million tokens."""
+    """USD per million tokens.
+
+    A cache price the table leaves out is unknown, not free: cache tokens it would have
+    priced make the cost partial, like a model with no price. Write ``0`` for free.
+    """
 
     input: float
     output: float
-    cache_read: float = 0.0
-    cache_write: float = 0.0
+    cache_read: float | None = None
+    cache_write: float | None = None
 
 
 class Pricing(BaseModel):
@@ -238,6 +267,15 @@ class Pricing(BaseModel):
     currency: str = "USD"
     models: dict[str, Price]  # model id, or a prefix of one
     runner_per_minute: float = 0.0  # compute cost of the sandbox
+
+    @field_validator("as_of", mode="before")
+    @classmethod
+    def _iso_date(cls, value: Any) -> Any:
+        # YAML reads an unquoted ``as_of: 2026-12-18`` as a date, not a string: keep it,
+        # in ISO form, so the table doesn't have to quote it.
+        if isinstance(value, date):
+            return value.isoformat()
+        return value
 
     def price_for(self, model: str) -> Price | None:
         matches = [k for k in self.models if model == k or model.startswith(k)]
@@ -267,6 +305,23 @@ class Effort(BaseModel):
         return sum(t.total for t in self.tokens.values())
 
 
+_CACHE_NAMES = {"cache_read": "cache reads", "cache_write": "cache writes"}
+
+
+def _model_cost(tokens: Tokens, price: Price) -> tuple[float, list[str]]:
+    """USD for one model's tokens, and the token kinds it used that have no price."""
+    cost = 0.0
+    missing: list[str] = []
+    for field in _FIELDS:
+        count, rate = getattr(tokens, field), getattr(price, field)
+        if rate is None:
+            if count:
+                missing.append(field)
+            continue
+        cost += count * rate / 1_000_000
+    return cost, missing
+
+
 def effort(meter: Meter, seconds: float, commits: int, pricing: Pricing | None) -> Effort:
     out = Effort(tokens=dict(meter.models), requests=meter.requests,
                  refused_requests=meter.refused, seconds=round(seconds, 1),
@@ -280,7 +335,9 @@ def effort(meter: Meter, seconds: float, commits: int, pricing: Pricing | None) 
         if price is None:
             unknown.append(model)
             continue
-        cost += sum(getattr(tokens, f) * getattr(price, f) for f in _FIELDS) / 1_000_000
+        priced, missing = _model_cost(tokens, price)
+        cost += priced
+        unknown += [f"{model} {_CACHE_NAMES[f]}" for f in missing]
     out.cost_usd = round(cost, 4)
     out.pricing_as_of = pricing.as_of
     out.cost_note = f"partial: no price for {', '.join(unknown)}" if unknown else "priced"

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from forge import (
     integrity,
     mcp_tools,
     meter,
+    outpath,
     qualify,
     report,
     rulecheck,
@@ -39,9 +42,10 @@ from forge import spec as spec_mod
 from forge import standards as std_mod
 from forge.context import open_context
 from forge.dimensions import registry
+from forge.mcp_errors import ForgeServer
 from forge.runners import get_runner
 
-server: MCPServer = MCPServer(
+server: MCPServer = ForgeServer(
     "forge",
     instructions=(
         "Forge scores pull requests deterministically, the same for every agent. "
@@ -134,7 +138,7 @@ def check_tests(repo_path: str, base: str, head: str = "HEAD") -> dict[str, Any]
     trailers = gitutil.run_git(
         repo,
         "log",
-        "--format=%(trailers:key=Forge-Test-Change,valueonly,separator=%x00)%x1e",
+        "--format=%(trailers:key=Forge-Test-Change,valueonly,unfold,separator=%x00)%x1e",
         f"{base_sha}..{head_sha}",
     )
     declared = [v.strip() for c in trailers.split("\x1e") for v in c.split("\x00") if v.strip()]
@@ -146,6 +150,28 @@ def check_tests(repo_path: str, base: str, head: str = "HEAD") -> dict[str, Any]
         "declared": declared,
         "ok": not weakened and not bypassed,
     }
+
+
+@contextmanager
+def _env_for_call(name: str, value: str | None) -> Iterator[None]:
+    """Set ``name`` for one tool call, then put back what the server started with.
+
+    The server is long-lived: a value left behind by one call would feed every later
+    call, so a different repo or PR would be scored with another call's evidence.
+    ``None`` leaves the variable as it is.
+    """
+    if value is None:
+        yield
+        return
+    before = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = before
 
 
 @server.tool()
@@ -161,22 +187,23 @@ def score_pr(
 ) -> dict[str, Any]:
     """Score every scorecard dimension for a change and apply the gates.
 
-    ``sarif_paths``: trusted scanner reports (SARIF) for the Security dimension.
+    ``sarif_paths``: trusted scanner reports (SARIF) for the Security dimension, for this
+    call only; omitted, Security reads the server's own ``FORGE_SARIF``, if any.
     Returns the scorecard (each dimension's score, gate, signals and items, plus one
     fingerprint) and the Markdown that Forge posts on the PR. The result is the same for
     every agent that asks.
     """
-    if sarif_paths is not None:
-        os.environ["FORGE_SARIF"] = os.pathsep.join(sarif_paths)
-    card = scorecard.score(
-        Path(repo_path),
-        base,
-        head,
-        policy_ref=policy_ref,
-        only=only,
-        allow_exec=allow_exec,
-        test_evidence=_load_evidence(test_evidence_path),
-    )
+    sarif = None if sarif_paths is None else os.pathsep.join(sarif_paths)
+    with _env_for_call("FORGE_SARIF", sarif):
+        card = scorecard.score(
+            Path(repo_path),
+            base,
+            head,
+            policy_ref=policy_ref,
+            only=only,
+            allow_exec=allow_exec,
+            test_evidence=_load_evidence(test_evidence_path),
+        )
     return {"scorecard": card.model_dump(mode="json"), "markdown": report.scorecard_markdown(card)}
 
 
@@ -189,10 +216,11 @@ def explain_score(
     policy_ref: str | None = None,
     include_formula: bool = False,
     allow_exec: bool = False,
+    test_evidence_path: str | None = None,  # as given to score_pr, for the same Compliance
 ) -> dict[str, Any]:
     """Explain one dimension's score: each signal's measured value, its good and bad
     anchors, weight, normalized value and the points it moved, plus the items behind it
-    and the locked spec that defines the formula."""
+    and the locked spec (or the custom dimension's file) that defines the formula."""
     card = scorecard.score(
         Path(repo_path),
         base,
@@ -200,6 +228,7 @@ def explain_score(
         policy_ref=policy_ref,
         only=[dimension],
         allow_exec=allow_exec,
+        test_evidence=_load_evidence(test_evidence_path),
     )
     result = card.dimension(dimension)
     if result is None:
@@ -209,7 +238,7 @@ def explain_score(
         "markdown": report.explain_markdown(result, heading="##"),
     }
     if include_formula and result.spec_path:
-        out["formula"] = spec_mod.read_bytes(result.spec_path).decode("utf-8")
+        out["formula"] = scorecard.definition(Path(repo_path), card.policy_revision, result)
     return out
 
 
@@ -230,8 +259,9 @@ def run_tests(
 
     This runs the repo's code on this machine, without the gate's sandbox user, so the
     gate treats these results as untrusted; use them to find failures early. Returns a
-    summary per language and, with ``out_path``, writes the evidence file that
-    check_compliance and score_pr accept as ``test_evidence_path``.
+    summary per language and, with ``out_path`` (relative paths are taken from the
+    repo), writes the evidence file that check_compliance and score_pr accept as
+    ``test_evidence_path``; ``evidence_path`` is where it went, as an absolute path.
     """
     with open_context(Path(repo_path), base, head) as ctx:
         changed = {ctx.language_of(p) for p in ctx.changed + ctx.deleted}
@@ -243,8 +273,9 @@ def run_tests(
         evidence = testrun.collect(
             ctx.base_tree, ctx.head_tree, picked, (ctx.compare_sha, ctx.head_sha, ctx.policy_sha)
         )
-    if out_path:
-        Path(out_path).write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    written = outpath.resolve(repo_path, out_path) if out_path else None
+    if written:
+        written.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
     summary = [
         {
             "language": r.language,
@@ -258,7 +289,8 @@ def run_tests(
         }
         for r in evidence.runs
     ]
-    return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": out_path}
+    evidence_path = str(written) if written else None
+    return {"fingerprint": evidence.fingerprint, "runs": summary, "evidence_path": evidence_path}
 
 
 @server.tool()
@@ -378,7 +410,10 @@ def list_standards(language: str | None = None, repo_path: str | None = None) ->
 
     With ``repo_path``, the repo's ``.forge/standards/<language>.yaml`` overrides apply.
     """
-    languages = [language] if language else std_mod.available_languages()
+    known = std_mod.available_languages()
+    if language and language not in known:
+        return {"error": f"{language!r} is not a known language; have {known}"}
+    languages = [language] if language else known
     out: dict[str, Any] = {}
     for lang in languages:
         loaded = std_mod.load(lang, Path(repo_path) if repo_path else None)

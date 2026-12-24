@@ -59,6 +59,7 @@ aggregate: min                   # across a multi-repo change set: min | max | s
 
 - **`weighted`**: signals are normalized between `good` and `bad` anchors and weighted, exactly as in [scoring.md](scoring.md).
 - **`penalty`**: start at 100 and subtract points for each finding, as Compliance does in [compliance.md](compliance.md). This suits rule-based regulations: one finding is one violation.
+  A signal costs its `points` (default 10) per violation. For `pattern` a violation is a matching line, for `file_present` a required file the PR didn't change, and for `requirement_ids` a changed unit with no requirement ID; a count (`diff_stats`, `history`, `profile_criticality`) costs `points` per unit counted. Each signal shows the points it cost.
 
 Both are deterministic, and both use the same fixed-point arithmetic and single rounding step as the built-ins.
 

@@ -12,11 +12,12 @@ from fractions import Fraction
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from forge import __version__, scorecard
+from forge import __version__, numstat, scorecard
 from forge import spec as spec_mod
 from forge.dimensions import Direction, round_half_up, threshold_gate, worst
+from forge.mdtable import cell
 from forge.policy import GateLevel
 from forge.scorecard import Scorecard
 
@@ -40,6 +41,16 @@ class Member(BaseModel):
 class Manifest(BaseModel):
     link: str
     members: list[Member]
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> Manifest:
+        """Each member's name keys its scores, reasons and linked-merge state, so a name
+        used twice would show one member's results as the other's."""
+        names = [m.name for m in self.members]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"member names must be unique; repeated: {', '.join(repeated)}")
+        return self
 
 
 class MemberResult(BaseModel):
@@ -80,15 +91,10 @@ def load_manifest(path: Path) -> Manifest:
 
 def _changed_lines(member: Member, card: Scorecard) -> int:
     out = subprocess.run(
-        ["git", "-C", str(member.repo), "diff", "--numstat", card.base, card.head],
+        ["git", "-C", str(member.repo), *numstat.diff_args(card.base, card.head, renames=True)],
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
-    total = 0
-    for row in out.splitlines():
-        added, removed, _ = row.split("\t", 2)
-        if added != "-":
-            total += int(added) + int(removed)
-    return total
+    return sum(change.lines for change in numstat.parse(out))
 
 
 def _aggregate(
@@ -142,15 +148,13 @@ def score_changeset(manifest: Manifest) -> Changeset:
     for dim_id in ids:
         present = [(r, d) for r in members for d in r.scorecard.dimensions if d.id == dim_id]
         sample = present[0][1]
-        dim_spec = spec_mod.load(sample.spec_path, sample.spec_sha256) if sample.spec_path else None
-        method = str(
-            (dim_spec.params.get("aggregate") if dim_spec else None)
-            or spec.params["default_method"]
-        )
+        first = present[0][0]
+        declared = scorecard.declared(first.member.repo, first.scorecard.policy_revision, sample)
+        method = str(declared.get("aggregate") or spec.params["default_method"])
         scored = [(r, d.score) for r, d in present if d.score is not None]
         max_c = {r.member.name: float(d.extra.get("max_criticality", 0.0)) for r, d in present}
         value = _aggregate(method, scored, max_c, spec.params)
-        gates = dict(dim_spec.params.get("gates", {})) if dim_spec else {}
+        gates = dict(declared.get("gates") or {})
         if all(d.extra.get("informational") for _, d in present):
             gates = {}  # every repo's policy demoted it, so the set's total can't gate either
         level, why = threshold_gate(value, sample.direction, gates)
@@ -166,6 +170,9 @@ def score_changeset(manifest: Manifest) -> Changeset:
         )
         if why:
             agg.reasons.append(f"change set {why}")
+        if len({d.spec_sha256 for _, d in present}) > 1:
+            agg.reasons.append(f"members define it differently; aggregated with "
+                               f"{first.member.name}'s definition")  # fmt: skip
         agg.reasons += [f"{r.member.name}: {d.gate}" for r, d in present if d.gate != "pass"]
         dimensions.append(agg)
 
@@ -199,7 +206,7 @@ def markdown(cs: Changeset) -> str:
         f"{len(names)} linked PRs are scored and gated **together**: none of them should "
         "merge unless the whole set passes.",
         "",
-        "| Dimension | Change set | How | " + " | ".join(names) + " | Gate |",
+        "| Dimension | Change set | How | " + " | ".join(cell(n) for n in names) + " | Gate |",
         "|---|---|---|" + "---|" * len(names) + "---|",
     ]
     for d in cs.dimensions:
@@ -223,7 +230,7 @@ def markdown(cs: Changeset) -> str:
             else m.member.repo.name
         )
         lines.append(
-            f"| {m.member.name} | {where} | {m.changed_lines} "
+            f"| {cell(m.member.name)} | {cell(where)} | {m.changed_lines} "
             f"| {labels[m.scorecard.gate]} `{m.scorecard.fingerprint[:12]}` |"
         )
     lines += [

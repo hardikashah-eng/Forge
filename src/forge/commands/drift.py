@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import drift, profiling
+from forge import drift, gitutil, profiling
 from forge.commands.profile import history_options
 
 OUT = Path(".forge/risk-profile.drift.yaml")
@@ -36,8 +36,12 @@ def _write(args: argparse.Namespace, result: drift.Drift) -> int:
         print("forge: won't write the live profile; a person saves it after review",
               file=sys.stderr)  # fmt: skip
         return 2
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(profiling.to_yaml(result.profile, drift.HEAD), encoding="utf-8")
+    try:  # a bad --out: one line and exit 2, not a traceback that reads as "drift" (exit 1)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(profiling.to_yaml(result.profile, drift.HEAD), encoding="utf-8")
+    except OSError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     print(f"forge: proposal written to {out}; review it before saving it as {drift.LIVE}",
           file=sys.stderr)  # fmt: skip
     return 0
@@ -47,7 +51,12 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge detect-drift``; None for other commands."""
     if args.command != "detect-drift":
         return None
-    result = drift.detect(args.repo, args.rev, args.window_days, args.depth, args.threshold,
+    try:  # else a typo'd --rev reads as "no reviewed profile" and sends people to draft one
+        commit = gitutil.resolve(args.repo, args.rev)  # an annotated tag: its commit
+    except gitutil.GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
+    result = drift.detect(args.repo, commit, args.window_days, args.depth, args.threshold,
                           args.since)  # fmt: skip
     if result is None:
         print(f"forge: no reviewed {drift.LIVE} at {args.rev}; run `forge propose-profile`",

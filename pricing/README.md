@@ -15,4 +15,4 @@ models:                          # USD per million tokens; a key may be a prefix
     cache_write: 0.0
 ```
 
-Name each table by the date it was checked and never edit one after it has been used: the report records `pricing_as_of`, so costs from different runs stay comparable. Models missing from the table are reported as `partial: no price for …`, never priced at zero.
+Name each table by the date it was checked and never edit one after it has been used: the report records `pricing_as_of`, so costs from different runs stay comparable. Models missing from the table are reported as `partial: no price for …`, never priced at zero. The same goes for a model's cache prices: if a run used cache reads or writes and the table leaves `cache_read` or `cache_write` out, the cost is `partial: no price for <model> cache reads` (or `cache writes`). Write `0.0` for a model whose cache really is free.

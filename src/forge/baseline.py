@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import re
+import statistics
 import subprocess
 import tempfile
 from collections import Counter
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from forge import compliance
+from forge import compliance, gitpaths
 
 _PR_NUMBER = re.compile(r"(?:#|pull request #)(\d+)")
 
@@ -59,16 +60,19 @@ def _clone(url: str, dest: Path, depth: int) -> Path:
 
 
 def _diff_size(repo: Path, base: str, head: str) -> tuple[int, int]:
-    files = lines = 0
-    for row in _git(repo, "diff", "--numstat", base, head).splitlines():
-        added, removed, _ = row.split("\t", 2)
-        files += 1
-        if added != "-":
-            lines += int(added) + int(removed)
-    return files, lines
+    from forge import numstat  # imported here to keep this fix out of the shared import block
+
+    changes = numstat.parse(_git(repo, *numstat.diff_args(base, head, renames=True)))
+    return len(changes), sum(c.lines for c in changes)
 
 
 _CODE = (".py",)
+
+
+def _changes_code(repo: Path, parent: str, sha: str) -> bool:
+    """Whether the commit changes a code file (``-z``: paths as on disk, not C-quoted)."""
+    changed = gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", parent, sha))
+    return any(path.endswith(_CODE) for path in changed)
 
 
 def score_project(url: str, count: int, runs: int, work: Path) -> list[PrResult]:
@@ -87,8 +91,7 @@ def score_project(url: str, count: int, runs: int, work: Path) -> list[PrResult]
             parent = _git(repo, "rev-parse", f"{sha}^1").strip()
         except subprocess.CalledProcessError:
             continue  # reached the shallow boundary
-        changed = _git(repo, "diff", "--name-only", parent, sha).splitlines()
-        if not any(path.endswith(_CODE) for path in changed):
+        if not _changes_code(repo, parent, sha):
             continue
         verdicts = [compliance.check(repo, parent, sha, use_merge_base=False) for _ in range(runs)]
         first = verdicts[0]
@@ -170,15 +173,15 @@ def write_report(results: list[PrResult], runs: int, out: Path) -> Path:
     ]
     for project in sorted({r.project for r in results}):
         rows = [r for r in results if r.project == project]
-        scored = sorted(r.score for r in rows if r.score is not None)
-        median = scored[len(scored) // 2] if scored else None
+        scored = [r.score for r in rows if r.score is not None]
+        median = statistics.median(scored) if scored else None
         pairs = [(r.score, r.lines_changed) for r in rows if r.score is not None]
         rho = _spearman([float(s) for s, _ in pairs], [float(n) for _, n in pairs])
         gates = Counter(r.gate for r in rows)
         lines.append(
             f"| {project} | {len(rows)} | {sum(r.reproducible for r in rows)}/{len(rows)} "
             f"| {gates['pass']} | {gates['review']} | {gates['block']} "
-            f"| {'—' if median is None else median} "
+            f"| {'—' if median is None else f'{median:g}'} "
             f"| {'—' if rho is None else f'{rho:+.2f}'} |"
         )
     lines += [

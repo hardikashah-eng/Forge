@@ -437,6 +437,72 @@ def _eslint_glob(pattern: str) -> str:
     return pattern if "/" in pattern else f"**/{pattern}"
 
 
+MAX_BRACE_PATTERNS = 256  # a ``files`` entry that expands to more is refused as malformed
+MAX_BRACES = 64  # and one with more braces than this (each nests the expansion a level)
+
+
+def _brace_group(pattern: str, start: int) -> tuple[int, list[str]] | None:
+    """The ``{...}`` group opening at ``start``: (index of its ``}``, its top-level
+    alternatives), or None when it doesn't close or has no top-level comma (then minimatch
+    reads the brace as a plain character)."""
+    parts: list[str] = []
+    depth, cut, i = 0, start + 1, start
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                parts.append(pattern[cut:i])
+                return (i, parts) if len(parts) > 1 else None
+        elif ch == "," and depth == 1:
+            parts.append(pattern[cut:i])
+            cut = i + 1
+        i += 1
+    return None
+
+
+def _first_group(pattern: str) -> tuple[int, int, list[str]] | None:
+    """The first expandable ``{...}`` group: (start, end, alternatives), or None."""
+    i = 0
+    while i < len(pattern):
+        if pattern[i] == "\\":
+            i += 2
+            continue
+        if pattern[i] == "{" and (group := _brace_group(pattern, i)) is not None:
+            return i, *group
+        i += 1
+    return None
+
+
+def _expand_braces(pattern: str) -> list[str]:
+    """``{a,b}`` alternatives expanded, nested ones too, as minimatch does before it matches
+    (``*.{ts,tsx}`` is ``*.ts`` and ``*.tsx``). Forge's globs have no braces, so without
+    this such a pattern would match nothing. Ranges (``{1..3}``) are kept as written."""
+    found = _first_group(pattern)
+    if found is None:
+        return [pattern]
+    start, end, alternatives = found
+    head, tail = pattern[:start], pattern[end + 1 :]
+    out: list[str] = []
+    for alternative in alternatives:
+        out += [head + rest for rest in _expand_braces(alternative + tail)]
+        if len(out) > MAX_BRACE_PATTERNS:
+            raise Malformed(f"{pattern[:60]!r} expands to over {MAX_BRACE_PATTERNS} patterns")
+    return list(dict.fromkeys(out))
+
+
+def _eslint_globs(pattern: str) -> list[str]:
+    """An eslintrc ``overrides`` pattern as the Forge globs that match what it matches."""
+    if pattern.count("{") > MAX_BRACES:
+        raise Malformed(f"{pattern[:60]!r} has over {MAX_BRACES} braces")
+    return list(dict.fromkeys(_eslint_glob(p) for p in _expand_braces(pattern)))
+
+
 def _eslint(texts: dict[str, str], out: LintConfigs) -> None:
     flat = [n for n in ESLINT_FLAT if n in texts]
     for name in flat:
@@ -513,7 +579,8 @@ def _eslint_settings(name: str, prefix: str, config: dict[str, Any], out: LintCo
     for i, override in enumerate(overrides):
         override = _table(override, f"{prefix}overrides[{i}]")
         for pattern in _strings(override.get("files"), f"{prefix}overrides[{i}].files"):
-            rules(f"{prefix}overrides[{i}].rules", override.get("rules"), _eslint_glob(pattern))
+            for glob in _eslint_globs(pattern):
+                rules(f"{prefix}overrides[{i}].rules", override.get("rules"), glob)
 
 
 # --- golangci-lint ------------------------------------------------------------------
@@ -709,7 +776,8 @@ def _clang_tidy_settings(name: str, data: dict[str, Any], out: LintConfigs) -> N
             pairs.append((str(item.get("key", "")), item.get("value")))
     else:
         pairs = [(str(k), v) for k, v in _table(options, "CheckOptions").items()]
-    for key, value in sorted(pairs):
+    # by key alone: a key listed twice may carry values that don't compare (25 and '30')
+    for key, value in sorted(pairs, key=lambda pair: pair[0]):
         kind: Kind = "native"
         if "cognitive-complexity" in key:
             kind = "complexity"

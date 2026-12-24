@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import posixpath
 import re
 import tomllib
 import xml.etree.ElementTree as ET  # noqa: S405 - parsing a report from the trusted CI job
@@ -16,6 +17,9 @@ from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, 
 from forge.spec import Spec
 
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+# A bare URL or VCS link (https://…, git+ssh://…, file:///…) names no package; a name that
+# merely starts with "http" (httpx, httplib2) is a package.
+_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 def _normalize(name: str) -> str:
@@ -26,7 +30,7 @@ def _names(requirements: list[str]) -> set[str]:
     found: set[str] = set()
     for line in requirements:
         line = line.split("#", 1)[0].strip()
-        if not line or line.startswith(("-", "git+", "http")):
+        if not line or line.startswith(("-", "git+")) or _URL.match(line):
             continue
         match = _REQ_NAME.match(line)
         if match:
@@ -49,6 +53,8 @@ def _dependencies(tree: Path) -> set[str]:
         for group in data.get("dependency-groups", {}).values():
             found |= _names([g for g in group if isinstance(g, str)])
     for req in sorted(tree.glob("requirements*.txt")):
+        if not req.is_file():  # a directory or dangling link with the name declares nothing
+            continue
         found |= _names(req.read_text(encoding="utf-8", errors="replace").splitlines())
     return found
 
@@ -62,8 +68,10 @@ def _other_dependencies(tree: Path) -> set[str]:
     found: set[str] = set()
     for path in sorted(tree.rglob("*")):
         rel = path.relative_to(tree).as_posix()
-        if path.name not in _MANIFESTS or any(
-            part in ("node_modules", "vendor", "target", ".git") for part in rel.split("/")
+        if (
+            path.name not in _MANIFESTS
+            or any(part in ("node_modules", "vendor", "target", ".git") for part in rel.split("/"))
+            or not path.is_file()  # a directory or dangling link with a manifest's name
         ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -107,7 +115,8 @@ def _cargo_dependencies(text: str) -> set[str]:
         return set()
     sections = [data.get(k, {}) for k in ("dependencies", "dev-dependencies",
                                           "build-dependencies")]  # fmt: skip
-    for target in data.get("target", {}).values():
+    targets = data.get("target", {})
+    for target in targets.values() if isinstance(targets, dict) else []:
         if isinstance(target, dict):
             sections += [target.get("dependencies", {})]
     workspace = data.get("workspace", {})
@@ -124,8 +133,12 @@ def _npm_dependencies(text: str) -> set[str]:
         data = json.loads(text)
     except ValueError:
         return set()
+    if not isinstance(data, dict):  # a JSON array, string or null: declares nothing
+        return set()
     keys = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
-    return {"npm:" + name for key in keys for name in (data.get(key) or {})}
+    sections = [data.get(key) for key in keys]
+    return {"npm:" + name for section in sections if isinstance(section, dict)
+            for name in section}  # fmt: skip
 
 
 def _vcpkg_dependencies(text: str) -> set[str]:
@@ -135,8 +148,9 @@ def _vcpkg_dependencies(text: str) -> set[str]:
         data = json.loads(text)
     except ValueError:
         return set()
+    deps = data.get("dependencies") if isinstance(data, dict) else None
     out = set()
-    for dep in data.get("dependencies", []):
+    for dep in deps if isinstance(deps, list) else []:
         name = dep if isinstance(dep, str) else dep.get("name") if isinstance(dep, dict) else None
         if name:
             out.add("vcpkg:" + str(name))
@@ -156,20 +170,92 @@ def _conan_requires(text: str) -> set[str]:
     return found
 
 
-def _coverage(report: Path) -> dict[str, dict[int, int]]:
-    """filename -> {line: hits} from a Cobertura XML report."""
+def _inside(tree: Path, rel: str, *, dir_: bool) -> bool:
+    """Whether ``rel`` names a directory (or file) of the tree, never a path outside it."""
+    if rel.startswith("/") or ".." in rel.split("/"):
+        return False
+    return (tree / rel).is_dir() if dir_ else (tree / rel).is_file()
+
+
+def _source_dirs(sources: list[str], tree: Path) -> list[str] | None:
+    """Each ``<source>`` as a directory of the head tree, or None when they can't be placed.
+
+    The CI checkout's root is the one ancestor shared by every source under which the
+    source's remaining path is a directory of the tree.
+    """
+    common: set[str] | None = None
+    for source in sources:
+        parts = source.replace("\\", "/").rstrip("/").split("/")
+        roots = {
+            "/".join(parts[:i]) for i in range(len(parts) + 1)
+            if _inside(tree, "/".join(parts[i:]), dir_=True)
+        }  # fmt: skip
+        common = roots if common is None else common & roots
+    if not common or len(common) != 1:
+        return None
+    root = next(iter(common))
+    return [s.replace("\\", "/").rstrip("/")[len(root) :].strip("/") for s in sources]
+
+
+def _keys(
+    filename: str, sources: list[str], dirs: list[str] | None, tree: Path | None
+) -> list[str]:
+    """The keys a report name is filed under.
+
+    Without placing (one source, no tree, or sources Forge can't place) that's the name
+    and the name under each source, as always. With several placed sources, a name found
+    in the head tree under exactly one of them is keyed by that file's path alone; a name
+    found under more than one gets no key, because a ``<class>`` doesn't say which source
+    it's from. A name found under none keeps its usual keys.
+    """
+    usual = [filename, *(f"{s}/{filename}" for s in sources)]
+    if dirs is None or tree is None:
+        return usual
+    found = {posixpath.normpath(f"{d}/{filename}".lstrip("/")) for d in dirs}
+    found = {p for p in found if _inside(tree, p, dir_=False)}
+    if len(found) == 1:
+        return [found.pop()]
+    return [] if found else usual
+
+
+def _coverage(report: Path, tree: Path | None = None) -> dict[str, dict[int, int]]:
+    """filename -> {line: hits} from a Cobertura XML report. Given the head tree, names in
+    a report with several sources are placed against it (see ``_keys``)."""
     root = ET.parse(report).getroot()  # noqa: S314 - trusted CI artifact
     sources = [s.text.strip().rstrip("/") for s in root.iter("source") if s.text]
-    lines: dict[str, dict[int, int]] = {}
+    by_name: dict[str, dict[int, int]] = {}
     for cls in root.iter("class"):
-        filename = cls.get("filename", "")
         hits = {
             int(line.get("number", "0")): int(line.get("hits", "0")) for line in cls.iter("line")
         }
-        for prefix in ["", *sources]:
-            key = f"{prefix}/{filename}" if prefix else filename
+        by_name.setdefault(cls.get("filename", ""), {}).update(hits)
+    dirs = _source_dirs(sources, tree) if tree is not None and len(sources) > 1 else None
+    lines: dict[str, dict[int, int]] = {}
+    for filename, hits in by_name.items():
+        for key in _keys(filename, sources, dirs, tree):
             lines.setdefault(key, {}).update(hits)
     return lines
+
+
+def _hits_for(lines: dict[str, dict[int, int]], path: str) -> dict[int, int] | None:
+    """The report entry for a changed file: the one sharing the most trailing path parts.
+
+    A report rooted at the package names ``src/pkg/sub/geo.py`` as ``sub/geo.py``, and
+    ``src/pkg/geo.py`` as ``geo.py``; both are suffixes of the first path, so the longer
+    one wins. Ties go to an exact match, then to the first entry in report order.
+    """
+    best: tuple[int, bool] | None = None
+    found: dict[int, int] | None = None
+    for key, hits in lines.items():
+        if key == path or key.endswith("/" + path):
+            rank = (path.count("/") + 1, key == path)
+        elif path.endswith("/" + key):
+            rank = (key.count("/") + 1, False)
+        else:
+            continue
+        if best is None or rank > best:
+            best, found = rank, hits
+    return found
 
 
 class Maintainability(Dimension):
@@ -238,10 +324,7 @@ class Maintainability(Dimension):
             if head is None:
                 continue
             base = _langs.module(ctx, "base", path)
-            old = base.public() if base else {}
-            for name, func in head.public().items():
-                if name in old or head.in_test(func):
-                    continue
+            for name, func in _langs.new_public(base, head).items():
                 total += 1
                 if func.has_doc:
                     documented += 1
@@ -262,11 +345,10 @@ class Maintainability(Dimension):
             return None, "no coverage report"
         report = Path(location)
         result.extra["coverage_report_sha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
-        lines = _coverage(report)
+        lines = _coverage(report, ctx.head_tree)
         executable = covered = 0
         for path in prod:
-            hits = next((v for k, v in lines.items() if k == path or k.endswith("/" + path)
-                         or path.endswith("/" + k)), None)  # fmt: skip
+            hits = _hits_for(lines, path)
             if hits is None:
                 continue
             for line in sorted(ctx.line_changes(path)[0]):

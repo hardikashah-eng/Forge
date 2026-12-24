@@ -47,15 +47,34 @@ def _request(auth: str, method: str, url: str, body: dict[str, Any] | None = Non
                              "the Bitbucket API")  # fmt: skip
 
 
-def _paged(auth: str, url: str) -> list[dict[str, Any]]:
+class PageLimitError(ValueError):
+    """A Bitbucket list had more pages than Forge reads; don't act on the part that was read.
+
+    A ``ValueError``, so ``forge post-bitbucket`` skips the comment with a message (as it
+    does for other bad API data) and still sets the build status.
+    """
+
+
+def _paged(auth: str, url: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Every item of a Bitbucket list, following its ``next`` links for up to ``limit`` pages.
+
+    If the last page read still has a ``next`` link, the list is longer than Forge reads:
+    this raises ``PageLimitError`` rather than return the first ``limit`` pages, because a
+    caller looking for its own comment would take a list cut short as one without it.
+    """
     items: list[dict[str, Any]] = []
     next_url: str | None = url
-    for _ in range(50):
+    for _ in range(limit):
         if not next_url:
-            break
+            return items
         page = _request(auth, "GET", next_url)
         items += page.get("values", [])
         next_url = page.get("next")
+    if next_url:
+        raise PageLimitError(
+            f"{url} has more than {limit} pages ({len(items)} items read) and Forge reads "
+            f"only the first {limit}, so it won't act on part of the list"
+        )
     return items
 
 
@@ -66,12 +85,22 @@ def to_bitbucket_markdown(markdown: str) -> str:
     return re.sub(r"<!--.*?-->\n?", "", text, flags=re.S)
 
 
+def is_forge_comment(comment: dict[str, Any]) -> bool:
+    """Forge's own scorecard comment: top level (not a reply or an inline comment), not
+    deleted, and starting with the marker, which Forge always writes first. A reply that
+    quotes the scorecard keeps the marker further down, and is someone else's comment."""
+    if comment.get("parent") or comment.get("inline") or comment.get("deleted"):
+        return False
+    raw = str((comment.get("content") or {}).get("raw") or "")
+    return raw.lstrip().startswith(MARKER)
+
+
 def upsert_pr_comment(auth: str, repository: str, pr: int, markdown: str) -> str:
     """Create or update Forge's comment on ``workspace/repo`` PR ``pr``; returns its URL."""
     base = f"{API}/repositories/{repository}/pullrequests/{pr}/comments"
     body = {"content": {"raw": f"{MARKER}\n{to_bitbucket_markdown(markdown)}"}}
     for comment in _paged(auth, f"{base}?pagelen=100"):
-        if MARKER in str((comment.get("content") or {}).get("raw", "")):
+        if is_forge_comment(comment):
             updated = _request(auth, "PUT", f"{base}/{comment['id']}", body)
             return str(((updated or {}).get("links") or {}).get("html", {}).get("href", ""))
     created = _request(auth, "POST", base, body)
@@ -117,10 +146,28 @@ def approvals_since(pr: dict[str, Any], commit_date: str) -> list[str]:
     return sorted(names)
 
 
+def points_at(pr: dict[str, Any], sha: str) -> bool:
+    """Whether the pull request's source branch is still at ``sha``.
+
+    Bitbucket gives the source commit as a 12-character hash, and ``sha`` may be short
+    too, so one must start with the other; under 7 characters, or missing, never matches.
+    """
+    source = pr.get("source")
+    commit = source.get("commit") if isinstance(source, dict) else None
+    head = str(commit.get("hash") or "") if isinstance(commit, dict) else ""
+    head, sha = head.lower(), sha.lower()
+    if min(len(head), len(sha)) < 7:
+        return False
+    return head.startswith(sha) or sha.startswith(head)
+
+
 def review_status(auth: str, repository: str, pr: int, sha: str,
                   min_approvals: int = 1) -> tuple[str, str]:  # fmt: skip
-    """A REVIEW verdict stays in progress until enough people approve after the head commit."""
+    """A REVIEW verdict stays in progress until enough people approve after the head commit,
+    and only while the pull request still points at the scored commit."""
     data = _request(auth, "GET", f"{API}/repositories/{repository}/pullrequests/{pr}")
+    if not points_at(data, sha):
+        return "pending", f"Forge: REVIEW scored {sha[:7]}, but the PR has moved on"
     commit = _request(auth, "GET", f"{API}/repositories/{repository}/commit/{sha}")
     approvers = approvals_since(data, str(commit.get("date")))
     if len(approvers) >= min_approvals:

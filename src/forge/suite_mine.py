@@ -74,15 +74,59 @@ def sandbox_runner(sandbox: Sandbox, home: Path) -> Runner:
     return run
 
 
+class ReviewedFileError(ValueError):
+    """A ``--reviewed`` file that can't be read, naming the file and, for a bad row, its line."""
+
+
 def load_reviewed(path: Path) -> set[str]:
     """PR numbers with at least one human review comment, one JSON object per line
-    (``{"pr": 123}`` or ``{"pr": "#123"}``), e.g. exported from the platform's API."""
+    (``{"pr": 123}`` or ``{"pr": "#123"}``), e.g. exported from the platform's API.
+
+    Raises ``ReviewedFileError`` naming the file (and the line, for a row that isn't a JSON
+    object with a ``pr`` number), rather than skipping it: a dropped row would silently turn
+    a reviewed PR into a "no human review comment" rejection."""
     reviewed: set[str] = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for number, line in enumerate(_read_reviewed(path).splitlines(), start=1):
         if line.strip():
-            value = str(json.loads(line)["pr"]).lstrip("#")
-            reviewed.add(f"#{value}")
+            reviewed.add(f"#{_reviewed_row(path, number, line)}")
     return reviewed
+
+
+def _read_reviewed(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReviewedFileError(f"{path}: cannot read the reviewed-PR list: {exc}") from exc
+
+
+def _reviewed_row(path: Path, number: int, line: str) -> str:
+    """The PR number's digits from one row of the ``--reviewed`` file."""
+    try:
+        row = json.loads(line)
+    except ValueError as exc:  # json.JSONDecodeError
+        raise ReviewedFileError(f"{path}:{number}: not valid JSON ({exc})") from exc
+    if not isinstance(row, dict) or "pr" not in row:
+        raise ReviewedFileError(f'{path}:{number}: expected an object like {{"pr": 123}}')
+    value = _pr_number(row["pr"])
+    if value is None:
+        raise ReviewedFileError(
+            f'{path}:{number}: "pr" must be a PR number like 123 or "#123", '
+            f"not {json.dumps(row['pr'])}"
+        )
+    return value
+
+
+def _pr_number(value: object) -> str | None:
+    """The digits of a PR number given as ``123``, ``"123"`` or ``"#123"``; else None."""
+    if isinstance(value, bool):  # bool is an int subclass: true would read as PR #True
+        return None
+    if isinstance(value, int):
+        digits = str(value)
+    elif isinstance(value, str):
+        digits = value.strip().lstrip("#")
+    else:
+        return None
+    return digits if digits.isascii() and digits.isdigit() else None
 
 
 def candidates(repo: Path, head: str, test_globs: list[str]) -> Iterator[Candidate]:
@@ -108,8 +152,18 @@ def _results(runner: Runner, command: str, tree: Path, runs: int) -> set[bool]:
     return {runner(command, tree) == 0 for _ in range(runs)}
 
 
+def _require_runs(runs: int) -> None:
+    """Refuse fewer than one run per tree: with none, nothing is run, no result can say
+    "fail" or "flaky", and every candidate would be kept as if its tests proved it."""
+    if runs < 1:
+        raise ValueError(f"runs must be at least 1, got {runs}: a case needs its tests run")
+
+
 def check(repo: Path, c: Candidate, command: str, runner: Runner, runs: int = 2) -> str | None:
-    """None when the PR's tests fail before it and pass after it, every time; else why not."""
+    """None when the PR's tests fail before it and pass after it, every time; else why not.
+
+    Raises ValueError when ``runs`` is below 1."""
+    _require_runs(runs)
     with tempfile.TemporaryDirectory(prefix="forge-mine-") as tmp:
         before = gitutil.export_tree(repo, c.parent, Path(tmp) / "before")
         after = gitutil.export_tree(repo, c.sha, Path(tmp) / "after")
@@ -130,7 +184,10 @@ def check(repo: Path, c: Candidate, command: str, runner: Runner, runs: int = 2)
 def mine(repo: Path, head: str = "HEAD", *, command: str = DEFAULT_COMMAND,
          runner: Runner, test_globs: list[str] | None = None, reviewed: set[str] | None = None,
          limit: int = 20, runs: int = 2, max_tests: int = 20) -> Mined:  # fmt: skip
-    """Scan merged PRs newest first until ``limit`` cases are found."""
+    """Scan merged PRs newest first until ``limit`` cases are found.
+
+    Raises ValueError when ``runs`` is below 1, before any PR is read."""
+    _require_runs(runs)
     result = Mined()
     for c in candidates(repo, gitutil.resolve(repo, head), test_globs or DEFAULT_TESTS):
         if len(result.cases) >= limit:
