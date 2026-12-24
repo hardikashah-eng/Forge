@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import re
+import statistics
 import subprocess
 import tempfile
 from collections import Counter
@@ -170,15 +171,15 @@ def write_report(results: list[PrResult], runs: int, out: Path) -> Path:
     ]
     for project in sorted({r.project for r in results}):
         rows = [r for r in results if r.project == project]
-        scored = sorted(r.score for r in rows if r.score is not None)
-        median = scored[len(scored) // 2] if scored else None
+        scored = [r.score for r in rows if r.score is not None]
+        median = statistics.median(scored) if scored else None
         pairs = [(r.score, r.lines_changed) for r in rows if r.score is not None]
         rho = _spearman([float(s) for s, _ in pairs], [float(n) for _, n in pairs])
         gates = Counter(r.gate for r in rows)
         lines.append(
             f"| {project} | {len(rows)} | {sum(r.reproducible for r in rows)}/{len(rows)} "
             f"| {gates['pass']} | {gates['review']} | {gates['block']} "
-            f"| {'—' if median is None else median} "
+            f"| {'—' if median is None else f'{median:g}'} "
             f"| {'—' if rho is None else f'{rho:+.2f}'} |"
         )
     lines += [
