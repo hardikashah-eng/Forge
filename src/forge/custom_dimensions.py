@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from forge import globs
 from forge.context import Context
@@ -27,11 +27,12 @@ from forge.dimensions import (
     DimensionResult,
     Item,
     Signal,
+    apply_gates,
     combine,
+    misdirected,
     round_half_up,
-    threshold_gate,
-    worst,
 )
+from forge.policy import GATE_KEYS, gate_problems
 
 DIRECTORY = Path(".forge") / "dimensions"
 DEFAULT_CRITICALITY = 0.2
@@ -76,6 +77,17 @@ class DimensionFile(BaseModel):
     gates: dict[str, Any] = Field(default_factory=dict)
     aggregate: str = "min"
 
+    @model_validator(mode="after")
+    def _gates_that_act(self) -> DimensionFile:
+        """A gate this file sets but Forge would never read is refused (the file then
+        fails closed, like one that doesn't parse), never silently ignored."""
+        problems = gate_problems(self.gates)
+        wrong = [k for k in misdirected(self.gates, self.direction) if k in GATE_KEYS]
+        problems += [f"gate {k} doesn't apply: this dimension is {self.direction}" for k in wrong]
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
 
 class Loaded(BaseModel):
     spec: DimensionFile
@@ -101,11 +113,20 @@ def load(policy_tree: Path) -> tuple[list[Loaded], list[str]]:
         rel = str(DIRECTORY / path.name)
         try:
             spec = DimensionFile.model_validate(yaml.safe_load(raw) or {})
-        except (yaml.YAMLError, ValidationError) as exc:
+        except ValidationError as exc:
+            problems += [f"{rel}: {_field_error(e)}" for e in exc.errors()]
+            continue
+        except yaml.YAMLError as exc:
             problems.append(f"{rel}: {str(exc).splitlines()[0]}")
             continue
         found.append(Loaded(spec=spec, path=rel, sha256=hashlib.sha256(raw).hexdigest()))
     return found, problems
+
+
+def _field_error(error: Any) -> str:
+    """One pydantic error as ``field: message``, so the problem says what to fix."""
+    where = ".".join(map(str, error["loc"])) or "file"
+    return f"{where}: {str(error['msg']).removeprefix('Value error, ')}"
 
 
 # --- collectors ------------------------------------------------------------------------
@@ -267,9 +288,9 @@ def score(ctx: Context, loaded: Loaded) -> DimensionResult:
         result.gate = "review"
         result.reasons.append("too few signals could be measured to score it")
         return result
-    level, why = threshold_gate(result.score, spec.direction, spec.gates)
-    result.gate = worst(result.gate, level)
-    result.reasons += [why] if why else []
+    overrides = ctx.policy.dimensions.get(spec.id)
+    apply_gates(result, spec.gates, overrides.gates if overrides else {},
+                ctx.policy.gate.on_check_error)  # fmt: skip
     return result
 
 
