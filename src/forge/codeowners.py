@@ -12,12 +12,19 @@ def globs(text: str) -> list[str]:
     patterns: list[str] = []
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
-        if len(line.split()) < 2 or line.startswith("["):  # no owner, or a GitLab section
+        parts = fields(line)
+        if len(parts) < 2 or line.startswith("["):  # no owner, or a GitLab section
             continue
-        pattern = line.split()[0]
+        pattern = parts[0]
         anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
         pattern = pattern.strip("/")
         if not anchored:
             pattern = f"**/{pattern}"
         patterns += [pattern, f"{pattern}/**"]
     return patterns
+
+
+def fields(line: str) -> list[str]:
+    """A CODEOWNERS line split on whitespace, except a space escaped with a backslash:
+    ``/My\\ Folder/ @team`` is the path ``/My Folder/`` and one owner."""
+    return [f.replace("\0", " ") for f in line.replace("\\ ", "\0").split()]
