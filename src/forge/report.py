@@ -38,8 +38,16 @@ def _rows(findings: list[ScoredFinding]) -> list[str]:
 def _tier_cell(r: LanguageResult, tier: str) -> str:
     count = sum(1 for s in r.new if s.finding.tier == tier)
     points = getattr(r.tiers, tier)
-    capped = " (capped)" if getattr(r.tiers, f"{tier}_capped", False) else ""
+    capped = " (capped)" if _tier_capped(r, tier) else ""
     return f"{count} · −{points}{capped}" if count else "—"
+
+
+def _tier_capped(r: LanguageResult, tier: str) -> bool:
+    """Whether a tier's points were capped. Defect points hold the test-integrity findings,
+    whose total is capped too (``integrity_capped``); other defects never are."""
+    if tier == "defect":
+        return r.tiers.integrity_capped
+    return bool(getattr(r.tiers, f"{tier}_capped", False))
 
 
 def markdown(verdict: Verdict) -> str:
