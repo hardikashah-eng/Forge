@@ -351,9 +351,22 @@ def record(root: Path, agent: str, line: dict[str, Any]) -> Path:
         raise RegistryError(f"{agent} isn't registered")
     path = root / "track" / f"{agent}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"date": _today(), **line}, sort_keys=True) + "\n"
+    if _lacks_final_newline(path):
+        # Someone saved the file without its last newline (an editor, a web edit): end
+        # that line first, or the new record joins it and the track no longer parses.
+        text = "\n" + text
     with path.open("a", encoding="utf-8") as out:
-        out.write(json.dumps({"date": _today(), **line}, sort_keys=True) + "\n")
+        out.write(text)
     return path
+
+
+def _lacks_final_newline(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as existing:
+        existing.seek(-1, 2)
+        return existing.read(1) != b"\n"
 
 
 def track_line(scorecard_path: Path, effort_path: Path | None, repository: str,
