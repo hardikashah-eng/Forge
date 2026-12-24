@@ -30,13 +30,23 @@ def merge_base(repo: Path, base: str, head: str) -> str:
 
 def changed_files(repo: Path, base: str, head: str) -> list[str]:
     """Files added, copied, modified, renamed or type-changed between base and head."""
-    out = _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", base, head)
-    return sorted(line for line in out.splitlines() if line)
+    return _paths(
+        repo, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=ACMRT", base, head
+    )
 
 
 def deleted_files(repo: Path, base: str, head: str) -> list[str]:
-    out = _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=D", base, head)
-    return sorted(line for line in out.splitlines() if line)
+    return _paths(repo, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", base, head)
+
+
+def _paths(repo: Path, *args: str) -> list[str]:
+    """Paths a ``-z`` git command lists, as they are on disk.
+
+    Without ``-z`` git C-quotes any path with a non-ASCII byte, a quote, a backslash or a
+    control character (``"caf\\303\\251.py"``), so the name matched no language and the
+    file went unchecked. ``-z`` gives raw, NUL-separated paths.
+    """
+    return sorted(path for path in _git(repo, *args).split("\0") if path)
 
 
 def exists_at(repo: Path, rev: str, path: str) -> bool:
