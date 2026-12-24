@@ -232,8 +232,8 @@ def run(rows: list[Row], review_budget: float = 0.2, label: str = "headline",
                          fitted=False, review_budget=review_budget)  # fmt: skip
     fit_pos = sum((r.positive_any if label == "any" else r.positive) for r in fit)
     test_pos = sum((r.positive_any if label == "any" else r.positive) for r in test)
-    if fit_pos < min_positives or test_pos < max(5, min_positives // 4):
-        need = (min_positives, max(5, min_positives // 4))
+    need = (max(1, min_positives), max(5, min_positives // 4))  # never fit on no positives
+    if fit_pos < need[0] or test_pos < need[1]:
         result.reason = (f"too few positive labels to fit: {fit_pos} in the fit split and "
                          f"{test_pos} in the test split (need {need[0]} and {need[1]}); "
                          "add repositories or label sets")  # fmt: skip
