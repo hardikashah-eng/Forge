@@ -42,6 +42,8 @@ only the order they are appended in differs, and the final files are written in 
 
 `--shard I/N` scores every N-th PR of the plan starting at I, so a CI matrix can split one
 repo's replay across machines; each shard writes its own directory with the same `plan.json`.
+Shards count from 0 (`0/3`, `1/3`, `2/3`); an I outside 0 to N-1, or an N below 1, is refused
+before anything is cloned or planned.
 
 ## Pooling repos
 
