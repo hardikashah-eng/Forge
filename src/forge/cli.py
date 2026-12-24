@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from urllib.error import URLError
 
@@ -289,7 +290,8 @@ def _score(args: argparse.Namespace) -> int:
 
 def _explain(args: argparse.Namespace) -> int:
     if args.dimension not in scorecard.available():
-        print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}")
+        print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}",
+              file=sys.stderr)  # fmt: skip
         return 2
     card = scorecard.score(
         args.repo,
@@ -307,6 +309,15 @@ def _explain(args: argparse.Namespace) -> int:
     if args.formula and result.spec_path:
         print(spec.read_bytes(result.spec_path).decode("utf-8"))
     return 0
+
+
+def _input_errors(run: Callable[[argparse.Namespace], int], args: argparse.Namespace) -> int:
+    """Run a command; a revision git can't resolve is an input error (exit 2), not a crash."""
+    try:
+        return run(args)
+    except GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
 
 
 def _comment(args: argparse.Namespace, text: str, pr: int | None = None) -> None:
@@ -430,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "approve":
         return _approve(args)
     if args.command == "tests":
-        return _tests_run(args)
+        return _input_errors(_tests_run, args)
     if args.command == "baseline":
         return _baseline(args)
     if args.command == "spec":
@@ -440,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "score":
         return _score(args)
     if args.command == "explain":
-        return _explain(args)
+        return _input_errors(_explain, args)
     try:
         verdict = compliance.check(
             args.repo,
