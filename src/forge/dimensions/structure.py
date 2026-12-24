@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import yaml
@@ -35,19 +36,44 @@ def _resolve(name: str, modules: dict[str, str]) -> str | None:
     return None
 
 
+def _one_name_imports(parsed: ast.Module) -> list[ast.Module]:
+    """Each name an import statement brings in, as its own one-import module."""
+    statements: list[ast.stmt] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            statements += [ast.Import(names=[alias]) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            statements += [
+                ast.ImportFrom(module=node.module, names=[alias], level=node.level)
+                for alias in node.names
+            ]
+    return [ast.Module(body=[statement], type_ignores=[]) for statement in statements]
+
+
+def _targets(
+    parsed: ast.Module, module: str, is_package: bool, modules: dict[str, str]
+) -> set[str]:
+    """The modules one file imports: each imported name is an edge to the longest module
+    it refers to. ``from pkg import mod`` names both pkg and pkg.mod, so it is an edge to
+    pkg.mod alone; ``from pkg import helper`` (defined in pkg) is an edge to pkg, also when
+    the same statement or file imports a submodule of pkg too."""
+    targets: set[str] = set()
+    for single in _one_name_imports(parsed):
+        found = {
+            target
+            for name in pyast.imports(single, module, is_package)
+            if (target := _resolve(name, modules)) is not None and target != module
+        }
+        targets |= {t for t in found if not any(o.startswith(t + ".") for o in found)}
+    return targets
+
+
 def _graph(tree: Path, modules: dict[str, str]) -> Graph:
     graph: Graph = {}
     for module, rel in modules.items():
         parsed = pyast.parse((tree / rel).read_text(encoding="utf-8", errors="replace"))
-        targets: set[str] = set()
-        if parsed is not None:
-            is_package = rel.endswith("__init__.py")
-            for name in pyast.imports(parsed, module, is_package):
-                target = _resolve(name, modules)
-                if target is not None and target != module:
-                    targets.add(target)
-        # `from pkg import mod` names both pkg and pkg.mod: keep the most specific.
-        graph[module] = {t for t in targets if not any(o.startswith(t + ".") for o in targets)}
+        is_package = rel.endswith("__init__.py")
+        graph[module] = set() if parsed is None else _targets(parsed, module, is_package, modules)
     return graph
 
 
