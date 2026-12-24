@@ -224,7 +224,7 @@ def tests_in(base_tree: Path, files: list[str]) -> list[str]:
         path = base_tree / rel
         module = codemodel.parse(rel, path.read_text(errors="replace")) if path.is_file() else None
         if module is not None:
-            names |= {normalize(t.name) for t in module.tests}
+            names |= {normalize(t.report_name or t.name) for t in module.tests}
     return sorted(names)
 
 
@@ -239,7 +239,7 @@ def trusted_tests(base_tree: Path, standards: Standards) -> list[str]:
             continue
         module = codemodel.parse(rel, (base_tree / rel).read_text(errors="replace"))
         if module is not None:
-            names |= {normalize(t.name) for t in module.tests if not t.skipped}
+            names |= {normalize(t.report_name or t.name) for t in module.tests if not t.skipped}
     return sorted(names)
 
 

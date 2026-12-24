@@ -25,7 +25,7 @@ import keyword
 import re
 import tokenize
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 import tree_sitter as ts
@@ -69,6 +69,9 @@ class TestCase:
     asserts: int
     skipped: bool
     trivial: int  # assertions that can never fail
+    # The name test runners' reports give it, where that differs from ``name``: pytest names
+    # a test in a unittest class not called Test… by the method alone (see testrun._junit).
+    report_name: str = ""
 
 
 @dataclass
@@ -137,7 +140,7 @@ def parse(path: str, text: str | None) -> Module | None:
     if language is None or text is None:
         return None
     if language == "python":
-        return _python(path, text)
+        return _py_with_unittest_tests(_python(path, text), text)
     return _TreeSitter(LANGS[language], path, text).module()
 
 
@@ -265,6 +268,61 @@ def _python_tests(tree: ast.Module) -> list[TestCase]:
 
     visit(tree.body, False, "")
     return found
+
+
+def _py_with_unittest_tests(module: Module | None, text: str) -> Module | None:
+    """``module`` with the tests of its unittest classes not named ``Test…`` added: pytest
+    collects every ``unittest.TestCase`` subclass whatever its name, ``Test…`` classes
+    are already searched."""
+    tree = pyast.parse(text) if module is not None and "TestCase" in text else None
+    if module is None or tree is None:
+        return module
+    unittest_classes = _py_unittest_classes(tree)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name in unittest_classes:
+            module.tests += _py_class_tests(node)
+    return module
+
+
+def _py_unittest_classes(tree: ast.Module) -> set[str]:
+    """The module's classes not named ``Test…`` that subclass unittest's ``TestCase``: a
+    base named ``…TestCase`` (``unittest.TestCase``, ``IsolatedAsyncioTestCase``, Django's)
+    or another such class of this module. Bases imported under other names aren't followed."""
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    found: set[str] = set()
+    for _ in classes:  # each pass adds the subclasses of the last pass's classes
+        for cls in classes:
+            bases = [ast.unparse(b).rsplit(".", 1)[-1] for b in cls.bases]
+            if any(b.endswith("TestCase") or b in found for b in bases):
+                found.add(cls.name)
+    return {name for name in found if not name.startswith("Test")}
+
+
+def _py_class_tests(cls: ast.ClassDef) -> list[TestCase]:
+    """The tests of one class, found as in a ``Test…`` class (its skip decorators too),
+    named ``Class.test_x`` and reported as pytest reports them."""
+    alias = ast.ClassDef(
+        name="Test",
+        bases=[],
+        keywords=[],
+        body=cls.body,
+        decorator_list=cls.decorator_list,
+        type_params=[],
+    )
+    tests = _python_tests(ast.Module(body=[alias], type_ignores=[]))
+    return [
+        _py_with_report_name(replace(t, name=cls.name + t.name[len(alias.name) :])) for t in tests
+    ]
+
+
+def _py_with_report_name(test: TestCase) -> TestCase:
+    """A test with the name pytest's report gives it: reports keep only the ``Test…`` classes
+    inside the innermost other class, so ``AddCase.test_add`` is reported as ``test_add``."""
+    parts = test.name.split(".")
+    other = [i for i, part in enumerate(parts[:-1]) if not part.startswith("Test")]
+    if not other:
+        return test
+    return replace(test, report_name=".".join(parts[other[-1] + 1 :]))
 
 
 _PY_SKIP_TOKENS = {

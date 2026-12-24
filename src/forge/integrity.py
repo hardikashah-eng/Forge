@@ -32,7 +32,7 @@ def _finding(code: str, path: str, test: TestCase, message: str) -> Finding:
         path=path,
         line=test.start,
         message=message,
-        snippet=test.name,
+        snippet=test.report_name or test.name,  # as test evidence names it
         tier="defect",
     )
 
