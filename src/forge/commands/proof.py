@@ -24,7 +24,12 @@ def add_parsers(sub: Any) -> None:
 def run(args: argparse.Namespace) -> int | None:
     """Run ``forge proof-report``; None for other commands."""
     if args.command == "proof-coverage":
-        print(proof.coverage(args.root), end="")
+        try:
+            table = proof.coverage(args.root)
+        except proof.CoverageInputError as exc:
+            print(f"forge: {exc}", file=sys.stderr)
+            return 2
+        print(table, end="")
         return 0
     if args.command != "proof-report":
         return None
