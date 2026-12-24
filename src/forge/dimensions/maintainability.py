@@ -172,6 +172,27 @@ def _coverage(report: Path) -> dict[str, dict[int, int]]:
     return lines
 
 
+def _hits_for(lines: dict[str, dict[int, int]], path: str) -> dict[int, int] | None:
+    """The report entry for a changed file: the one sharing the most trailing path parts.
+
+    A report rooted at the package names ``src/pkg/sub/geo.py`` as ``sub/geo.py``, and
+    ``src/pkg/geo.py`` as ``geo.py``; both are suffixes of the first path, so the longer
+    one wins. Ties go to an exact match, then to the first entry in report order.
+    """
+    best: tuple[int, bool] | None = None
+    found: dict[int, int] | None = None
+    for key, hits in lines.items():
+        if key == path or key.endswith("/" + path):
+            rank = (path.count("/") + 1, key == path)
+        elif path.endswith("/" + key):
+            rank = (key.count("/") + 1, False)
+        else:
+            continue
+        if best is None or rank > best:
+            best, found = rank, hits
+    return found
+
+
 class Maintainability(Dimension):
     id = "maintainability"
     title = "Maintainability"
@@ -265,8 +286,7 @@ class Maintainability(Dimension):
         lines = _coverage(report)
         executable = covered = 0
         for path in prod:
-            hits = next((v for k, v in lines.items() if k == path or k.endswith("/" + path)
-                         or path.endswith("/" + k)), None)  # fmt: skip
+            hits = _hits_for(lines, path)
             if hits is None:
                 continue
             for line in sorted(ctx.line_changes(path)[0]):
