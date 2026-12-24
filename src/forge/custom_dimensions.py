@@ -108,8 +108,8 @@ class Measured(BaseModel):
 
 
 def load(policy_tree: Path) -> tuple[list[Loaded], list[str]]:
-    """Every dimension file in the trusted tree, plus problems with files that don't parse.
-    Built-in ids can't be reused."""
+    """Every dimension file in the trusted tree, plus problems with files that don't parse
+    or give a collector ``params`` it can't use. Built-in ids can't be reused."""
     found: list[Loaded] = []
     problems: list[str] = []
     for path in sorted((policy_tree / DIRECTORY).glob("*.y*ml")):
@@ -122,6 +122,9 @@ def load(policy_tree: Path) -> tuple[list[Loaded], list[str]]:
             continue
         except yaml.YAMLError as exc:
             problems.append(f"{rel}: {str(exc).splitlines()[0]}")
+            continue
+        if unusable := param_problems(spec):
+            problems += [f"{rel}: {problem}" for problem in unusable]
             continue
         found.append(Loaded(spec=spec, path=rel, sha256=hashlib.sha256(raw).hexdigest()))
     return found, problems
@@ -250,6 +253,106 @@ COLLECTORS: dict[str, Collector] = {
     "profile_criticality": _profile_criticality,
     "requirement_ids": _requirement_ids,
 }
+
+
+# --- collector params ------------------------------------------------------------------
+
+METRICS = {"diff_stats": ("lines", "files"), "history": ("churn", "bugfix", "reverts")}
+SOURCES = ("commits", "code_comments", "pr_description")
+ParamCheck = Callable[[dict[str, Any]], list[str]]
+
+
+def _regex(key: str, required: bool = False) -> ParamCheck:
+    def check(params: dict[str, Any]) -> list[str]:
+        if key not in params:
+            return [f"params.{key} is required"] if required else []
+        if params[key] is None:
+            return [f"params.{key} should be a regular expression, not null"]
+        try:
+            re.compile(str(params[key]))
+        except re.error as exc:
+            return [f"params.{key} isn't a regular expression: {exc}"]
+        return []
+
+    return check
+
+
+def _one_of(key: str, allowed: tuple[str, ...]) -> ParamCheck:
+    def check(params: dict[str, Any]) -> list[str]:
+        if key not in params or params[key] in allowed:
+            return []
+        return [f"params.{key} should be one of {', '.join(allowed)}, not {params[key]!r}"]
+
+    return check
+
+
+def _number(key: str, convert: Callable[[Any], Any]) -> ParamCheck:
+    """``key`` must convert the way its collector converts it (``int``, ``float``)."""
+
+    def check(params: dict[str, Any]) -> list[str]:
+        if key not in params:
+            return []
+        try:
+            convert(params[key])
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            return [f"params.{key} should be a number, not {params[key]!r}"]
+        return []
+
+    return check
+
+
+def _names(key: str, allowed: tuple[str, ...] | None = None) -> ParamCheck:
+    def check(params: dict[str, Any]) -> list[str]:
+        value = params.get(key)
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return [f"params.{key} should be a list, not {value!r}"]
+        unknown = [v for v in value if allowed is not None and v not in allowed]
+        return [f"params.{key} has {v!r}; known: {', '.join(allowed or ())}" for v in unknown]
+
+    return check
+
+
+def _when_changed(params: dict[str, Any]) -> list[str]:
+    when = params.get("when_changed")
+    if when is None:
+        return []
+    if not isinstance(when, dict):
+        return [f"params.when_changed should be a mapping, not {when!r}"]
+    floor = _number("profile_min_criticality", float)(when)
+    return [problem.replace("params.", "params.when_changed.", 1) for problem in floor]
+
+
+def _points(params: dict[str, Any]) -> list[str]:
+    """Penalty scoring's ``points`` per finding: a number, never negative."""
+    problems = _number("points", lambda v: Fraction(str(v)))(params)
+    if not problems and Fraction(str(params.get("points", 10))) < 0:
+        problems.append("params.points can't be negative")
+    return problems
+
+
+PARAM_CHECKS: dict[str, list[ParamCheck]] = {
+    "diff_stats": [_one_of("metric", METRICS["diff_stats"])],
+    "file_present": [_when_changed, _names("require_changed")],
+    "history": [_one_of("metric", METRICS["history"]), _number("days", int)],
+    "pattern": [_regex("pattern", required=True)],
+    "requirement_ids": [_regex("pattern"), _names("source", SOURCES)],
+}
+
+
+def param_problems(spec: DimensionFile) -> list[str]:
+    """What each built collector can't use in its signal's ``params``: a value that would
+    stop scoring (a bad regex, a word where a number belongs) or quietly measure something
+    else (an unknown metric, a string where a list belongs). Unbuilt collectors are
+    reported when scored."""
+    problems: list[str] = []
+    for s in spec.scoring.signals:
+        checks = PARAM_CHECKS.get(s.collector, [])
+        if spec.scoring.method == "penalty":
+            checks = [*checks, _points]
+        problems += [f"signal {s.id}: {p}" for check in checks for p in check(s.params)]
+    return problems
 
 
 # --- scoring ---------------------------------------------------------------------------
