@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -98,14 +98,27 @@ def fingerprint(directory: Path) -> str:
     return digest.hexdigest()
 
 
+def _manifest(manifest: Path) -> dict[str, Any]:
+    """``suite.yaml``'s top-level mapping (empty for an empty file); SuiteError otherwise."""
+    where = f"{manifest.parent.name}/{manifest.name}"
+    try:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except yaml.YAMLError as err:
+        raise SuiteError(f"{where}: not valid YAML: {err}") from err
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise SuiteError(f"{where}: the top level must be a mapping, not a {type(data).__name__}")
+    return data
+
+
 def load(directory: Path) -> Suite:
     """Load and check a suite directory."""
     directory = directory.resolve()
     manifest = directory / "suite.yaml"
     if not manifest.is_file():
         raise SuiteError(f"{directory}: no suite.yaml")
-    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    suite = Suite.model_validate({**data, "path": directory})
+    suite = Suite.model_validate({**_manifest(manifest), "path": directory})
     if directory.name != f"{suite.name}.v{suite.version}":
         raise SuiteError(f"{directory.name}: a suite lives in {suite.name}.v{suite.version}/")
     ids = [c.id for c in suite.cases]
