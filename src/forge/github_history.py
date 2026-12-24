@@ -11,7 +11,14 @@ _API = "https://api.github.com"
 
 
 def merged_prs(token: str, repository: str, limit: int) -> list[dict[str, Any]]:
-    """The most recently updated merged PRs, newest first."""
+    """The ``limit`` most recently updated merged PRs, newest first.
+
+    ``limit`` must be at least 1. Below that, slicing would quietly return the first page
+    minus its last ``-limit`` PRs (or nothing), so ``--limit -1`` read as "no limit" would
+    grade or save a short, arbitrary list. Refused before any request is made.
+    """
+    if limit < 1:
+        raise ValueError(f"merged PRs: limit must be at least 1, got {limit}")
     out: list[dict[str, Any]] = []
     for page in range(1, 51):
         query = f"state=closed&sort=updated&direction=desc&per_page=100&page={page}"
