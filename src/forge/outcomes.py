@@ -170,6 +170,23 @@ class _Ledger:
         found = [pr for sha, pr in self.owner.items() if sha.startswith(prefix)]
         return found[0] if len({p.sha for p in found}) == 1 else None
 
+    def _reverted_by_title(self, revert: _Pr, quoted: str) -> _Pr | None:
+        """The PR that a PR titled ``Revert "<quoted>"`` reverts.
+
+        Titles repeat ("Bump dependencies", "Update the lockfile"), so this is the latest PR
+        with that title merged before the revert, not the first one in history. A ``(#N)``
+        inside the quotes (GitHub's revert of a squash merge) picks that PR when its title
+        matches too.
+        """
+        title = _PR_SUFFIX.sub("", quoted).strip().lower()
+        if title not in self.by_title:
+            return None
+        earlier = [p for p in self.prs[: self.prs.index(revert)] if p.title.lower() == title]
+        number = _PR_SUFFIX.search(quoted)
+        named = [p for p in earlier if number and p.number == f"#{number.group(1)}"]
+        pool = named or earlier
+        return pool[-1] if pool else None
+
     def _add(self, target: _Pr, source: _Pr, level: Level, kind: str, limit: int) -> None:
         delta = source.time - target.time
         if target.sha == source.sha or delta < 0 or delta > limit:
@@ -201,7 +218,7 @@ class _Ledger:
         for pr in self.prs:
             title = _REVERT_TITLE.match(pr.title)
             if title:
-                target = self.by_title.get(_PR_SUFFIX.sub("", title.group(1)).strip().lower())
+                target = self._reverted_by_title(pr, title.group(1))
                 if target:
                     self.reverts.add((target.sha, pr.sha))
                     self._add(target, pr, "L1", "reverted", self.window)
