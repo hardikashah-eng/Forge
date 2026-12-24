@@ -223,7 +223,7 @@ class Reusability(Dimension):
     ) -> tuple[float | None, str]:
         index: dict[tuple[str, ...], list[tuple[str, int]]] = {}
         files: dict[str, list[Token]] = {}
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             if ctx.is_test(rel):
                 continue
@@ -268,7 +268,7 @@ class Reusability(Dimension):
         min_tokens = int(spec.params["similar_min_tokens"])
         threshold = float(spec.params["similarity"])
         existing: list[tuple[str, str, list[str]]] = []
-        for file in sorted(ctx.base_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.base_tree):
             rel = file.relative_to(ctx.base_tree).as_posix()
             if ctx.is_test(rel):
                 continue
@@ -311,7 +311,7 @@ class Reusability(Dimension):
         self, ctx: Context, changed: list[str], result: DimensionResult
     ) -> tuple[float | None, str]:
         test_names: set[str] = set()
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             if ctx.is_test(rel):
                 tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))

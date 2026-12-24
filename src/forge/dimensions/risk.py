@@ -251,7 +251,7 @@ class Risk(Dimension):
     def _references(self, ctx: Context) -> tuple[dict[str, set[str]], set[str]]:
         refs: dict[str, set[str]] = {}
         test_refs: set[str] = set()
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))
             if tree is None:

@@ -239,7 +239,7 @@ class Breaks(Dimension):
 
     def _references(self, ctx: Context) -> dict[str, set[str]]:
         refs: dict[str, set[str]] = {}
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             if rel in ctx.changed:
                 continue  # the PR's own files are updated with it
