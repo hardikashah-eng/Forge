@@ -463,6 +463,27 @@ _FROM_GITLAB = {"success": "success", "failed": "failure", "canceled": "failure"
                 "pending": "pending", "running": "pending", "created": "pending"}  # fmt: skip
 
 
+def _pipeline_blocker(pipeline: dict[str, Any], own: OwnStatus | None, jobs: bool) -> str | None:
+    """The head pipeline's status as a blocker (``failure``, ``pending``) or None.
+
+    GitLab adds an external status to the newest pipeline for its commit, so Forge's own
+    pending or failed status makes the head pipeline running or failed by itself. The jobs
+    (``jobs``: some other status was read on the commit) are read one by one, so the
+    pipeline's overall status counts only when Forge's own status can't be why; otherwise
+    the set would wait on itself for good. A failed pipeline with no jobs to read (a CI
+    configuration error) still counts, unless it is an ``external`` one, which holds only
+    statuses set through the API.
+    """
+    status = str(pipeline.get("status"))
+    if status in ("success", "skipped", "manual"):
+        return None
+    if status == "failed" and own is not None and own.state == "failure":
+        return None if jobs or pipeline.get("source") == "external" else "failure"
+    if status in ("failed", "canceled"):
+        return "failure"
+    return None if own is not None and own.state == "pending" else "pending"
+
+
 @dataclass
 class GitLabProvider:
     """GitLab merge requests through ``forge.gitlab.Client`` (one client per project)."""
@@ -513,10 +534,10 @@ class GitLabProvider:
                 running.append(entry_name)
         pipeline = mr.get("head_pipeline") or {}
         if pipeline and str(pipeline.get("sha", head)) == head:
-            status = str(pipeline.get("status"))
-            if status in ("failed", "canceled"):
+            blocker = _pipeline_blocker(pipeline, own, bool(latest))
+            if blocker == "failure":
                 failing.append("pipeline")
-            elif status not in ("success", "skipped", "manual"):
+            elif blocker == "pending":
                 running.append("pipeline")
         detail = str(mr.get("detailed_merge_status") or "")
         mergeable: bool | None
