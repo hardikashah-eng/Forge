@@ -93,9 +93,11 @@ class Caps(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    cosmetic: int = 5
-    hygiene: int = 15
-    integrity: int = 40  # removed, skipped or weakened tests; the gate still applies
+    # A cap is a most-points figure, never negative: min() with a negative cap would hand
+    # points back and lift a score past 100 (or, for integrity, erase real defects).
+    cosmetic: int = Field(default=5, ge=0)
+    hygiene: int = Field(default=15, ge=0)
+    integrity: int = Field(default=40, ge=0)  # removed, skipped or weakened tests; gate applies
 
 
 class Repeats(BaseModel):
@@ -107,8 +109,8 @@ class Repeats(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    full: int = 3
-    then: int = 1
+    full: int = Field(default=3, ge=0)
+    then: int = Field(default=1, ge=0)  # negative would make repeats raise the score
 
 
 # The only keys a threshold gate reads. ``*_below`` gates a higher-is-better score and
@@ -194,6 +196,14 @@ class AutoApprovePolicy(BaseModel):
     max_lines: int = 400
     protected_paths: list[str] = Field(default_factory=lambda: list(DEFAULT_PROTECTED))
     codeowners_protected: bool = True
+
+    @model_validator(mode="after")
+    def _criticality_is_a_number(self) -> AutoApprovePolicy:
+        # NaN compares false with everything, so ``criticality > nan`` never holds and every
+        # path would pass the criticality check. ``.inf`` still means "no limit", as written.
+        if self.max_criticality != self.max_criticality:
+            raise ValueError("auto_approve.max_criticality must be a number, not NaN")
+        return self
 
 
 class Policy(BaseModel):
