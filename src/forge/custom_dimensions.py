@@ -139,11 +139,9 @@ Collector = Callable[[Context, list[str], dict[str, Any]], Measured]
 
 
 def _profile(ctx: Context) -> dict[str, Any] | None:
-    path = ctx.policy_tree / ".forge" / "risk-profile.yaml"
-    if not path.is_file():
-        return None
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return data if isinstance(data, dict) else None
+    from forge import risk_profile
+
+    return risk_profile.load(ctx.policy_tree)  # ProfileError: run_all refuses the dimension
 
 
 def criticality(profile: dict[str, Any] | None, path: str) -> float:
@@ -327,7 +325,10 @@ def _penalty(measured: list[tuple[SignalSpec, Measured]], result: DimensionResul
 
 def run_all(ctx: Context, built_in: set[str] | None = None) -> list[DimensionResult]:
     """Score every active custom dimension. A file that doesn't parse, or reuses a built-in
-    id, fails closed (the policy's ``on_check_error``)."""
+    id, fails closed (the policy's ``on_check_error``), and so does a dimension that reads a
+    risk profile that can't be used."""
+    from forge import risk_profile
+
     loaded, problems = load(ctx.policy_tree)
     taken = built_in or set()
     problems += [f"{i.path}: id {i.spec.id!r} is a built-in dimension" for i in loaded
@@ -338,7 +339,14 @@ def run_all(ctx: Context, built_in: set[str] | None = None) -> list[DimensionRes
         enabled = ctx.policy.dimensions.get(item.spec.id)
         if item.spec.status != "active" or (enabled is not None and not enabled.enabled):
             continue
-        results.append(score(ctx, item))
+        try:
+            results.append(score(ctx, item))
+        except risk_profile.ProfileError as exc:
+            refused = DimensionResult(id=item.spec.id, title=item.spec.title,
+                                      direction=item.spec.direction, score=None,
+                                      spec_path=item.path, spec_version=item.spec.version,
+                                      spec_sha256=item.sha256)  # fmt: skip
+            results.append(risk_profile.refuse(refused, ctx.policy.gate.on_check_error, exc))
     if problems:
         results.append(DimensionResult(id="custom_dimensions", title="Custom dimensions",
                                        direction="higher_is_better", score=None,

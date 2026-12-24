@@ -41,6 +41,8 @@ These weights are a starting point for the review, not a locked formula: nothing
 2. Raise anything the history can't see: a rarely changed but safety-critical module, a new payment path. Lower generated or throwaway code.
 3. Add `reviewed_by:` to the rules you checked, remove the `status` lines, and save the file as `.forge/risk-profile.yaml` in a PR. `forge propose-profile` refuses to write that file itself.
 
+Every `score` and the `default` must be a number from 0 to 1. A profile with anything else (`.nan`, `.inf`, a negative number, a value above 1, text) is refused when it is read: Risk, Breaks and every custom dimension that reads criticality fail closed (the policy's `on_check_error`) and name the rule to fix.
+
 Re-run it after big changes; comparing two proposals shows where risk moved.
 
 ## Standards from the repo's linter configs
