@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import posixpath
 import re
 import tomllib
 import xml.etree.ElementTree as ET  # noqa: S405 - parsing a report from the trusted CI job
@@ -166,18 +167,69 @@ def _conan_requires(text: str) -> set[str]:
     return found
 
 
-def _coverage(report: Path) -> dict[str, dict[int, int]]:
-    """filename -> {line: hits} from a Cobertura XML report."""
+def _inside(tree: Path, rel: str, *, dir_: bool) -> bool:
+    """Whether ``rel`` names a directory (or file) of the tree, never a path outside it."""
+    if rel.startswith("/") or ".." in rel.split("/"):
+        return False
+    return (tree / rel).is_dir() if dir_ else (tree / rel).is_file()
+
+
+def _source_dirs(sources: list[str], tree: Path) -> list[str] | None:
+    """Each ``<source>`` as a directory of the head tree, or None when they can't be placed.
+
+    The CI checkout's root is the one ancestor shared by every source under which the
+    source's remaining path is a directory of the tree.
+    """
+    common: set[str] | None = None
+    for source in sources:
+        parts = source.replace("\\", "/").rstrip("/").split("/")
+        roots = {
+            "/".join(parts[:i]) for i in range(len(parts) + 1)
+            if _inside(tree, "/".join(parts[i:]), dir_=True)
+        }  # fmt: skip
+        common = roots if common is None else common & roots
+    if not common or len(common) != 1:
+        return None
+    root = next(iter(common))
+    return [s.replace("\\", "/").rstrip("/")[len(root) :].strip("/") for s in sources]
+
+
+def _keys(
+    filename: str, sources: list[str], dirs: list[str] | None, tree: Path | None
+) -> list[str]:
+    """The keys a report name is filed under.
+
+    Without placing (one source, no tree, or sources Forge can't place) that's the name
+    and the name under each source, as always. With several placed sources, a name found
+    in the head tree under exactly one of them is keyed by that file's path alone; a name
+    found under more than one gets no key, because a ``<class>`` doesn't say which source
+    it's from. A name found under none keeps its usual keys.
+    """
+    usual = [filename, *(f"{s}/{filename}" for s in sources)]
+    if dirs is None or tree is None:
+        return usual
+    found = {posixpath.normpath(f"{d}/{filename}".lstrip("/")) for d in dirs}
+    found = {p for p in found if _inside(tree, p, dir_=False)}
+    if len(found) == 1:
+        return [found.pop()]
+    return [] if found else usual
+
+
+def _coverage(report: Path, tree: Path | None = None) -> dict[str, dict[int, int]]:
+    """filename -> {line: hits} from a Cobertura XML report. Given the head tree, names in
+    a report with several sources are placed against it (see ``_keys``)."""
     root = ET.parse(report).getroot()  # noqa: S314 - trusted CI artifact
     sources = [s.text.strip().rstrip("/") for s in root.iter("source") if s.text]
-    lines: dict[str, dict[int, int]] = {}
+    by_name: dict[str, dict[int, int]] = {}
     for cls in root.iter("class"):
-        filename = cls.get("filename", "")
         hits = {
             int(line.get("number", "0")): int(line.get("hits", "0")) for line in cls.iter("line")
         }
-        for prefix in ["", *sources]:
-            key = f"{prefix}/{filename}" if prefix else filename
+        by_name.setdefault(cls.get("filename", ""), {}).update(hits)
+    dirs = _source_dirs(sources, tree) if tree is not None and len(sources) > 1 else None
+    lines: dict[str, dict[int, int]] = {}
+    for filename, hits in by_name.items():
+        for key in _keys(filename, sources, dirs, tree):
             lines.setdefault(key, {}).update(hits)
     return lines
 
@@ -290,7 +342,7 @@ class Maintainability(Dimension):
             return None, "no coverage report"
         report = Path(location)
         result.extra["coverage_report_sha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
-        lines = _coverage(report)
+        lines = _coverage(report, ctx.head_tree)
         executable = covered = 0
         for path in prod:
             hits = _hits_for(lines, path)
