@@ -277,9 +277,16 @@ def _span_at(sources: Sources, path: str, line: int, origin: tuple[str, str, int
 
 
 def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
-    """Attribute every line the PR adds (base → head)."""
+    """Attribute every line the PR adds (base → head).
+
+    A submodule's diff is one ``Subproject commit`` line, but nobody wrote it in this repo
+    and ``git blame`` has no file to read there, so submodules are left out.
+    """
     summary = Summary(problems=list(sources.problems))
+    submodules = _submodules(repo, head)
     for path, lines in sorted(_added_lines(repo, base, head).items()):
+        if path in submodules:
+            continue
         spans = [_span_at(sources, path, line, origin)
                  for line, origin in sorted(_blame(repo, head, path, lines).items())]  # fmt: skip
         counts = Counter(span.kind if span else "unknown" for span in spans)
@@ -288,6 +295,16 @@ def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
         summary.by_kind.update(counts)
         summary.lines += sum(counts.values())
     return summary
+
+
+def _submodules(repo: Path, rev: str) -> set[str]:
+    """Paths of the submodules (gitlinks, mode 160000) in the tree at ``rev``."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", rev], capture_output=True, check=True
+    ).stdout
+    entries = (entry.partition(b"\t") for entry in listing.split(b"\0"))
+    return {path.decode("utf-8", "replace") for meta, _, path in entries
+            if meta.startswith(b"160000 ")}  # fmt: skip
 
 
 def commits(repo: Path, base: str, head: str) -> list[str]:
