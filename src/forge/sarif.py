@@ -60,8 +60,19 @@ def _get(obj: Any, *keys: str | int) -> Any:
     return obj
 
 
+# SARIF 2.1.0 §3.27.9: a result whose ``kind`` is one of these says the rule found no
+# problem (it passed, didn't apply, or only reported information). An absent ``kind`` means
+# "fail"; "review", "open" and values Forge doesn't know stay findings, so nothing that
+# might be a problem is dropped.
+NOT_PROBLEMS = frozenset({"pass", "notApplicable", "informational"})
+
+
 def _finding(tool: str, res: dict[str, Any], rules: dict[str, dict[str, Any]]) -> Finding | None:
-    """One result at its first file location, or None if it has no file location."""
+    """One result at its first file location, or None if it has no file location or its
+    ``kind`` says it isn't a problem."""
+    kind = _get(res, "kind")
+    if isinstance(kind, str) and kind in NOT_PROBLEMS:
+        return None
     location = _get(res, "locations", 0, "physicalLocation")
     uri = _get(location, "artifactLocation", "uri")
     if not uri:
@@ -80,7 +91,7 @@ def _finding(tool: str, res: dict[str, Any], rules: dict[str, dict[str, Any]]) -
 
 
 def load(path: Path) -> list[Finding]:
-    """Every result with a file location, in report order."""
+    """Every problem result with a file location, in report order."""
     data = json.loads(path.read_text(encoding="utf-8"))
     findings: list[Finding] = []
     for run in data.get("runs") or []:
