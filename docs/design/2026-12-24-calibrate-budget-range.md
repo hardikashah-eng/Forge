@@ -42,8 +42,11 @@ the calibration section of the published proof.
 
 - **Refuse, don't convert.** Reading `20` as 20% would guess; `1` is a valid share (all
   PRs), so `1` vs `1%` can't be told apart. Refusing names the expected form.
-- **`1` is allowed.** A 100% budget is a share, if not a useful one: every PR is flagged and
-  the report says so. `0` is refused: "send nothing to review" leaves no threshold to choose,
-  and the `>=` comparison on the test split still flags the ties at the top.
+- **`1` is allowed.** A 100% budget is a share, if not a useful one: the threshold is the
+  lowest score, and the report says "review budget 100%". `0` is refused: "send nothing to
+  review" leaves no threshold to choose (on `main` the test split's `>=` comparison still
+  flags the ties at the top score; open PR #144 makes it `>`, which flags nothing).
+- Open PR #144 also edits `calibrate.py` (the threshold comparison); the hunks don't touch
+  and `git merge-tree` reports no conflict either way.
 - `--min-positives` takes any integer too (0 or negative fits on no positives). Left for a
   separate change; it doesn't make a report claim a budget it didn't keep.
