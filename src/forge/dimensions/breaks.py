@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from fractions import Fraction
+from typing import NamedTuple
 
 import yaml
 
@@ -13,20 +14,65 @@ from forge.dimensions import Dimension, DimensionResult, Item, Signal, _langs, r
 from forge.spec import Spec
 
 
-def _signature(node: ast.stmt) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+class _Params(NamedTuple):
+    """How a Python function can be called (``self``/``cls`` left out)."""
+
+    names: tuple[str, ...]  # every named parameter
+    required: tuple[str, ...]  # named parameters with no default
+    by_position: tuple[str, ...]  # can be passed positionally
+    by_keyword: tuple[str, ...]  # can be passed by keyword
+    variadic: tuple[str, ...]  # "*args" and "**kwargs", as named at the base
+
+
+def _signature(node: ast.stmt) -> _Params | None:
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return None
     args = node.args
-    names = [a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]]
-    if names and names[0] in ("self", "cls"):
-        names = names[1:]
-    positional = [a.arg for a in [*args.posonlyargs, *args.args]]
-    if positional and positional[0] in ("self", "cls"):
-        positional = positional[1:]
-    defaults = len(args.defaults)
-    required = positional[: len(positional) - defaults] if defaults else positional
-    required += [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
-    return tuple(names), tuple(required)
+    defaulted = {a.arg for a in [*args.posonlyargs, *args.args][::-1][: len(args.defaults)]}
+    posonly = [a.arg for a in args.posonlyargs]
+    either = [a.arg for a in args.args]
+    if posonly and posonly[0] in ("self", "cls"):
+        posonly = posonly[1:]
+    elif either and either[0] in ("self", "cls") and not posonly:
+        either = either[1:]
+    kwonly = [a.arg for a in args.kwonlyargs]
+    defaulted |= {
+        a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is not None
+    }
+    names = [*posonly, *either, *kwonly]
+    variadic = [f"*{args.vararg.arg}"] if args.vararg else []
+    variadic += [f"**{args.kwarg.arg}"] if args.kwarg else []
+    return _Params(
+        names=tuple(names),
+        required=tuple(n for n in names if n not in defaulted),
+        by_position=tuple(posonly + either),
+        by_keyword=tuple(either + kwonly),
+        variadic=tuple(variadic),
+    )
+
+
+def _incompatible(before: _Params, after: _Params) -> list[str]:
+    """What about ``after`` breaks a call that matched ``before``, one note per change."""
+    kept = [p for p in before.names if p in after.names]
+    notes = [f"removed parameter {p}" for p in before.names if p not in after.names]
+    notes += [
+        f"new required parameter {p}" if p not in before.names else f"parameter {p} is now required"
+        for p in after.required
+        if p not in before.required
+    ]
+    notes += [
+        f"parameter {p} is now keyword-only"
+        for p in kept
+        if p in before.by_position and p not in after.by_position
+    ]
+    notes += [
+        f"parameter {p} is now positional-only"
+        for p in kept
+        if p in before.by_keyword and p not in after.by_keyword
+    ]
+    kinds = {v.startswith("**") for v in after.variadic}  # renaming *args is no break
+    notes += [f"removed parameter {v}" for v in before.variadic if v.startswith("**") not in kinds]
+    return notes
 
 
 def criticality(ctx: Context, path: str, default: float) -> float:
@@ -83,16 +129,11 @@ class Breaks(Dimension):
                     before, after = _signature(node), _signature(new_api[name])
                     if before is None or after is None:
                         continue
-                    removed = [p for p in before[0] if p not in after[0]]
-                    added_required = [p for p in after[1] if p not in before[0]]
-                    if not removed and not added_required:
+                    notes = _incompatible(before, after)
+                    if not notes:
                         continue
                     kind = "signature_used" if used else "signature_unused"
-                    change = ", ".join(
-                        [f"removed parameter {p}" for p in removed]
-                        + [f"new required parameter {p}" for p in added_required]
-                    )
-                    message = f"{name}: {change}{where}"
+                    message = f"{name}: {', '.join(notes)}{where}"
                 counts[kind] += 1
                 weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
                 result.items.append(
