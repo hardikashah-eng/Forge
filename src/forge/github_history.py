@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlencode
 
 from forge import github
 
@@ -28,5 +29,6 @@ def pr_comments(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
 
 def issues_with_label(token: str, repository: str, label: str) -> list[dict[str, Any]]:
     """Every issue (open or closed, not PRs) with ``label``."""
-    found = github._paged(token, f"{_API}/repos/{repository}/issues?state=all&labels={label}")
+    query = urlencode({"state": "all", "labels": label})  # a label may hold spaces, & or #
+    found = github._paged(token, f"{_API}/repos/{repository}/issues?{query}")
     return [i for i in found if "pull_request" not in i]
