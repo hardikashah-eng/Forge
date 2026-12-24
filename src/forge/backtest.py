@@ -74,15 +74,13 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _size(repo: Path, base: str, head: str) -> tuple[int, int, list[str]]:
-    files = lines = 0
-    paths: list[str] = []
-    for row in _git(repo, "diff", "--numstat", base, head).splitlines():
-        added, removed, path = row.split("\t", 2)
-        files += 1
-        paths.append(path)
-        if added != "-":
-            lines += int(added) + int(removed)
-    return files, lines, paths
+    """(files, lines, paths) changed; ``paths`` names each file as on disk, a renamed file
+    under its new and its old path (the old one is what has history before the base)."""
+    from forge import numstat  # imported here to keep this fix out of the shared import block
+
+    changes = numstat.parse(_git(repo, *numstat.diff_args(base, head, renames=True)))
+    paths = [p for c in changes for p in (c.path, c.old_path) if p is not None]
+    return len(changes), sum(c.lines for c in changes), paths
 
 
 def _churn(repo: Path, base: str, paths: list[str]) -> int:

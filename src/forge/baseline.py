@@ -59,13 +59,10 @@ def _clone(url: str, dest: Path, depth: int) -> Path:
 
 
 def _diff_size(repo: Path, base: str, head: str) -> tuple[int, int]:
-    files = lines = 0
-    for row in _git(repo, "diff", "--numstat", base, head).splitlines():
-        added, removed, _ = row.split("\t", 2)
-        files += 1
-        if added != "-":
-            lines += int(added) + int(removed)
-    return files, lines
+    from forge import numstat  # imported here to keep this fix out of the shared import block
+
+    changes = numstat.parse(_git(repo, *numstat.diff_args(base, head, renames=True)))
+    return len(changes), sum(c.lines for c in changes)
 
 
 _CODE = (".py",)
