@@ -17,8 +17,9 @@ Environment:
     ``settrace`` forces the fallback tracer (used by Forge's own tests).
 
 Lines are attributed to the test running when they execute, from its setup to its
-teardown. Lines that run outside any test (imports, collection, fixtures wider than one
-test) go to the session record, because a change to them can affect any test.
+teardown. Lines that run outside any test (imports, collection, the setup and teardown of
+fixtures wider than one test) go to the session record, because a change to them can
+affect any test.
 """
 
 from __future__ import annotations
@@ -229,14 +230,22 @@ class _Plugin:
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_fixture_setup(self, fixturedef: Any, request: Any) -> Iterator[None]:
-        wide = self.recorder is not None and getattr(fixturedef, "scope", "function") != "function"
-        if wide and self.recorder is not None:
-            self.recorder.enter_shared()
+        recorder = self.recorder
+        if recorder is None or getattr(fixturedef, "scope", "function") == "function":
+            yield
+            return
+        # A wide fixture's teardown runs inside whichever test happens to be last to use
+        # it. Finalizers run last-added first, so one added before the fixture's own
+        # (a generator's code after ``yield``, ``request.addfinalizer``) runs after it,
+        # and one added after runs before it: together they send the teardown's lines
+        # to the session record too.
+        fixturedef.addfinalizer(recorder.leave_shared)
+        recorder.enter_shared()
         try:
             yield
         finally:
-            if wide and self.recorder is not None:
-                self.recorder.leave_shared()
+            recorder.leave_shared()
+            fixturedef.addfinalizer(recorder.enter_shared)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         outcome = "failed" if report.failed else "skipped" if report.skipped else "passed"
