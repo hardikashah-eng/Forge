@@ -97,6 +97,10 @@ _SUFFIXES: dict[str, str] = {
     ".mts": "typescript",
     ".cts": "typescript",
     ".tsx": "typescript",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "javascript",
     ".c": "cpp",
     ".cc": "cpp",
     ".cpp": "cpp",
@@ -436,6 +440,20 @@ LANGS: dict[str, Lang] = {
         doc_prefixes=("///", "//!", "/**", "/*!", "*", "//"),
     ),
 }
+
+# JavaScript is read as TypeScript's untyped subset: the same functions, tests, imports and
+# measurements, with the TSX grammar so JSX parses in any JavaScript file. Its modules carry
+# the language "typescript", so every dimension scores it as TypeScript.
+JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx")
+LANGS["javascript"] = Lang(
+    **{**LANGS["typescript"].__dict__, "grammar": tree_sitter_typescript.language_tsx}
+)
+
+
+def is_javascript(path: str) -> bool:
+    """A JavaScript file (which the model reads as TypeScript)."""
+    return path.endswith(JS_SUFFIXES)
+
 
 _BOOL_OPS = {"&&", "||"}
 _GTEST = {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "FRIEND_TEST"}

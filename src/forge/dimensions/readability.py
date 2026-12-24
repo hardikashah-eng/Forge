@@ -14,6 +14,9 @@ from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, 
 from forge.runners.python import _tool
 from forge.spec import Spec
 
+# Files where a PascalCase function is a component (or, in JavaScript, a constructor).
+_COMPONENTS = (".tsx", *codemodel.JS_SUFFIXES)
+
 
 def _has_comment(source: str, start: int, end: int) -> bool:
     try:
@@ -125,7 +128,7 @@ class Readability(Dimension):
         """New or changed names that break the language's naming convention."""
         count = 0
         function_rule = conventions.get("function")
-        allowed_function = conventions.get("function_alt") if path.endswith(".tsx") else None
+        allowed_function = conventions.get("function_alt") if path.endswith(_COMPONENTS) else None
         for fn in mod.functions:
             if fn.start not in added or not function_rule:
                 continue

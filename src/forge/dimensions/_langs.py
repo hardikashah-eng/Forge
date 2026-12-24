@@ -1,4 +1,5 @@
-"""Shared helpers for scoring Go, Rust, TypeScript and C++ through the code model.
+"""Shared helpers for scoring Go, Rust, TypeScript (and JavaScript) and C++ through the
+code model.
 
 Python keeps its own, unchanged path in every dimension (its v1 results don't move); these
 helpers give the other four languages the same measurements from ``forge.codemodel``.
@@ -19,17 +20,40 @@ _SKIP_DIRS = {".git", "node_modules", "vendor", "third_party", "target", "build"
               "out", ".venv", "__pycache__"}  # fmt: skip
 
 
+# Built and minified JavaScript is generated, not written: it's never scored.
+_GENERATED_JS = (".min.js", ".min.mjs", ".min.cjs", ".bundle.js", ".chunk.js")
+# A JavaScript file is a test where Jest and Vitest look for one by default, in the
+# folders the TypeScript standards name for tests, or by a test glob written for JavaScript.
+_JS_TESTS = (
+    "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs",
+    "**/*.test.cjs", "**/*.spec.cjs", "**/*.test.jsx", "**/*.spec.jsx", "**/__tests__/**",
+)  # fmt: skip
+
+
 def language(path: str) -> str | None:
-    """The code-model language of a path, if it is one of the four non-Python languages."""
+    """The code-model language of a path, if it is one of the non-Python languages
+    (JavaScript is read as TypeScript)."""
+    if path.endswith(_GENERATED_JS):
+        return None
     lang = codemodel.language_of(path)
+    lang = "typescript" if lang == "javascript" else lang
     return lang if lang in OTHER else None
+
+
+def strip_js(path: str) -> str:
+    """A JavaScript path without its extension, so ``./b`` names ``b.js`` as it does ``b.ts``."""
+    suffix = next((s for s in codemodel.JS_SUFFIXES if path.endswith(s)), "")
+    return path.removesuffix(suffix) if suffix else path
 
 
 def is_test_file(ctx: Context, path: str) -> bool:
     """A test file by the language's standards (for Rust: files under ``tests/``, since its
     unit tests live inline and are recognised function by function instead)."""
-    lang = codemodel.language_of(path)
+    lang = language(path) or codemodel.language_of(path)
     std = ctx.standards.get(lang or "")
+    if codemodel.is_javascript(path):
+        trusted = std.tests.trusted_paths() if std is not None else []
+        return globs.match_any(path, [*_JS_TESTS, *trusted])
     if std is None:
         return False
     return globs.match_any(path, std.tests.trusted_paths())

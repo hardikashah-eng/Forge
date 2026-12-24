@@ -151,7 +151,7 @@ def _node_of(tree: Path, rel: str, lang: str) -> str:
     if lang == "rust":
         return _rust_node(tree, rel)
     if lang == "typescript":
-        return _strip(rel).removesuffix("/index")
+        return _strip(_langs.strip_js(rel)).removesuffix("/index")
     return rel
 
 
