@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from forge import gitutil, globs
+from forge import gitdiff, gitutil, globs
 from forge import policy as policy_mod
 from forge import standards as std_mod
 from forge.policy import Policy
@@ -66,13 +66,9 @@ class Context:
     def line_changes(self, path: str) -> tuple[set[int], set[int]]:
         """(lines added or modified in head, lines removed or modified in base) for a file."""
         if path not in self._hunks:
-            out = subprocess.run(
-                [
-                    "git", "-C", str(self.repo), "diff", "--no-renames", "-U0",
-                    self.compare_sha, self.head_sha, "--", path,
-                ],
-                capture_output=True, text=True, check=True,
-            ).stdout  # fmt: skip
+            out = gitdiff.patch(
+                self.repo, "--no-renames", "-U0", self.compare_sha, self.head_sha, "--", path
+            )
             added: set[int] = set()
             removed: set[int] = set()
             for line in out.splitlines():
