@@ -239,6 +239,8 @@ def connect_public(host: str, port: int) -> socket.socket:
 
 
 _CONNECT = re.compile(rb"^CONNECT ([A-Za-z0-9.-]{1,253}):(\d{1,5}) HTTP/1\.[01]\r\n")
+CLIENT_TIMEOUT = 30.0  # seconds a client may take to send its CONNECT request
+MAX_HEAD = 8192  # bytes of request line and headers the proxy reads before refusing
 
 
 class IndexProxy:
@@ -274,16 +276,24 @@ class IndexProxy:
 
     def _refuse(self, client: socket.socket, status: str, what: str) -> None:
         self.denied.add(what)
-        client.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
+        try:
+            client.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
+        except OSError:
+            pass  # the client already hung up; it was refused either way
 
     def _handle(self, client: socket.socket) -> None:
-        client.settimeout(30)
-        head = b""
-        while b"\r\n\r\n" not in head and len(head) < 8192:
-            chunk = client.recv(4096)
-            if not chunk:
-                return
-            head += chunk
+        client.settimeout(CLIENT_TIMEOUT)
+        try:
+            head = _read_head(client)
+        except OSError as e:  # the client stalled or reset before finishing its request
+            self.denied.add(f"incomplete request ({e.__class__.__name__})")
+            return
+        if not head:
+            return
+        if b"\r\n\r\n" not in head:
+            self._refuse(client, "431 Request Header Fields Too Large",
+                         f"request head over {MAX_HEAD} bytes")  # fmt: skip
+            return
         match = _CONNECT.match(head)
         if match is None:
             first = head.split(b"\r\n", 1)[0][:80].decode("ascii", "replace")
@@ -299,11 +309,27 @@ class IndexProxy:
             self._refuse(client, "502 Bad Gateway", f"{host}:{port} ({e.__class__.__name__})")
             return
         self.contacted.add(host)
-        client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        rest = head.split(b"\r\n\r\n", 1)[1]
-        if rest:
-            upstream.sendall(rest)
+        try:
+            client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            rest = head.split(b"\r\n\r\n", 1)[1]
+            if rest:
+                upstream.sendall(rest)
+        except OSError:  # either side hung up before the tunnel started
+            upstream.close()
+            return
         _relay(client, upstream)
+
+
+def _read_head(client: socket.socket) -> bytes:
+    """The request line and headers, up to ``MAX_HEAD`` bytes (empty if the client hung up
+    first). The result may stop short of the blank line when the head is too large."""
+    head = b""
+    while b"\r\n\r\n" not in head and len(head) < MAX_HEAD:
+        chunk = client.recv(4096)
+        if not chunk:
+            return b""
+        head += chunk
+    return head
 
 
 def _relay(a: socket.socket, b: socket.socket) -> None:
