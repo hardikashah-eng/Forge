@@ -95,18 +95,19 @@ def syntax_findings(root: Path, files: list[str]) -> list[Finding]:
         parser = codemodel._parser(codemodel.LANGS[language].grammar)  # noqa: SLF001
         tree = parser.parse(text.encode())
         stack: list[ts.Node] = [tree.root_node]
-        while stack:
+        while stack:  # depth-first in source order, so the first error in the file is found
             node = stack.pop()
             if node.type == "ERROR" or node.is_missing:
                 line = node.start_point[0] + 1
-                lines = text.splitlines()
+                # tree-sitter rows end only at "\n"; splitlines() also splits at \f, \u2028...
+                lines = text.split("\n")
                 out.append(
                     Finding(kind="type", tool="tree-sitter", code="syntax-error", path=path,
                             line=line, message="syntax error",
                             snippet=lines[line - 1].strip() if line <= len(lines) else "")
                 )  # fmt: skip
                 break
-            stack.extend(node.children)
+            stack.extend(reversed(node.children))
     return out
 
 
