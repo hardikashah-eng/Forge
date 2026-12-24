@@ -22,6 +22,8 @@ forge mutate --base origin/main --allow-exec --sandbox-user forge-sandbox \
 
 The same way `forge tests run` does ([trust-model.md](trust-model.md#trusted-test-evidence)): the PR's code with the target branch's test files and runner config, the PR's new tests too, setup and test commands from the standards on the policy revision, optionally as an unprivileged sandbox user. Forge adds three environment variables to the test command: `PYTHONPATH` and `PYTEST_PLUGINS` load its plugin (copied next to the run, outside the repo), and `PYTHONHASHSEED=0` keeps set and dict order the same from run to run.
 
+`--timeout` (seconds for setup and each run, default 1800) must be at least 1; a smaller value exits 2 before anything runs, instead of timing every step out and reporting `setup failed (124)`.
+
 The plugin is one file of standard-library Python (`src/forge/_covmap_plugin.py`) that runs inside the test process on any Python from 3.8:
 
 | Python | Tracer |

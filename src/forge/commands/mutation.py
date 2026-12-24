@@ -64,6 +64,12 @@ def run(args: argparse.Namespace) -> int | None:
         print("forge: --max-mutants, --per-line and --max-seconds must be at least 1",
               file=sys.stderr)  # fmt: skip
         return 2
+    if args.timeout < 1 or (args.mutant_timeout is not None and args.mutant_timeout < 1):
+        # A timeout below 1 s times every run out at once; a mutant that times out counts
+        # as caught, so --mutant-timeout -1 would score 100% with no test run.
+        print("forge: --timeout and --mutant-timeout must be at least 1 second",
+              file=sys.stderr)  # fmt: skip
+        return 2
     budget = mutation.Budget(max_mutants=args.max_mutants, per_line=args.per_line,
                              max_seconds=args.max_seconds)  # fmt: skip
     try:

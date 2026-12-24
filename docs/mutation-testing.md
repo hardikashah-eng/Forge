@@ -67,7 +67,7 @@ Selection only skips runs that can't change a verdict (barring order-dependent t
 | `--per-line` | 1 | (it limits, never fails) |
 | `--max-seconds` | 900 | `n/a`, not a partial score |
 
-The budget counts mutants, not seconds, so a slower machine gets the same answer. The wall-clock cap is only a safety net. Other `n/a` reasons: no Python test runner, setup failed, no test passed on the unmutated head. With no changed Python source lines the status is `none`. Changed files in other languages are listed as not measured.
+The budget counts mutants, not seconds, so a slower machine gets the same answer. The wall-clock cap is only a safety net. The budget settings, `--timeout` and `--mutant-timeout` must be at least 1; a smaller value exits 2 before anything runs, because a timeout below a second would time every mutant out, and a timed-out mutant counts as caught. Other `n/a` reasons: no Python test runner, setup failed, no test passed on the unmutated head. With no changed Python source lines the status is `none`. Changed files in other languages are listed as not measured.
 
 ## The evidence file
 
