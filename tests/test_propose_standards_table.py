@@ -67,6 +67,11 @@ def test_unread_file_lines_up_with_the_headers() -> None:
     assert row == ["", "(ruff config)", "", "`ruff.toml`", "not-read: ruff uses .ruff.toml first"]
 
 
+def test_unread_file_without_a_note_shows_its_status_alone() -> None:
+    (row,) = _rows(_proposal([], [ConfigFile(".eslintrc.js", "eslint", "not-read")]))
+    assert row == ["", "(eslint config)", "", "`.eslintrc.js`", "not-read"]
+
+
 def test_pipe_in_a_malformed_note_stays_in_its_cell() -> None:
     files = [ConfigFile(".clang-tidy", "clang-tidy", "malformed", "expected a|b here")]
     (row,) = _rows(_proposal([], files))

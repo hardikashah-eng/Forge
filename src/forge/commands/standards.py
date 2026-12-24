@@ -51,7 +51,7 @@ def _table(proposal: adopt.Proposal) -> list[str]:
     for f in proposal.configs.files:
         if f.status != "read":
             # the whole file: its path under Source and its status under Status, like a setting
-            status = f"{f.status}: {f.note}" if f.note else f.status
+            status = ": ".join(filter(None, (f.status, f.note)))
             lines.append(f"| | ({_cell(f.linter)} config) | | {_code(f.path)} | "
                          f"{_cell(status)} |")  # fmt: skip
     return lines
@@ -68,8 +68,8 @@ def run(args: argparse.Namespace) -> int | None:
         print("forge: no linter settings found; Forge's default standards apply",
               file=sys.stderr)  # fmt: skip
         rows = _table(proposal)
-        for line in rows if len(rows) > 2 else []:  # the files it couldn't read, if any
-            print(line, file=sys.stderr)
+        if len(rows) > 2:  # the files it couldn't read, under the header
+            print("\n".join(rows), file=sys.stderr)
         return 0
     to_stdout = str(args.out_dir) == "-"
     out_dir = args.out_dir if to_stdout or args.out_dir.is_absolute() else args.repo / args.out_dir
