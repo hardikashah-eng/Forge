@@ -85,10 +85,15 @@ class Context:
         return self._hunks[path]
 
     def git(self, *args: str) -> str:
-        """Run a read-only git command in the repository and return its output."""
+        """Run a read-only git command in the repository and return its output.
+
+        Read as UTF-8 whatever the locale, with undecodable bytes replaced: an old commit
+        message or a Latin-1 source file in a diff must not stop the whole scoring run.
+        """
         return subprocess.run(
-            ["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True
-        ).stdout
+            ["git", "-C", str(self.repo), *args],
+            capture_output=True, encoding="utf-8", errors="replace", check=True,
+        ).stdout  # fmt: skip
 
     def trailers(self, key: str) -> list[str]:
         """Values of a git trailer (e.g. ``Forge-Scope``) in the PR's commit messages.
