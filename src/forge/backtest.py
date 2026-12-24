@@ -293,6 +293,12 @@ def _section(m: Metrics, heading: str) -> list[str]:
     ]
 
 
+def _cell(text: str) -> str:
+    """``text`` for one Markdown table cell: on one line, with ``|`` escaped, so a PR title
+    such as ``Support a | b`` doesn't split into an extra cell that GitHub drops."""
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
 def report(rows: list[Row], m: Metrics, title: str, m_any: Metrics | None = None) -> str:
     lines = [
         f"# Backtest: {title}",
@@ -320,7 +326,7 @@ def report(rows: list[Row], m: Metrics, title: str, m_any: Metrics | None = None
         "",
         "| PR | Commit | Gate | Labels | Title |",
         "|---|---|---|---|---|",
-        *[f"| {r.pr} | `{r.sha}` | {r.gate} | {'; '.join(r.labels)} | {r.title} |"
+        *[f"| {r.pr} | `{r.sha}` | {r.gate} | {_cell('; '.join(r.labels))} | {_cell(r.title)} |"
           for r in rows if r.positive_any],
         "",
     ]  # fmt: skip
