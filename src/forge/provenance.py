@@ -330,6 +330,8 @@ def markdown(summary: Summary) -> str:
     """The scorecard section: who wrote the added lines. Not scored."""
     if not summary.lines:
         return ""
+    from forge.mdtable import code  # here, not at the top: keeps clear of open import edits
+
     pct = {k: 100 * v / summary.lines for k, v in summary.by_kind.items()}
     parts = ", ".join(f"{k} {pct[k]:.0f}%" for k in ("ai", "mixed", "human", "unknown")
                       if k in pct)  # fmt: skip
@@ -337,8 +339,8 @@ def markdown(summary: Summary) -> str:
              f"{parts}</summary>", "", "| File | AI | Mixed | Human | Unknown |",
              "|---|---|---|---|---|"]  # fmt: skip
     for path, c in sorted(summary.files.items()):
-        lines.append(f"| `{path}` | {c.get('ai', 0)} | {c.get('mixed', 0)} | {c.get('human', 0)} "
-                     f"| {c.get('unknown', 0)} |")  # fmt: skip
+        lines.append(f"| {code(path)} | {c.get('ai', 0)} | {c.get('mixed', 0)} "
+                     f"| {c.get('human', 0)} | {c.get('unknown', 0)} |")  # fmt: skip
     if summary.by_agent:
         agents = ", ".join(f"{a} ({n} lines)" for a, n in summary.by_agent.most_common())
         lines += ["", f"Agents: {agents}"]
