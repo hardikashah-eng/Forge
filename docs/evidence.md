@@ -19,7 +19,7 @@ osv-scanner scan source --format sarif --output osv.sarif .
 forge score --base origin/main --sarif semgrep.sarif osv.sarif
 ```
 
-Or set `FORGE_SARIF` to the report paths (separated by `:` on Linux and macOS). MCP: `score_pr(..., sarif_paths=[...])`.
+Or set `FORGE_SARIF` to the report paths (separated by `:` on Linux and macOS). MCP: `score_pr(..., sarif_paths=[...])`, for that call only; without it, the server's own `FORGE_SARIF` applies.
 
 Only findings on lines the PR added or modified count; everything else is reported as pre-existing. Critical and high findings block, medium goes to review. Without reports, Security is *not measured* and passes; reports that are named but missing or unreadable block.
 

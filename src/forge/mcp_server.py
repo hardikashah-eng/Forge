@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +150,28 @@ def check_tests(repo_path: str, base: str, head: str = "HEAD") -> dict[str, Any]
     }
 
 
+@contextmanager
+def _env_for_call(name: str, value: str | None) -> Iterator[None]:
+    """Set ``name`` for one tool call, then put back what the server started with.
+
+    The server is long-lived: a value left behind by one call would feed every later
+    call, so a different repo or PR would be scored with another call's evidence.
+    ``None`` leaves the variable as it is.
+    """
+    if value is None:
+        yield
+        return
+    before = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = before
+
+
 @server.tool()
 def score_pr(
     repo_path: str,
@@ -161,22 +185,23 @@ def score_pr(
 ) -> dict[str, Any]:
     """Score every scorecard dimension for a change and apply the gates.
 
-    ``sarif_paths``: trusted scanner reports (SARIF) for the Security dimension.
+    ``sarif_paths``: trusted scanner reports (SARIF) for the Security dimension, for this
+    call only; omitted, Security reads the server's own ``FORGE_SARIF``, if any.
     Returns the scorecard (each dimension's score, gate, signals and items, plus one
     fingerprint) and the Markdown that Forge posts on the PR. The result is the same for
     every agent that asks.
     """
-    if sarif_paths is not None:
-        os.environ["FORGE_SARIF"] = os.pathsep.join(sarif_paths)
-    card = scorecard.score(
-        Path(repo_path),
-        base,
-        head,
-        policy_ref=policy_ref,
-        only=only,
-        allow_exec=allow_exec,
-        test_evidence=_load_evidence(test_evidence_path),
-    )
+    sarif = None if sarif_paths is None else os.pathsep.join(sarif_paths)
+    with _env_for_call("FORGE_SARIF", sarif):
+        card = scorecard.score(
+            Path(repo_path),
+            base,
+            head,
+            policy_ref=policy_ref,
+            only=only,
+            allow_exec=allow_exec,
+            test_evidence=_load_evidence(test_evidence_path),
+        )
     return {"scorecard": card.model_dump(mode="json"), "markdown": report.scorecard_markdown(card)}
 
 
