@@ -24,12 +24,13 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
 _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -266,6 +267,15 @@ class Pricing(BaseModel):
     currency: str = "USD"
     models: dict[str, Price]  # model id, or a prefix of one
     runner_per_minute: float = 0.0  # compute cost of the sandbox
+
+    @field_validator("as_of", mode="before")
+    @classmethod
+    def _iso_date(cls, value: Any) -> Any:
+        # YAML reads an unquoted ``as_of: 2026-12-18`` as a date, not a string: keep it,
+        # in ISO form, so the table doesn't have to quote it.
+        if isinstance(value, date):
+            return value.isoformat()
+        return value
 
     def price_for(self, model: str) -> Price | None:
         matches = [k for k in self.models if model == k or model.startswith(k)]
