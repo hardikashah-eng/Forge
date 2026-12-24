@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import meter, qualify, registry, suite
+from forge import agent_compare, meter, qualify, registry, suite
 from forge.registry import RegistryError
 
 
@@ -282,7 +282,7 @@ def compare_markdown(root: Path, names: list[str]) -> str:
     row("Blocked at gate", [str(sum(1 for x in t if x.get("gate") == "block")) for t in tracks])
     same_suite = {x.suite_fingerprint for s in statuses if (x := q(s))}
     note = "" if len(same_suite) <= 1 else "\n\nThese agents qualified on different suites."
-    return "\n".join(lines) + note
+    return "\n".join(lines) + note + agent_compare.registry_section(root, names)
 
 
 def _registry(args: argparse.Namespace) -> int:
