@@ -518,7 +518,10 @@ class _TreeSitter:
         self.lang = lang
         self.path = path
         self.src = text.encode("utf-8", errors="replace")
-        self.lines = text.splitlines()
+        # Rows as tree-sitter counts them: it breaks lines at "\n" only, while
+        # str.splitlines() also breaks at \f, \v, \x1c-\x1e, \x85, U+2028, U+2029 and a
+        # lone \r, which would shift every row below such a character.
+        self.lines = text.split("\n")
         grammar = lang.tsx_grammar if lang.tsx_grammar and path.endswith(".tsx") else lang.grammar
         self.tree = _parser(grammar).parse(self.src)
 
