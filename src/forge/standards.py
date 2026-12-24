@@ -148,6 +148,10 @@ def _source_defaults_dir() -> Path:
 
 
 def _default_bytes(language: str) -> bytes:
+    # ``language`` becomes part of a file path: a name that isn't one of the shipped
+    # languages (``../x``, an absolute path) would read some other .yaml file.
+    if language not in available_languages():
+        raise ValueError(f"unknown language {language!r}; have {available_languages()}")
     packaged = resources.files("forge").joinpath("_standards", f"{language}.yaml")
     if packaged.is_file():
         return packaged.read_bytes()

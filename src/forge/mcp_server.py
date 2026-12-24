@@ -409,7 +409,10 @@ def list_standards(language: str | None = None, repo_path: str | None = None) ->
 
     With ``repo_path``, the repo's ``.forge/standards/<language>.yaml`` overrides apply.
     """
-    languages = [language] if language else std_mod.available_languages()
+    known = std_mod.available_languages()
+    if language and language not in known:
+        return {"error": f"{language!r} is not a known language; have {known}"}
+    languages = [language] if language else known
     out: dict[str, Any] = {}
     for lang in languages:
         loaded = std_mod.load(lang, Path(repo_path) if repo_path else None)
