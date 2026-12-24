@@ -22,6 +22,7 @@ def run(args: argparse.Namespace) -> int | None:
         return None
     loaded, problems = custom_dimensions.load(args.repo)
     built_in = set(scorecard.available())
+    problems += _duplicate_ids(loaded)
     for item in loaded:
         spec = item.spec
         missing = [s.collector for s in spec.scoring.signals
@@ -36,3 +37,13 @@ def run(args: argparse.Namespace) -> int | None:
     if not loaded and not problems:
         print(f"forge: no dimension files in {args.repo / custom_dimensions.DIRECTORY}")
     return 1 if problems else 0
+
+
+def _duplicate_ids(loaded: list[custom_dimensions.Loaded]) -> list[str]:
+    """One problem per id that more than one file defines. Results are keyed by id, so two
+    files with one id would both be scored under it and lookups would see only the first."""
+    paths: dict[str, list[str]] = {}
+    for item in loaded:
+        paths.setdefault(item.spec.id, []).append(item.path)
+    return [f"{', '.join(files)}: id {dimension_id!r} is defined by {len(files)} files"
+            for dimension_id, files in sorted(paths.items()) if len(files) > 1]  # fmt: skip
