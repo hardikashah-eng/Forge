@@ -264,18 +264,25 @@ def _py_is_trivial(node: ast.AST) -> bool:
     return False
 
 
-def _python_tests(tree: ast.Module) -> list[TestCase]:
-    found: list[TestCase] = []
+def _py_skip_decorated(decorators: list[ast.expr]) -> bool:
+    """Whether any of these decorators skips a test or class: only what one names counts
+    (``pytest.mark.skipif``, ``unittest.skip``), never its arguments, so
+    ``@mock.patch("app.skip_cache")`` or a parametrize value of "skip" doesn't."""
+    callees = (ast.unparse(d.func if isinstance(d, ast.Call) else d) for d in decorators)
+    return any(w in name for name in callees for w in _PY_SKIP_WORDS)
 
-    def skipped_by(decorators: list[ast.expr]) -> bool:
-        return any(w in ast.unparse(d) for d in decorators for w in _PY_SKIP_WORDS)
+
+def _python_tests(tree: ast.Module) -> list[TestCase]:
+    """Every ``test*`` function, also inside ``Test*`` classes, with its assertion counts
+    and whether a decorator, its class or a skip call inside it skips it."""
+    found: list[TestCase] = []
 
     def visit(body: list[ast.stmt], class_skipped: bool, prefix: str) -> None:
         for node in body:
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
                 visit(
                     node.body,
-                    class_skipped or skipped_by(node.decorator_list),
+                    class_skipped or _py_skip_decorated(node.decorator_list),
                     f"{prefix}{node.name}.",
                 )
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
@@ -303,7 +310,9 @@ def _python_tests(tree: ast.Module) -> list[TestCase]:
                         start=node.lineno,
                         end=node.end_lineno or node.lineno,
                         asserts=asserts,
-                        skipped=class_skipped or skipped_by(node.decorator_list) or skip_call,
+                        skipped=class_skipped
+                        or _py_skip_decorated(node.decorator_list)
+                        or skip_call,
                         trivial=trivial,
                     )
                 )
