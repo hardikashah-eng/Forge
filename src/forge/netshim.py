@@ -55,17 +55,34 @@ def loopback_up() -> bool:
 
 
 def _pump(src: socket.socket, dst: socket.socket) -> None:
+    """Copy ``src`` to ``dst`` until ``src`` ends, then pass that end on as a half-close.
+
+    A peer that shuts down only its write side (``nc -N``, a client that sends its
+    request and then ``shutdown(SHUT_WR)``) still reads the reply, so the other
+    direction keeps running. Only an error tears both directions down.
+    """
     try:
         while data := src.recv(65536):
             dst.sendall(data)
+        dst.shutdown(socket.SHUT_WR)
     except OSError:
-        pass
-    finally:
         for s in (src, dst):
             try:
                 s.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+
+def _relay_connection(client: socket.socket, upstream: socket.socket) -> None:
+    """Pump both directions of one relayed connection, then close both sockets."""
+    replies = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+    replies.start()
+    try:
+        _pump(client, upstream)
+        replies.join()
+    finally:
+        client.close()
+        upstream.close()
 
 
 def _serve_relay(listener: socket.socket, target: str) -> None:
@@ -81,8 +98,7 @@ def _serve_relay(listener: socket.socket, target: str) -> None:
             client.close()
             upstream.close()
             continue
-        for a, b in ((client, upstream), (upstream, client)):
-            threading.Thread(target=_pump, args=(a, b), daemon=True).start()
+        threading.Thread(target=_relay_connection, args=(client, upstream), daemon=True).start()
 
 
 def start_relay(port: int, target: str) -> socket.socket:
