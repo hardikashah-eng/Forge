@@ -18,13 +18,14 @@ therefore broke provenance:
 
 ## Change
 
-`attribute` reads the head's submodule paths once (`git ls-tree -r -z <head>`, entries of
-mode `160000`) and skips them. Everything else is unchanged: the lines of ordinary files,
-symlinks included, are blamed and attributed as before.
+`attribute` now takes its files from a new private helper, `_file_lines(repo, base, head)`:
+the added lines from `_added_lines`, minus the head's submodules, read once with
+`git ls-tree -r -z <head>` (entries of mode `160000`). Everything else is unchanged: the
+lines of ordinary files, symlinks included, are blamed and attributed as before.
 
-A new private helper `_submodules(repo, rev)` does the listing. It reads git's output as bytes
-and decodes paths as UTF-8 with replacement, so a non-UTF-8 file name elsewhere in the tree
-can't raise a new error.
+The helper reads git's output as bytes and decodes paths as UTF-8 with replacement, so a
+non-UTF-8 file name elsewhere in the tree can't raise a new error. Keeping the filter out of
+`attribute` leaves that function's complexity as it was.
 
 ## What can move
 

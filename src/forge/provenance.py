@@ -277,16 +277,9 @@ def _span_at(sources: Sources, path: str, line: int, origin: tuple[str, str, int
 
 
 def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
-    """Attribute every line the PR adds (base → head).
-
-    A submodule's diff is one ``Subproject commit`` line, but nobody wrote it in this repo
-    and ``git blame`` has no file to read there, so submodules are left out.
-    """
+    """Attribute every line the PR adds (base → head)."""
     summary = Summary(problems=list(sources.problems))
-    submodules = _submodules(repo, head)
-    for path, lines in sorted(_added_lines(repo, base, head).items()):
-        if path in submodules:
-            continue
+    for path, lines in sorted(_file_lines(repo, base, head).items()):
         spans = [_span_at(sources, path, line, origin)
                  for line, origin in sorted(_blame(repo, head, path, lines).items())]  # fmt: skip
         counts = Counter(span.kind if span else "unknown" for span in spans)
@@ -297,14 +290,20 @@ def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
     return summary
 
 
-def _submodules(repo: Path, rev: str) -> set[str]:
-    """Paths of the submodules (gitlinks, mode 160000) in the tree at ``rev``."""
+def _file_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
+    """The lines the change adds, per file, without submodules.
+
+    A submodule's diff is one ``+Subproject commit`` line, but nobody wrote it in this repo
+    and ``git blame`` has no file to read at a gitlink (mode 160000), so it is left out.
+    """
     listing = subprocess.run(
-        ["git", "-C", str(repo), "ls-tree", "-r", "-z", rev], capture_output=True, check=True
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", head], capture_output=True, check=True
     ).stdout
     entries = (entry.partition(b"\t") for entry in listing.split(b"\0"))
-    return {path.decode("utf-8", "replace") for meta, _, path in entries
-            if meta.startswith(b"160000 ")}  # fmt: skip
+    submodules = {path.decode("utf-8", "replace") for meta, _, path in entries
+                  if meta.startswith(b"160000 ")}  # fmt: skip
+    added = _added_lines(repo, base, head)
+    return {path: lines for path, lines in added.items() if path not in submodules}
 
 
 def commits(repo: Path, base: str, head: str) -> list[str]:
