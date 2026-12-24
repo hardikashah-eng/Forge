@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from forge import __version__, numstat, scorecard
 from forge import spec as spec_mod
@@ -41,6 +41,16 @@ class Member(BaseModel):
 class Manifest(BaseModel):
     link: str
     members: list[Member]
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> Manifest:
+        """Each member's name keys its scores, reasons and linked-merge state, so a name
+        used twice would show one member's results as the other's."""
+        names = [m.name for m in self.members]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"member names must be unique; repeated: {', '.join(repeated)}")
+        return self
 
 
 class MemberResult(BaseModel):
