@@ -167,6 +167,35 @@ def _go_modules(tree: Path) -> list[tuple[str, str]]:
     return sorted(found, key=lambda m: -len(m[0]))
 
 
+# TypeScript resolves a relative import written with the JavaScript extension it compiles to
+# (``moduleResolution`` node16 and nodenext require it, bundler allows it) to the source file:
+# ``./a.js`` -> ``a.ts``/``a.tsx``, ``./a.jsx`` -> ``a.tsx``, ``./a.mjs`` -> ``a.mts``,
+# ``./a.cjs`` -> ``a.cts``.
+_JS_EXTS = (".jsx", ".mjs", ".cjs", ".js")
+
+
+def _ts_target(rel: str, imp: str) -> str | None:
+    """The graph node a TypeScript relative import names, or ``None`` for a package import.
+
+    Written the way TypeScript resolves it: with or without an extension (``.ts`` or the
+    ``.js`` it compiles to), and ``dir``, ``dir/index`` and ``dir/index.js`` all name the
+    folder's ``index`` file, which ``_node_of`` folds into the folder."""
+    if not imp.startswith("."):
+        return None
+    joined = Path(_parent(rel), imp).as_posix()
+    parts: list[str] = []
+    for part in joined.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in (".", ""):
+            parts.append(part)
+    target = "/".join(parts)
+    js = next((ext for ext in _JS_EXTS if target.endswith(ext)), None)
+    target = target.removesuffix(js) if js else _strip(target)
+    return target.removesuffix("/index")
+
+
 def _resolve_other(tree: Path, rel: str, imp: str, lang: str, nodes: set[str],
                    go_mods: list[tuple[str, str]]) -> str | None:  # fmt: skip
     if lang == "go":
@@ -197,18 +226,8 @@ def _resolve_other(tree: Path, rel: str, imp: str, lang: str, nodes: set[str],
                 return candidate
         return None
     if lang == "typescript":
-        if not imp.startswith("."):
-            return None
-        joined = Path(_parent(rel), imp).as_posix()
-        parts: list[str] = []
-        for part in joined.split("/"):
-            if part == "..":
-                if parts:
-                    parts.pop()
-            elif part not in (".", ""):
-                parts.append(part)
-        target = _strip("/".join(parts))
-        return target if target in nodes else None
+        node = _ts_target(rel, imp)
+        return node if node in nodes else None
     # C++: quoted includes, relative to the file, then the repo's usual include roots
     if imp.startswith("<"):
         return None
