@@ -47,15 +47,34 @@ def _request(auth: str, method: str, url: str, body: dict[str, Any] | None = Non
                              "the Bitbucket API")  # fmt: skip
 
 
-def _paged(auth: str, url: str) -> list[dict[str, Any]]:
+class PageLimitError(ValueError):
+    """A Bitbucket list had more pages than Forge reads; don't act on the part that was read.
+
+    A ``ValueError``, so ``forge post-bitbucket`` skips the comment with a message (as it
+    does for other bad API data) and still sets the build status.
+    """
+
+
+def _paged(auth: str, url: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Every item of a Bitbucket list, following its ``next`` links for up to ``limit`` pages.
+
+    If the last page read still has a ``next`` link, the list is longer than Forge reads:
+    this raises ``PageLimitError`` rather than return the first ``limit`` pages, because a
+    caller looking for its own comment would take a list cut short as one without it.
+    """
     items: list[dict[str, Any]] = []
     next_url: str | None = url
-    for _ in range(50):
+    for _ in range(limit):
         if not next_url:
-            break
+            return items
         page = _request(auth, "GET", next_url)
         items += page.get("values", [])
         next_url = page.get("next")
+    if next_url:
+        raise PageLimitError(
+            f"{url} has more than {limit} pages ({len(items)} items read) and Forge reads "
+            f"only the first {limit}, so it won't act on part of the list"
+        )
     return items
 
 
