@@ -112,7 +112,9 @@ def _layer_of(module: str, layers: list[list[str]], sep: str = ".") -> int | Non
 
 
 _TS_EXTS = (".ts", ".tsx", ".mts", ".cts", "/index.ts", "/index.tsx")
-_EXT = (".tsx", ".ts", ".mts", ".cts", ".rs", ".go")
+# A declaration file's extension is ``.d.ts`` (``.d.mts``, ``.d.cts``), not ``.ts``: TypeScript
+# resolves ``./types`` to ``types.d.ts``, so its node is ``types``. Longest suffix first.
+_EXT = (".d.ts", ".d.mts", ".d.cts", ".tsx", ".ts", ".mts", ".cts", ".rs", ".go")
 
 
 def _strip(path: str) -> str:
