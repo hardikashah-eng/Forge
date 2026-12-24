@@ -175,7 +175,15 @@ def read_records(out: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None
 
 
 def name_of(node_id: str) -> str:
-    """A node id's test name, spelled as test evidence spells it (see testrun._junit)."""
+    """A node id's test name, spelled as test evidence spells it (see testrun._junit).
+
+    The parameter part goes first: it can hold ``::`` and brackets of its own
+    (``test_x[std::vector]``). Class and function names are identifiers, so the first
+    ``[`` after the file part starts it; the file part itself may hold brackets.
+    """
+    path, sep, rest = node_id.partition("::")
+    if sep:
+        node_id = f"{path}{sep}{rest.partition('[')[0]}"
     parts = node_id.split("::")
     name = parts[-1]
     if len(parts) >= 3 and parts[-2][:1].isupper() and parts[-2].startswith("Test"):
