@@ -234,22 +234,27 @@ class PythonRunner:
             *spec.flags,
             "--config-file",
             str(empty_config),
-            "--cache-dir",
-            str(work / "mypy-cache"),
             "--follow-imports=silent",
             "--no-error-summary",
             "--show-error-codes",
             "--no-color-output",
             "--no-pretty",
         ]
-        proc = _tool(*args, "--", *files, cwd=root)
-        if proc.returncode not in (0, 1):
-            result.checks_failed_to_run["typecheck"] = (proc.stderr or proc.stdout).strip()[:500]
-            return
+        # mypy refuses to check two files with the same module name in one run ("Duplicate
+        # module named"), so files like a/main.py and b/main.py are checked in separate runs.
+        outputs: list[str] = []
+        for i, group in enumerate(_mypy_groups(root, files)):
+            cache = work / ("mypy-cache" if i == 0 else f"mypy-cache-{i}")
+            proc = _tool(*args, "--cache-dir", str(cache), "--", *group, cwd=root)
+            if proc.returncode not in (0, 1):
+                failed = (proc.stderr or proc.stdout).strip()[:500]
+                result.checks_failed_to_run["typecheck"] = failed
+                return
+            outputs.append(proc.stdout)
         result.checks_run.append("typecheck")
         result.tool_versions["mypy"] = _version("mypy", root)
         found: list[Finding] = []
-        for raw in proc.stdout.splitlines():
+        for raw in "\n".join(outputs).splitlines():
             match = _MYPY_LINE.match(raw)
             if not match:
                 continue
@@ -299,3 +304,34 @@ def unseen_import_effects(findings: list[Finding]) -> list[Finding]:
             )
         out.append(f)
     return out
+
+
+def _mypy_module(root: Path, path: str) -> str:
+    """The module name mypy gives a file it is passed: packages up to the first directory
+    without an ``__init__.py`` (mypy's default, without ``--explicit-package-bases``)."""
+    rel = Path(path)
+    names = [] if rel.stem == "__init__" else [rel.stem]
+    directory = rel.parent
+    while directory.name and any(
+        (root / directory / init).is_file() for init in ("__init__.py", "__init__.pyi")
+    ):
+        names.insert(0, directory.name)
+        directory = directory.parent
+    return ".".join(names)
+
+
+def _mypy_groups(root: Path, files: list[str]) -> list[list[str]]:
+    """Split files into as few mypy runs as keep each module name once per run, in order.
+
+    Without a duplicate this is one run of all the files, as before.
+    """
+    groups: list[tuple[set[str], list[str]]] = []
+    for path in files:
+        module = _mypy_module(root, path)
+        group = next((g for g in groups if module not in g[0]), None)
+        if group is None:
+            group = (set(), [])
+            groups.append(group)
+        group[0].add(module)
+        group[1].append(path)
+    return [paths for _, paths in groups]
