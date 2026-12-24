@@ -37,7 +37,7 @@ class SignalFit(BaseModel):
 class DimensionFit(BaseModel):
     id: str
     signals: list[SignalFit] = Field(default_factory=list)
-    threshold: float | None = None  # riskiness 0..1 at which to send to review
+    threshold: float | None = None  # riskiness 0..1 above which to send to review
     test_auc: float | None = None
     size_auc: float | None = None
     lift: float | None = None
@@ -149,7 +149,11 @@ def _bootstrap_lift(scores: list[float], size: list[float], y: list[bool], sw: l
 
 
 def _threshold(scores: list[float], budget: float, sw: list[float]) -> float:
-    """The riskiness above which at most ``budget`` of PRs (by weight) are flagged."""
+    """The riskiness above which at most ``budget`` of PRs (by weight) are flagged.
+
+    Only scores strictly above it are flagged: riskiness is clamped to 0..1, so many PRs tie
+    at the same value, and flagging the tie at the quantile could send every PR to review.
+    """
     return _quantile(scores, 1 - budget, sw) if scores else 1.0
 
 
@@ -190,7 +194,7 @@ def _fit_dimension(dim: str, fit: list[Row], pick: list[Row], test: list[Row],
     threshold = _threshold(_score(_matrix(pick, dim, ids), weights), budget, _w(pick))
     test_scores = _score(_matrix(test, dim, ids), weights)
     y_test = [y_of(r) for r in test]
-    flagged = [s >= threshold for s in test_scores]
+    flagged = [s > threshold for s in test_scores]
     tw = _w(test)
     positives = sum(w for w, y in zip(tw, y_test, strict=True) if y)
     size_test = _size(test)
@@ -278,7 +282,7 @@ def markdown(c: Calibration) -> str:
         if c.fitted:
             lines += [f"Test AUC {f(d.test_auc)} vs size {f(d.size_auc)}; lift {f(d.lift)} "
                       f"(95% CI {d.lift_ci or 'n/a'}); catch rate {f(d.test_catch_rate)} "
-                      f"at review load {f(d.test_review_load)}; threshold {f(d.threshold)}.",
+                      f"at review load {f(d.test_review_load)}; review above {f(d.threshold)}.",
                       ""]  # fmt: skip
         else:
             lines += [f"Size alone: AUC {f(d.size_auc)}.", ""]
