@@ -192,24 +192,104 @@ def _runner(path: str, before: str, after: str) -> list[Finding]:
     return out
 
 
-def _coverage(path: str, before: str, after: str) -> list[Finding]:
-    def thresholds(text: str) -> dict[str, float]:
-        found: dict[str, float] = {}
-        for match in _COVERAGE.finditer(text):
-            key = match.group(1).strip().strip('"').rstrip(":= ").strip()
-            found.setdefault(key, float(match.group(2)))
-        return found
+# a mapping key that opens a block: nothing after the colon but a block-scalar marker or a comment
+_YAML_KEY = re.compile(
+    r"^\s*(?:-\s+)?['\"]?([^'\"#:\s][^'\"#:]*?)['\"]?\s*:\s*(?:[|>][-+0-9]*)?\s*(?:#.*)?$"
+)
+_SECTION = re.compile(r"^\s*\[([^\]\n]+)\]\s*$", re.M)
+_TOKEN = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`[^`]*`|//[^\n]*|[{}]")
+_OBJECT_KEY = re.compile(r"(?:['\"]([^'\"\n]+)['\"]|([\w$]+))\s*:\s*$")
 
-    old, new = thresholds(before), thresholds(after)
+
+def _part(key: str) -> str:
+    """A key as it reads in a dotted path: bare when it's a plain word, else quoted."""
+    return key if re.fullmatch(r"[\w$-]+", key) else f"[{key!r}]"
+
+
+def _yaml_parents(lines: list[str]) -> list[str]:
+    """The mapping keys enclosing the last line, outermost first, read from indentation."""
+    last = lines[-1]
+    indent = len(last) - len(last.lstrip())
+    parents: list[str] = []
+    for line in reversed(lines[:-1]):
+        if indent == 0:
+            break
+        stripped = line.lstrip()
+        width = len(line) - len(stripped)
+        if not stripped or stripped.startswith("#") or width >= indent:
+            continue
+        indent = width
+        match = _YAML_KEY.match(line)
+        if match:
+            parents.insert(0, _part(match.group(1).strip()))
+    return parents
+
+
+def _object_parents(text: str) -> list[str]:
+    """The keys of the JS/JSON objects still open at the end of ``text``, outermost first."""
+    stack: list[str] = []
+    for token in _TOKEN.finditer(text):
+        if token.group(0) == "{":
+            key = _OBJECT_KEY.search(text, max(0, token.start() - 200), token.start())
+            stack.append(_part(key.group(1) or key.group(2)) if key else "")
+        elif token.group(0) == "}" and stack:
+            stack.pop()
+    return [key for key in stack if key]
+
+
+def _threshold_parents(path: str, text: str) -> list[str]:
+    """Where a threshold ending ``text`` sits: its YAML keys, INI/TOML section or JS objects."""
+    if path.endswith((".yml", ".yaml")):
+        return _yaml_parents(text.split("\n"))
+    if path.endswith((".toml", ".ini", ".cfg", ".coveragerc")):
+        sections = _SECTION.findall(text)
+        return [sections[-1].strip()] if sections else []
+    if path.endswith((".js", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".json")):
+        return _object_parents(text)
+    return []
+
+
+def _thresholds(path: str, text: str) -> dict[str, tuple[str, float, int]]:
+    """Every coverage threshold in ``text``, keyed by where it sits in the file.
+
+    The key is the threshold's enclosing keys plus its name (``coverage.status.patch.target``),
+    with ``#2``, ``#3``… on repeats at the same place, so a second threshold with the same name
+    is compared with its own counterpart instead of hiding behind the first.
+    """
+    found: dict[str, tuple[str, float, int]] = {}
+    for match in _COVERAGE.finditer(text):
+        name = match.group(1).rstrip(":= ").strip().strip('"')
+        where = ""
+        for part in [*_threshold_parents(path, text[: match.start()]), name]:
+            where += part if not where or part.startswith("[") else f".{part}"
+        key, repeat = where, 1
+        while key in found:
+            repeat += 1
+            key = f"{where}#{repeat}"
+        line = text[: match.start()].count("\n") + 1
+        found[key] = (name, float(match.group(2)), line)
+    return found
+
+
+def _coverage(path: str, before: str, after: str) -> list[Finding]:
+    old, new = _thresholds(path, before), _thresholds(path, after)
+    # a threshold that moved (its enclosing keys changed) is compared with an unmatched one of
+    # the same name in the head, in file order, so restructuring alone isn't a removal
+    moved = [key for key in new if key not in old]
     out: list[Finding] = []
-    for key, value in sorted(old.items()):
-        if key in new and new[key] < value:
-            out.append(_finding("coverage-threshold-lowered", path, _line_of(after, key),
-                                f"coverage threshold {key} lowered from {value:g} to "
-                                f"{new[key]:g}"))  # fmt: skip
-        elif key not in new:
+    for key, (name, value, _) in old.items():
+        counterpart = key if key in new else next((k for k in moved if new[k][0] == name), None)
+        if counterpart is None:
             out.append(_finding("coverage-threshold-lowered", path, 0,
                                 f"coverage threshold {key} ({value:g}) removed"))  # fmt: skip
+            continue
+        if counterpart != key:
+            moved.remove(counterpart)
+        _, now, line = new[counterpart]
+        if now < value:
+            out.append(_finding("coverage-threshold-lowered", path, line,
+                                f"coverage threshold {counterpart} lowered from {value:g} to "
+                                f"{now:g}"))  # fmt: skip
     return out
 
 
