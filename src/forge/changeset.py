@@ -137,15 +137,13 @@ def score_changeset(manifest: Manifest) -> Changeset:
     for dim_id in ids:
         present = [(r, d) for r in members for d in r.scorecard.dimensions if d.id == dim_id]
         sample = present[0][1]
-        dim_spec = spec_mod.load(sample.spec_path, sample.spec_sha256) if sample.spec_path else None
-        method = str(
-            (dim_spec.params.get("aggregate") if dim_spec else None)
-            or spec.params["default_method"]
-        )
+        first = present[0][0]
+        declared = scorecard.declared(first.member.repo, first.scorecard.policy_revision, sample)
+        method = str(declared.get("aggregate") or spec.params["default_method"])
         scored = [(r, d.score) for r, d in present if d.score is not None]
         max_c = {r.member.name: float(d.extra.get("max_criticality", 0.0)) for r, d in present}
         value = _aggregate(method, scored, max_c, spec.params)
-        gates = dict(dim_spec.params.get("gates", {})) if dim_spec else {}
+        gates = dict(declared.get("gates") or {})
         if all(d.extra.get("informational") for _, d in present):
             gates = {}  # every repo's policy demoted it, so the set's total can't gate either
         level, why = threshold_gate(value, sample.direction, gates)
@@ -161,6 +159,9 @@ def score_changeset(manifest: Manifest) -> Changeset:
         )
         if why:
             agg.reasons.append(f"change set {why}")
+        if len({d.spec_sha256 for _, d in present}) > 1:
+            agg.reasons.append(f"members define it differently; aggregated with "
+                               f"{first.member.name}'s definition")  # fmt: skip
         agg.reasons += [f"{r.member.name}: {d.gate}" for r, d in present if d.gate != "pass"]
         dimensions.append(agg)
 
