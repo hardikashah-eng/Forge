@@ -20,7 +20,7 @@ import shutil
 import subprocess
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -160,6 +160,42 @@ def track(root: Path, agent: str) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _read_json(path: Path, what: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:  # missing, unreadable, not UTF-8 or not JSON
+        raise RegistryError(f"can't read the {what} {path}: {err}") from err
+
+
+_JSON_KIND = {list: "an array", str: "a string", int: "a number", float: "a number",
+              bool: "a boolean", type(None): "null"}  # fmt: skip
+
+
+def _scorecard(path: Path) -> dict[str, Any]:
+    """A ``forge score --json`` card, checked before it becomes a track-record line.
+
+    The track is append-only (``verify`` refuses a removed line), so a card that isn't a
+    scorecard (the effort JSON passed by mistake, a hand-edited file) is refused with a
+    RegistryError rather than written as a line with no gate, or crashing half-way.
+    """
+    card = _read_json(path, "scorecard")
+    problem = None
+    if not isinstance(card, dict):
+        problem = f"is {_JSON_KIND.get(type(card), 'not an object')}, not a JSON object"
+    elif card.get("gate") not in ("pass", "review", "block"):
+        problem = f"has no gate of pass, review or block (gate: {card.get('gate')!r})"
+    elif not isinstance(dimensions := card.get("dimensions", []), list):
+        problem = f"has dimensions that are {_JSON_KIND.get(type(dimensions), 'an object')}"
+    else:
+        bad = [i for i, d in enumerate(dimensions)
+               if not isinstance(d, dict) or not isinstance(d.get("id"), str)]  # fmt: skip
+        if bad:
+            problem = f"has dimension(s) at position {', '.join(map(str, bad))} without a string id"
+    if problem:
+        raise RegistryError(f"scorecard {path} {problem}; pass `forge score --json` output")
+    return cast(dict[str, Any], card)
 
 
 # ── writing ─────────────────────────────────────────────────────────────────────────
@@ -372,14 +408,14 @@ def _lacks_final_newline(path: Path) -> bool:
 def track_line(scorecard_path: Path, effort_path: Path | None, repository: str,
                pr: int) -> dict[str, Any]:  # fmt: skip
     """A track-record line from a scorecard (and optional effort) JSON."""
-    card = json.loads(scorecard_path.read_text(encoding="utf-8"))
+    card = _scorecard(scorecard_path)
     line: dict[str, Any] = {
         "repository": repository, "pr": pr, "head": card.get("head"),
         "gate": card.get("gate"), "fingerprint": card.get("fingerprint"),
         "scores": {d["id"]: d.get("score") for d in card.get("dimensions", [])},
     }  # fmt: skip
     if effort_path is not None:
-        line["effort"] = json.loads(effort_path.read_text(encoding="utf-8"))
+        line["effort"] = _read_json(effort_path, "effort JSON")
     return line
 
 
