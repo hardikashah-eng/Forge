@@ -41,7 +41,7 @@ Every label keeps its provenance: source, link and confidence. Results are repor
 |---|---|---|
 | **L1 Reverted** | A later commit or PR that reverts it (`Revert "…"`, `This reverts commit <sha>`, GitHub's revert PRs), within 180 days | High |
 | **L2 Regression-linked** | An issue labelled regression or bug, or a fix PR, that names the introducing PR or commit ("regressed in #N", "introduced by <sha>", "caused by #N") | High |
-| **L3 SZZ** | Bug-fix PRs (they close an issue labelled bug, or are titled `fix…`) are traced back with blame-based SZZ (RA-SZZ: ignore whitespace, comments and refactor-only lines) to the PRs that introduced the changed lines, within 365 days | Medium. Raw SZZ has known noise. Fix commits touching > 10 files are dropped. |
+| **L3 SZZ** | Bug-fix PRs (titled `fix…`, `Fixes #N` in their message, closing an issue labelled bug, or reverts) are traced back with blame-based SZZ (between AG-SZZ and RA-SZZ: whitespace, comments, test files, moved lines and rename-only hunks ignored; blame follows moved code) to the PRs that introduced the changed lines, within 365 days ([szz-labels.md](szz-labels.md)) | Medium. Raw SZZ has known noise. Fix commits touching > 10 code files are dropped. |
 | **L4 Broke main** | The first CI run on the default branch after the merge failed, and the next fix commit touches the PR's files | Medium |
 | **Fixed forward** | A later PR titled as a fix changes lines this PR added, within 7 days. Agent-built repos usually break this way: nothing is reverted, the next PR repairs it | Medium. Reported with L3 and L4, never in the headline |
 | **Clean** | No L1–L4 within the window | Negative |
@@ -245,7 +245,7 @@ The MCP server gets the matching tools (`qualify_agent`, `agent_record`, `compar
 
 | Risk | Mitigation |
 |---|---|
-| SZZ label noise | Headline on L1 + L2 only; L3 reported separately; hand-check a sample of 50 L3 labels |
+| SZZ label noise | Headline on L1 + L2 only; L3 reported separately; hand-check a sample of 50 L3 labels (`forge szz-audit`, `forge szz-agreement`) |
 | Size confounding (big PRs break more) | Every result also reported net of size, and the lift over size is an acceptance criterion |
 | Overfitting to a few repos | Split by time, bootstrap, weights checked across repos, test set untouched until the end |
 | Projects differ in culture | Per-repo results; pooled model with repo and language terms |

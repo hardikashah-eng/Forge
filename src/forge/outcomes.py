@@ -9,7 +9,9 @@ the same ledger. See docs/validation-plan.md §2.
   <sha>``, or a PR titled ``Revert "<title>"``).
 - **L2 regression-linked** (high): a later message names it as the cause (``regressed in
   #N``, ``introduced by <sha>``, ``caused by #N``).
-- **L3 SZZ** (medium): a later bug-fix PR changed lines that ``git blame`` traces to it.
+- **L3 SZZ** (medium): a later bug-fix PR (titled as a fix, naming the issue it fixes, closing
+  a bug-labelled issue, or a revert) changed lines that ``git blame`` traces to it
+  (``forge.szz``).
 - **L4 broke main** (medium): CI on the default branch was green before the merge and red
   after it, and a PR before CI turned green again touched the same files. Needs CI history
   (``forge ci-history``); without it, no L4 labels.
@@ -33,6 +35,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
+from forge import szz as szz_trace
+
 if TYPE_CHECKING:
     from forge.review_history import Review
 
@@ -50,7 +54,6 @@ _CAUSE = re.compile(
     re.IGNORECASE,
 )
 _FIX = re.compile(r"\b(fix|fixes|fixed|bugfix|hotfix)\b", re.IGNORECASE)
-_COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--)")
 
 Level = Literal["L1", "L2", "L3", "L4", "FF", "R1"]
 
@@ -158,6 +161,8 @@ class _Ledger:
             self.by_title.setdefault(pr.title.lower(), pr)
         self.messages = _messages(repo, head)
         self.labels: dict[str, list[Label]] = {pr.sha: [] for pr in self.prs}
+        self.links: list[szz_trace.Link] = []
+        self.reverts: set[tuple[str, str]] = set()  # (reverted PR, the PR that reverted it)
 
     def _resolve_sha(self, prefix: str) -> _Pr | None:
         if prefix in self.owner:
@@ -185,6 +190,7 @@ class _Ledger:
             for match in _REVERTS.finditer(message):
                 target = self._resolve_sha(match.group(1).lower())
                 if target:
+                    self.reverts.add((target.sha, source.sha))
                     self._add(target, source, "L1", "reverted", self.window)
             for match in _CAUSE.finditer(message):
                 number, prefix = match.group(1), match.group(2)
@@ -197,37 +203,62 @@ class _Ledger:
             if title:
                 target = self.by_title.get(_PR_SUFFIX.sub("", title.group(1)).strip().lower())
                 if target:
+                    self.reverts.add((target.sha, pr.sha))
                     self._add(target, pr, "L1", "reverted", self.window)
 
-    def _fixes(self) -> list[_Pr]:
-        return [pr for pr in self.prs if pr.parent is not None and _FIX.search(pr.title)
-                and not _REVERT_TITLE.match(pr.title)]  # fmt: skip
+    def _fixes(self, bug_issues: frozenset[int]) -> list[tuple[_Pr, szz_trace.Reason]]:
+        """Bug-fix PRs and why: titled as a fix, naming the issue it fixes, closing an issue
+        labelled as a bug, or reverting another PR (SZZ only: a revert isn't a fix forward)."""
+        fixes: list[tuple[_Pr, szz_trace.Reason]] = []
+        for pr in self.prs:
+            if pr.parent is None:
+                continue
+            message = self.messages.get(pr.sha, "")
+            reason: szz_trace.Reason | None
+            if _REVERT_TITLE.match(pr.title) or _REVERTS.search(message):
+                reason = "revert"
+            elif _FIX.search(pr.title):
+                reason = "title"
+            else:
+                reason = szz_trace.issue_reason(message, bug_issues)
+            if reason:
+                fixes.append((pr, reason))
+        return fixes
 
-    def _blamed(self, fix: _Pr, max_files: int) -> set[str]:
-        """Commits that last touched the code lines ``fix`` changed (empty for big fixes)."""
-        parent = fix.parent or fix.sha
-        changed = [p for p in _changed(self.repo, fix) if p.endswith(CODE_SUFFIXES)]
-        if len(changed) > max_files:
-            return set()
-        return {sha for path in changed
-                for start, count in _old_hunks(self.repo, parent, fix.sha, path)
-                for sha in _blame(self.repo, parent, path, start, count)}  # fmt: skip
+    def _link(self, fix: _Pr, reason: szz_trace.Reason, target: _Pr, line: szz_trace.Line,
+              origin: szz_trace.Origin) -> szz_trace.Link:  # fmt: skip
+        return szz_trace.Link(
+            fix=fix.sha, fix_pr=fix.number, fix_title=fix.title[:100], fix_time=fix.time,
+            reason=reason, target=target.sha, target_pr=target.number,
+            target_title=target.title[:100], target_time=target.time,
+            lag_days=round((fix.time - target.time) / DAY, 2), path=line.path, line=line.line,
+            text=line.text[:200], origin_path=origin.path, origin_line=origin.line,
+        )  # fmt: skip
 
-    def trace_fixes(self, szz: bool = True, fixed_forward_days: int = 7,
-                    max_files: int = 10) -> None:  # fmt: skip
+    def trace_fixes(self, szz: bool = True, fixed_forward_days: int = 7, max_files: int = 10,
+                    bug_issues: frozenset[int] = frozenset()) -> None:  # fmt: skip
         """L3 (SZZ, within ``szz_days``) and FF (within ``fixed_forward_days``) from one blame
-        pass over the bug-fix PRs."""
+        pass over the bug-fix PRs (see ``forge.szz``). Each blamed line is kept in
+        ``self.links``. A revert's SZZ link to the PR it reverted is already its L1 label."""
         ff_window = fixed_forward_days * DAY
-        for fix in self._fixes():
-            recent = [p for p in self.prs if 0 < fix.time - p.time <= max(ff_window, 0)]
+        for fix, reason in self._fixes(bug_issues):
+            ff = fixed_forward_days > 0 and reason != "revert"
+            recent = ff and any(0 < fix.time - p.time <= ff_window for p in self.prs)
             if not szz and not recent:
                 continue
-            targets = {self.owner[s].sha: self.owner[s] for s in self._blamed(fix, max_files)
-                       if s in self.owner}  # fmt: skip
-            for target in targets.values():
-                if szz:
+            targets: dict[str, _Pr] = {}
+            parent = fix.parent or fix.sha
+            for line, origin in szz_trace.trace(self.repo, parent, fix.sha, CODE_SUFFIXES,
+                                                max_files):  # fmt: skip
+                target = self.owner.get(origin.sha)
+                if target is None or target.sha == fix.sha or target.time > fix.time:
+                    continue
+                targets[target.sha] = target
+                self.links.append(self._link(fix, reason, target, line, origin))
+            for target in sorted(targets.values(), key=lambda p: p.sha):
+                if szz and (target.sha, fix.sha) not in self.reverts:
                     self._add(target, fix, "L3", "szz", self.szz_window)
-                if fixed_forward_days > 0:
+                if ff:
                     self._add(target, fix, "FF", "fixed-forward", ff_window)
 
     def broke_main(self, ci: dict[str, str], days: int = 7) -> None:
@@ -269,43 +300,25 @@ class _Ledger:
         ]  # fmt: skip
 
 
+def szz_links(repo: Path, head: str = "HEAD", szz_days: int = 365, max_files: int = 10,
+              bug_issues: frozenset[int] = frozenset()) -> list[szz_trace.Link]:  # fmt: skip
+    """The blamed lines behind every L3 (SZZ) label of the PRs reachable from ``head``, sorted.
+
+    ``head`` is the cutoff: only fixes that are ancestors of it count, and each fix is blamed
+    at its own parent, so later history never changes a link that exists at ``head``."""
+    ledger = _Ledger(repo, head, 0, szz_days)
+    ledger.reverts_and_causes()
+    ledger.trace_fixes(True, 0, max_files, bug_issues)
+    labelled = {(sha, lab.by) for sha, labs in ledger.labels.items() for lab in labs
+                if lab.level == "L3"}  # fmt: skip
+    links = [link for link in ledger.links if (link.target, link.fix[:12]) in labelled]
+    return sorted(links, key=lambda k: (k.fix_time, k.fix, k.target, k.path, k.line))
+
+
 def _changed(repo: Path, pr: _Pr) -> list[str]:
     if pr.parent is None:
         return []
     return _git(repo, "diff", "--name-only", pr.parent, pr.sha).splitlines()
-
-
-def _old_hunks(repo: Path, old: str, new: str, path: str) -> list[tuple[int, int]]:
-    """Line ranges of ``path`` at ``old`` that ``new`` changed or deleted (whitespace ignored)."""
-    diff = _git(repo, "diff", "-U0", "-w", "--no-color", old, new, "--", path)
-    hunks: list[tuple[int, int]] = []
-    for line in diff.splitlines():
-        if line.startswith("@@"):
-            old_range = line.split()[1].lstrip("-")
-            start, _, count = old_range.partition(",")
-            n = int(count) if count else 1
-            if n > 0:
-                hunks.append((int(start), n))
-    return hunks
-
-
-def _blame(repo: Path, rev: str, path: str, start: int, count: int) -> set[str]:
-    """Commits that last touched the non-blank, non-comment lines in the range."""
-    try:
-        out = _git(repo, "blame", "--porcelain", "-w", "--first-parent", "-L",
-                   f"{start},+{count}", rev, "--", path)  # fmt: skip
-    except subprocess.CalledProcessError:
-        return set()
-    shas: set[str] = set()
-    current = ""
-    for line in out.splitlines():
-        if line.startswith("\t"):
-            text = line[1:]
-            if text.strip() and not _COMMENT.match(text):
-                shas.add(current)
-        elif re.match(r"^[0-9a-f]{40} ", line):
-            current = line.split()[0]
-    return shas
 
 
 def label(repo: Path, head: str = "HEAD", window_days: int = 180, szz_days: int = 365,
