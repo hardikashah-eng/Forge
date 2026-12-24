@@ -493,6 +493,8 @@ class GitLabProvider:
         for entry_name, entry in sorted(latest.items()):
             if entry_name in self.ignore or entry.get("allow_failure"):
                 continue
+            if entry.get("status") == "skipped":  # never ran (e.g. `when: on_failure`)
+                continue
             status = _FROM_GITLAB.get(str(entry.get("status")), "pending")
             if status == "failure":
                 failing.append(entry_name)
