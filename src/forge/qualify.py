@@ -417,6 +417,26 @@ def _usd(value: float | None) -> str:
     return "not priced" if value is None else f"${value:,.4f}"
 
 
+_PARTIAL = "partial: no price for "
+
+
+def _cost_basis(effort: EffortSummary) -> str:
+    """What the cost was priced at, and the models it leaves out for want of a price.
+
+    ``summarize`` joins the cases' notes with "; ", so a run where some cases called a model
+    the pricing file lacks carries "partial: no price for …" next to "priced"; the price
+    date alone would hide that the cost undercounts.
+    """
+    if not effort.pricing_as_of:
+        return f" ({effort.cost_note})"
+    notes = [n for n in effort.cost_note.split("; ") if n and n != "priced"]
+    unpriced = sorted({m for n in notes if n.startswith(_PARTIAL)
+                       for m in n.removeprefix(_PARTIAL).split(", ")})  # fmt: skip
+    rest = [n for n in notes if not n.startswith(_PARTIAL)]
+    parts = [_PARTIAL + ", ".join(unpriced)] if unpriced else []
+    return f" ({'; '.join([*parts, *rest, f'prices as of {effort.pricing_as_of}'])})"
+
+
 def markdown(report: Report) -> str:
     """The report as Markdown, for a registry PR or a review."""
     verdict_line = "✅ QUALIFIED" if report.qualified else "⛔ NOT QUALIFIED"
@@ -446,7 +466,7 @@ def markdown(report: Report) -> str:
         f"cost {_usd(e.total_cost_usd)}"
         + (f", {_usd(e.cost_per_solved_case_usd)} per solved case"
            if e.cost_per_solved_case_usd is not None else "")
-        + (f" (prices as of {e.pricing_as_of})" if e.pricing_as_of else f" ({e.cost_note})"),
+        + _cost_basis(e),
         "",
         "| Case | Set | Result | Gate | Tokens | Time | Commits | Why |",
         "|---|---|---|---|---|---|---|---|",
