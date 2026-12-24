@@ -36,8 +36,12 @@ def _write(args: argparse.Namespace, result: drift.Drift) -> int:
         print("forge: won't write the live profile; a person saves it after review",
               file=sys.stderr)  # fmt: skip
         return 2
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(profiling.to_yaml(result.profile, drift.HEAD), encoding="utf-8")
+    try:  # a bad --out: one line and exit 2, not a traceback that reads as "drift" (exit 1)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(profiling.to_yaml(result.profile, drift.HEAD), encoding="utf-8")
+    except OSError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     print(f"forge: proposal written to {out}; review it before saving it as {drift.LIVE}",
           file=sys.stderr)  # fmt: skip
     return 0
