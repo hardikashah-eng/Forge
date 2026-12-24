@@ -42,9 +42,10 @@ from forge import spec as spec_mod
 from forge import standards as std_mod
 from forge.context import open_context
 from forge.dimensions import registry
+from forge.mcp_errors import ForgeServer
 from forge.runners import get_runner
 
-server: MCPServer = MCPServer(
+server: MCPServer = ForgeServer(
     "forge",
     instructions=(
         "Forge scores pull requests deterministically, the same for every agent. "
