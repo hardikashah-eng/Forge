@@ -304,6 +304,13 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
     total_cost = round(sum(x for x in costs if x is not None), 4) if priced else None
     solved = sum(c.passed for c in cases)
     notes = {c.effort.cost_note for c in cases}
+    # A zero total is a real price only when every case was fully priced (a model priced
+    # at $0, say a local one); a zero that comes from models with no price stays unknown.
+    per_solved = (
+        round(total_cost / solved, 4)
+        if total_cost is not None and solved and (total_cost > 0 or notes == {"priced"})
+        else None
+    )
     effort = EffortSummary(
         total_tokens=sum(c.effort.total_tokens for c in cases),
         median_tokens=_median([c.effort.total_tokens for c in cases]),
@@ -315,7 +322,7 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
         pricing_as_of=next(
             (c.effort.pricing_as_of for c in cases if c.effort.pricing_as_of), None
         ),  # fmt: skip
-        cost_per_solved_case_usd=round(total_cost / solved, 4) if total_cost and solved else None,
+        cost_per_solved_case_usd=per_solved,
     )
     dims = sorted({d for c in cases for d in c.scores})
     medians = {
