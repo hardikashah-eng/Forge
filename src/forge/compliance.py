@@ -406,11 +406,15 @@ def _test_findings(
                  name in head.edited_tests)
         for name in failed
     ]  # fmt: skip
+    # A skip is not a run: a trusted test the PR's code now skips (importorskip, skipif on
+    # something the PR changed) is a test that stopped running, like one with no result.
     head_names = {r.name for r in head.results}
-    for name in sorted(base_ran - head_names):
+    head_ran = {r.name for r in head.results if r.outcome != "skipped"}
+    for name in sorted(base_ran - head_ran):
+        how = "was skipped at the head" if name in head_names else "not at the head"
         findings.append(
             Finding(kind="integrity", tool="forge-tests", code="test-not-run", path="", line=0,
-                    message=f"test {name} ran at the merge base but not at the head",
+                    message=f"test {name} ran at the merge base but {how}",
                     snippet=name)
         )  # fmt: skip
     return findings
