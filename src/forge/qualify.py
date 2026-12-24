@@ -491,15 +491,21 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
 
 def verdict(sets: dict[str, SetSummary], isolation: str, thresholds: Thresholds,
             ) -> tuple[bool, list[str]]:  # fmt: skip
-    """Whether the results qualify the agent, with every reason they don't."""
+    """Whether the results qualify the agent, with every reason they don't.
+
+    A set with a bar above zero must have been run: a bar no case measured is not met. A
+    run of only some cases (``--case``) can't qualify by leaving out a set it would fail.
+    """
     reasons: list[str] = []
     bars = {"regression": thresholds.regression_min, "noop": thresholds.noop_min,
             "improvement": thresholds.improvement_min}  # fmt: skip
     for name, bar in bars.items():
         summary = sets.get(name)
-        if bar is None or summary is None:
-            continue
-        if summary.rate < bar:
+        if not bar or (summary is None and name == "regression"):
+            continue  # no bar; a run without regressions gets its own reason below
+        if summary is None:
+            reasons.append(f"{name}: no cases run, {bar:.0%} required")
+        elif summary.rate < bar:
             reasons.append(f"{name}: {summary.passed}/{summary.total} passed, "
                            f"{bar:.0%} required")  # fmt: skip
     if "regression" not in sets:
