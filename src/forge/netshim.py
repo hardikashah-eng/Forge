@@ -55,17 +55,34 @@ def loopback_up() -> bool:
 
 
 def _pump(src: socket.socket, dst: socket.socket) -> None:
+    """Copy ``src`` to ``dst`` until ``src`` ends, then pass that end on as a half-close.
+
+    A peer that shuts down only its write side (``nc -N``, a client that sends its
+    request and then ``shutdown(SHUT_WR)``) still reads the reply, so the other
+    direction keeps running. Only an error tears both directions down.
+    """
     try:
         while data := src.recv(65536):
             dst.sendall(data)
+        dst.shutdown(socket.SHUT_WR)
     except OSError:
-        pass
-    finally:
         for s in (src, dst):
             try:
                 s.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+
+def _relay_connection(client: socket.socket, upstream: socket.socket) -> None:
+    """Pump both directions of one relayed connection, then close both sockets."""
+    replies = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+    replies.start()
+    try:
+        _pump(client, upstream)
+        replies.join()
+    finally:
+        client.close()
+        upstream.close()
 
 
 def _serve_relay(listener: socket.socket, target: str) -> None:
@@ -81,8 +98,7 @@ def _serve_relay(listener: socket.socket, target: str) -> None:
             client.close()
             upstream.close()
             continue
-        for a, b in ((client, upstream), (upstream, client)):
-            threading.Thread(target=_pump, args=(a, b), daemon=True).start()
+        threading.Thread(target=_relay_connection, args=(client, upstream), daemon=True).start()
 
 
 def start_relay(port: int, target: str) -> socket.socket:
@@ -100,6 +116,38 @@ def _fail(message: str) -> int:
     return SHIM_FAILED
 
 
+def _parse_options(options: list[str]) -> tuple[bool, tuple[int, str] | None]:
+    """``(check, (port, socket) or None)`` from the options before ``--``.
+
+    Raises ValueError for anything else: an unknown or repeated option, ``--relay`` with
+    no value, a port outside 1-65535, or no socket path. Ignoring a misspelt ``--check``
+    would run the command without the isolation check, so nothing unknown is skipped.
+    """
+    check = False
+    relay: tuple[int, str] | None = None
+    i = 0
+    while i < len(options):
+        option = options[i]
+        if option == "--check" and not check:
+            check = True
+        elif option == "--relay" and relay is None:
+            if i + 1 >= len(options):
+                raise ValueError("--relay needs PORT=SOCKET")
+            port_s, sep, target = options[i + 1].partition("=")
+            if not (port_s.isascii() and port_s.isdigit()) or not 1 <= int(port_s) <= 65535:
+                raise ValueError(f"--relay port must be 1-65535, not {port_s!r}")
+            if not sep or not target:
+                raise ValueError("--relay needs PORT=SOCKET with a socket path")
+            relay = (int(port_s), target)
+            i += 1
+        elif option in ("--check", "--relay"):
+            raise ValueError(f"{option} given twice")
+        else:
+            raise ValueError(f"unknown option {option!r}")
+        i += 1
+    return check, relay
+
+
 def main(argv: list[str]) -> int:
     """Parse ``[--check] [--relay PORT=SOCKET] -- command…`` and run the command."""
     if "--" not in argv:
@@ -108,21 +156,24 @@ def main(argv: list[str]) -> int:
     options, command = argv[:split], argv[split + 1 :]
     if not command:
         return _fail("no command")
+    try:
+        check, relay = _parse_options(options)
+    except ValueError as e:
+        return _fail(str(e))
     lo = loopback_up()
-    if "--check" in options:
+    if check:
         try:
             extra = [name for name in interfaces() if name != "lo"]
         except OSError as e:
             return _fail(f"can't list interfaces: {e}")
         if extra:
             return _fail(f"the network namespace has interfaces besides lo: {extra}")
-    if "--relay" in options:
-        port_s, _, target = options[options.index("--relay") + 1].partition("=")
+    if relay is not None:
         if not lo:
             return _fail("loopback is down, so the setup proxy can't be reached")
         try:
-            start_relay(int(port_s), target)
-        except (OSError, ValueError) as e:
+            start_relay(*relay)
+        except (OSError, ValueError, OverflowError) as e:
             return _fail(f"can't start the setup proxy relay: {e}")
     try:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, close_fds=True)  # noqa: S603 - Forge's own command line

@@ -4,33 +4,85 @@ from __future__ import annotations
 
 import ast
 from fractions import Fraction
+from typing import NamedTuple
 
 import yaml
 
-from forge import globs, pyast
+from forge import codemodel, globs, pyast
 from forge.context import Context
 from forge.dimensions import Dimension, DimensionResult, Item, Signal, _langs, round_half_up
+from forge.risk_profile import ProfileError, refuse
+from forge.risk_profile import load as load_profile
 from forge.spec import Spec
 
 
-def _signature(node: ast.stmt) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+class _Params(NamedTuple):
+    """How a Python function can be called (``self``/``cls`` left out)."""
+
+    names: tuple[str, ...]  # every named parameter
+    required: tuple[str, ...]  # named parameters with no default
+    by_position: tuple[str, ...]  # can be passed positionally
+    by_keyword: tuple[str, ...]  # can be passed by keyword
+    variadic: tuple[str, ...]  # "*args" and "**kwargs", as named at the base
+
+
+def _signature(node: ast.stmt) -> _Params | None:
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return None
     args = node.args
-    names = [a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]]
-    if names and names[0] in ("self", "cls"):
-        names = names[1:]
-    positional = [a.arg for a in [*args.posonlyargs, *args.args]]
-    if positional and positional[0] in ("self", "cls"):
-        positional = positional[1:]
-    defaults = len(args.defaults)
-    required = positional[: len(positional) - defaults] if defaults else positional
-    required += [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
-    return tuple(names), tuple(required)
+    defaulted = {a.arg for a in [*args.posonlyargs, *args.args][::-1][: len(args.defaults)]}
+    posonly = [a.arg for a in args.posonlyargs]
+    either = [a.arg for a in args.args]
+    if posonly and posonly[0] in ("self", "cls"):
+        posonly = posonly[1:]
+    elif either and either[0] in ("self", "cls") and not posonly:
+        either = either[1:]
+    kwonly = [a.arg for a in args.kwonlyargs]
+    defaulted |= {
+        a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is not None
+    }
+    names = [*posonly, *either, *kwonly]
+    variadic = [f"*{args.vararg.arg}"] if args.vararg else []
+    variadic += [f"**{args.kwarg.arg}"] if args.kwarg else []
+    return _Params(
+        names=tuple(names),
+        required=tuple(n for n in names if n not in defaulted),
+        by_position=tuple(posonly + either),
+        by_keyword=tuple(either + kwonly),
+        variadic=tuple(variadic),
+    )
+
+
+def _incompatible(before: _Params, after: _Params) -> list[str]:
+    """What about ``after`` breaks a call that matched ``before``, one note per change."""
+    kept = [p for p in before.names if p in after.names]
+    notes = [f"removed parameter {p}" for p in before.names if p not in after.names]
+    notes += [
+        f"new required parameter {p}" if p not in before.names else f"parameter {p} is now required"
+        for p in after.required
+        if p not in before.required
+    ]
+    notes += [
+        f"parameter {p} is now keyword-only"
+        for p in kept
+        if p in before.by_position and p not in after.by_position
+    ]
+    notes += [
+        f"parameter {p} is now positional-only"
+        for p in kept
+        if p in before.by_keyword and p not in after.by_keyword
+    ]
+    kinds = {v.startswith("**") for v in after.variadic}  # renaming *args is no break
+    notes += [f"removed parameter {v}" for v in before.variadic if v.startswith("**") not in kinds]
+    return notes
 
 
 def criticality(ctx: Context, path: str, default: float) -> float:
-    """Criticality of a path from .forge/risk-profile.yaml (most specific rule wins)."""
+    """Criticality of a path from .forge/risk-profile.yaml (most specific rule wins).
+
+    Raises ``ProfileError`` for a profile whose criticality can't be used; ``Breaks.run``
+    turns that into a refusal."""
+    load_profile(ctx.policy_tree)
     profile = ctx.policy_tree / ".forge" / "risk-profile.yaml"
     if not profile.is_file():
         return default
@@ -49,6 +101,16 @@ class Breaks(Dimension):
     order = 20
     spec_file = "scoring/breaks.v2.md"
     spec_sha256 = "33aa54227589d80f2c2af3cd49f4eaf00663f500f14c1a218384e1c31bda1dc7"
+
+    def run(self, ctx: Context) -> DimensionResult:
+        """Score as usual, but a break weighted by an unusable risk profile is refused
+        (the policy's ``on_check_error``) instead of crashing the scorecard."""
+        try:
+            return super().run(ctx)
+        except ProfileError as exc:
+            result = DimensionResult(id=self.id, title=self.title, direction="lower_is_better",
+                                     score=None, spec_path=self.spec_file)  # fmt: skip
+            return refuse(result, ctx.policy.gate.on_check_error, exc)
 
     def score(self, ctx: Context, spec: Spec) -> DimensionResult:
         result = self.new_result(spec, score=None)
@@ -83,16 +145,11 @@ class Breaks(Dimension):
                     before, after = _signature(node), _signature(new_api[name])
                     if before is None or after is None:
                         continue
-                    removed = [p for p in before[0] if p not in after[0]]
-                    added_required = [p for p in after[1] if p not in before[0]]
-                    if not removed and not added_required:
+                    notes = _incompatible(before, after)
+                    if not notes:
                         continue
                     kind = "signature_used" if used else "signature_unused"
-                    change = ", ".join(
-                        [f"removed parameter {p}" for p in removed]
-                        + [f"new required parameter {p}" for p in added_required]
-                    )
-                    message = f"{name}: {change}{where}"
+                    message = f"{name}: {', '.join(notes)}{where}"
                 counts[kind] += 1
                 weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
                 result.items.append(
@@ -137,14 +194,14 @@ class Breaks(Dimension):
                 continue
             head = _langs.module(ctx, "head", path)
             old_api = base.public()
-            new_api = head.public() if head else {}
+            pairs = codemodel.match_public(old_api, head.public() if head else {})
             c = criticality(ctx, path, default_c)
             for name, func in sorted(old_api.items()):
                 if base.in_test(func):
                     continue
                 used = refs[lang].get(func.name, set()) - {path}
                 where = f" (used in {sorted(used)[0]})" if used else ""
-                after = new_api.get(name)
+                after = pairs[name]
                 if after is None:
                     kind = "removed_used" if used else "removed_unused"
                     message = f"public {name} was removed{where}"
@@ -162,11 +219,43 @@ class Breaks(Dimension):
                 counts[kind] += 1
                 weighted += points[kind] * (Fraction(1, 2) + Fraction(str(c)))
                 result.items.append(Item(signal=kind, path=path, line=func.start, message=message))
+        return weighted + self._prototypes(ctx, files, refs, points, default_c, counts, result)
+
+    def _prototypes(
+        self, ctx: Context, files: list[str], refs: dict[str, dict[str, set[str]]],
+        points: dict[str, int], default_c: float, counts: dict[str, int], result: DimensionResult,
+    ) -> Fraction:  # fmt: skip
+        """C++ functions declared in headers (prototypes, defined in a source file): removed,
+        or changed so existing calls break, scored like definitions."""
+        weighted = Fraction(0)
+        for path in sorted(p for p in files if _langs.language(p) == "cpp"):
+            base = _langs.module(ctx, "base", path)
+            if base is None or not base.declarations:
+                continue
+            factor = Fraction(1, 2) + Fraction(str(criticality(ctx, path, default_c)))
+            for func, after in _langs.changed_prototypes(base, _langs.module(ctx, "head", path)):
+                used = refs["cpp"].get(func.name, set()) - {path}
+                where = f" (used in {sorted(used)[0]})" if used else ""
+                label = f"{func.qualname}({', '.join(func.params)})"
+                if after is None:
+                    kind, message = "removed", f"public {label} was removed{where}"
+                else:
+                    lost, required = _langs.lost_and_required(func, after)
+                    if not lost and not required:
+                        continue
+                    kind = "signature"
+                    notes = [f"removed parameter {p}" for p in lost]
+                    notes += [f"new required parameter {p}" for p in required]
+                    message = f"{label}: {', '.join(notes)}{where}"
+                kind += "_used" if used else "_unused"
+                counts[kind] += 1
+                weighted += points[kind] * factor
+                result.items.append(Item(signal=kind, path=path, line=func.start, message=message))
         return weighted
 
     def _references(self, ctx: Context) -> dict[str, set[str]]:
         refs: dict[str, set[str]] = {}
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             rel = file.relative_to(ctx.head_tree).as_posix()
             if rel in ctx.changed:
                 continue  # the PR's own files are updated with it

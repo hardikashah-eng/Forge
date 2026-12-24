@@ -7,6 +7,7 @@ the target branch), never from the PR being judged.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +19,11 @@ GateLevel = Literal["pass", "review", "block"]
 # These gate on evidence (failed checks, weakened tests, scanner findings), not on how well a
 # score predicts regressions, so the proof never measures them and policy can't demote them.
 EVIDENCE_DIMENSIONS = frozenset({"compliance", "security"})
+
+# Who posts the gate's status by default: the workflow's own GITHUB_TOKEN. Kept equal to
+# ``github.DEFAULT_STATUS_CREATORS`` (a test checks), without importing github here.
+DEFAULT_STATUS_CREATORS = ("github-actions[bot]",)
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
 
 
 class ApprovalPolicy(BaseModel):
@@ -32,6 +38,23 @@ class ApprovalPolicy(BaseModel):
     # Logins whose approval counts. Empty: anyone with write access (OWNER, MEMBER or
     # COLLABORATOR), never the PR's author or a bot.
     approvers: list[str] = Field(default_factory=list)
+    # Logins whose REVIEW status `forge approve` trusts as the gate's own (GitHub). Add a
+    # GitHub App's bot login, e.g. ``my-forge[bot]``, when the gate posts as that App. Only
+    # list identities that nothing but the gate posts with: a status from any of them can
+    # name the verdict that approvals are checked against.
+    status_creators: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_STATUS_CREATORS), min_length=1
+    )
+
+    @model_validator(mode="after")
+    def _plain_logins(self) -> ApprovalPolicy:
+        bad = [login for login in self.status_creators if not _LOGIN.fullmatch(login)]
+        if bad:
+            raise ValueError(
+                f"review_approval.status_creators: not a GitHub login: {bad!r} "
+                "(letters, digits and hyphens, optionally ending in [bot]; no wildcards)"
+            )
+        return self
 
 
 class GatePolicy(BaseModel):
@@ -88,9 +111,43 @@ class Repeats(BaseModel):
     then: int = 1
 
 
+# The only keys a threshold gate reads. ``*_below`` gates a higher-is-better score and
+# ``*_above`` a lower-is-better one; ``null`` drops a gate the spec sets.
+GATE_KEYS = ("review_below", "block_below", "review_above", "block_above")
+
+
+def gate_problems(gates: dict[str, Any]) -> list[str]:
+    """What in a ``gates`` map would never act as written: a key no gate reads, or a
+    threshold that isn't a whole number (a gate reads it with ``int``, so 59.5 would act as 59)."""
+    problems: list[str] = []
+    for key, value in gates.items():
+        if key not in GATE_KEYS:
+            problems.append(f"unknown gate {key!r}; gates are {', '.join(GATE_KEYS)}")
+        elif value is not None and not _whole(value):
+            problems.append(f"gate {key}: {value!r} isn't a whole number; scores are whole numbers")
+    return problems
+
+
+def _whole(value: Any) -> bool:
+    """Whether a threshold gate reads ``value`` as the number it says (it calls ``int``)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return value.is_integer()
+    try:
+        int(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(value, int | str)
+
+
 class DimensionPolicy(BaseModel):
     """Per-dimension switches. Gate thresholds may be tightened or loosened here; the
-    formula itself lives in the dimension's locked spec and can't be changed by policy."""
+    formula itself lives in the dimension's locked spec and can't be changed by policy.
+
+    A gate key Forge doesn't read is refused here, so a typo can't look like a tightened
+    gate. A key for the other direction (``review_below`` on Risk) is caught when the
+    dimension is scored, where its direction is known, and fails closed there."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -98,6 +155,13 @@ class DimensionPolicy(BaseModel):
     # Scored and shown, but never gates: for dimensions that don't beat PR size in the proof.
     informational: bool = False
     gates: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _gates_that_act(self) -> DimensionPolicy:
+        problems = gate_problems(self.gates)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
 
 
 DEFAULT_PROTECTED = [

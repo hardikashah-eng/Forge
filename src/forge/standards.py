@@ -3,7 +3,9 @@
 Defaults live in ``standards/<language>.yaml`` (shipped inside the package as
 ``forge/_standards``). A repo overrides them in ``.forge/standards/<language>.yaml``:
 ``toolchain``, ``checks`` and ``penalties`` are merged key by key, and a rule with the
-same ``id`` replaces the default rule entirely.
+same ``id`` replaces the default rule entirely. The override may turn on shipped policy
+packs (``packs:``, see ``forge.packs``); their rules sit between the defaults and the repo's
+own rules.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from forge import globs
+from forge import globs, packs
 
 Severity = Literal["block", "error", "warning", "info"]
 RuleStatus = Literal["active", "proposed", "disabled"]
@@ -146,6 +148,10 @@ def _source_defaults_dir() -> Path:
 
 
 def _default_bytes(language: str) -> bytes:
+    # ``language`` becomes part of a file path: a name that isn't one of the shipped
+    # languages (``../x``, an absolute path) would read some other .yaml file.
+    if language not in available_languages():
+        raise ValueError(f"unknown language {language!r}; have {available_languages()}")
     packaged = resources.files("forge").joinpath("_standards", f"{language}.yaml")
     if packaged.is_file():
         return packaged.read_bytes()
@@ -189,7 +195,10 @@ def load(language: str, repo_root: Path | None = None) -> LoadedStandards:
         override_path = repo_root / ".forge" / "standards" / f"{language}.yaml"
         if override_path.is_file():
             override_raw = override_path.read_bytes()
-            data = _merge(data, yaml.safe_load(override_raw) or {})
+            override = yaml.safe_load(override_raw) or {}
+            data, pack_sources = packs.apply(language, data, override)
+            sources.update(pack_sources)
+            data = _merge(data, override)
             sources[f".forge/standards/{language}.yaml"] = _sha(override_raw)
     return LoadedStandards(standards=Standards.model_validate(data), sources=sources)
 

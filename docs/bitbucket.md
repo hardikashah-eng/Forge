@@ -13,7 +13,7 @@ forge post-bitbucket --repository workspace/repo --pr 42 --sha "$PR_SHA" \
 | Verdict | Build status |
 |---|---|
 | PASS | SUCCESSFUL |
-| REVIEW | IN PROGRESS until enough people approve *after* the head commit (`review_approval.min_approvals`), then SUCCESSFUL |
+| REVIEW | IN PROGRESS until enough people approve *after* the head commit (`review_approval.min_approvals`), then SUCCESSFUL; stays IN PROGRESS if the PR has moved past the scored commit |
 | BLOCK, or no verdict | FAILED |
 
 The agent registry check works as on GitHub (`--agent-check`, `--registry-required`).

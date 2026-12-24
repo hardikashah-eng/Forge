@@ -10,9 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import covmap, mutation
+from forge import covmap, mutation, outfile
 from forge.context import open_context
 from forge.gitutil import GitError
+from forge.tests_network import add_network_options, network_policy
 
 
 def add_parsers(sub: Any) -> None:
@@ -48,6 +49,7 @@ def add_parsers(sub: Any) -> None:
     p.add_argument("--coverage-map", type=Path,
                    help="JSON from `forge coverage-map` for this head (default: collected "
                    "during the unmutated run)")  # fmt: skip
+    add_network_options(p)  # the same sandbox as `forge tests run`: no network for tests
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -62,6 +64,12 @@ def run(args: argparse.Namespace) -> int | None:
         print("forge: --max-mutants, --per-line and --max-seconds must be at least 1",
               file=sys.stderr)  # fmt: skip
         return 2
+    if args.timeout < 1 or (args.mutant_timeout is not None and args.mutant_timeout < 1):
+        # A timeout below 1 s times every run out at once; a mutant that times out counts
+        # as caught, so --mutant-timeout -1 would score 100% with no test run.
+        print("forge: --timeout and --mutant-timeout must be at least 1 second",
+              file=sys.stderr)  # fmt: skip
+        return 2
     budget = mutation.Budget(max_mutants=args.max_mutants, per_line=args.per_line,
                              max_seconds=args.max_seconds)  # fmt: skip
     try:
@@ -69,17 +77,23 @@ def run(args: argparse.Namespace) -> int | None:
     except (OSError, ValueError) as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
+    if problem := outfile.check(args.out):
+        print(f"forge: --out {problem}", file=sys.stderr)
+        return 2
     try:
         with open_context(args.repo, args.base, args.head, args.policy_ref) as ctx:
             evidence = mutation.collect(ctx, sandbox_user=args.sandbox_user,
                                         timeout=args.timeout, budget=budget,
                                         mutant_timeout=args.mutant_timeout,
                                         selection=args.test_selection,
-                                        coverage_map=given)  # fmt: skip
+                                        coverage_map=given,
+                                        network=network_policy(args))  # fmt: skip
     except GitError as exc:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
-    args.out.write_text(evidence.model_dump_json(indent=2), encoding="utf-8")
+    if problem := outfile.write(args.out, evidence.model_dump_json(indent=2)):
+        print(f"forge: --out {problem}", file=sys.stderr)
+        return 2
     print(f"forge: mutation testing: {mutation.summary(evidence)}", file=sys.stderr)
     return 0
 

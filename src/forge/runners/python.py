@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from forge.findings import Finding
@@ -64,6 +65,63 @@ def _ruff_config_args(spec: CheckSpec) -> list[str]:
     return args
 
 
+def _known_ruff_codes(root: Path) -> set[str]:
+    """Every rule code the pinned ruff has and hasn't removed (empty if it can't say)."""
+    proc = _tool("ruff", "rule", "--all", "--output-format", "json", cwd=root)
+    try:
+        items = json.loads(proc.stdout or "[]") if proc.returncode == 0 else []
+    except json.JSONDecodeError:
+        return set()
+    if not isinstance(items, list):
+        return set()
+    return {
+        str(item["code"])
+        for item in items
+        if isinstance(item, dict)
+        and "code" in item
+        and not (isinstance(item.get("status"), dict) and "Removed" in item["status"])
+    }
+
+
+def _rule_only_codes(spec: CheckSpec, standards: Standards, root: Path) -> list[str]:
+    """Ruff codes an active standards rule names that the lint selection leaves out.
+
+    ``py.no-print-in-library`` names T201, which the default selection (E, F, B, I, UP,
+    S) doesn't take in, so ruff never reported it and the rule never fired. Forge asks
+    ruff for these codes too, as the other runners enable every rule their standards name.
+    With no ``select``, ruff's own default applies; every rule code is then added, which
+    changes nothing for codes the default already has. Codes the pinned ruff doesn't know
+    are left out, as before: asking for them would make ruff refuse to lint at all.
+    """
+    codes = {c for r in standards.active_rules() for c in r.codes_for("ruff")}
+    wanted = [c for c in codes if not any(s == "ALL" or c.startswith(s) for s in spec.select)]
+    if not wanted:
+        return []
+    known = _known_ruff_codes(root)
+    return sorted(c for c in wanted if c in known)
+
+
+def _in_rule_scope(
+    findings: list[Finding], extra: Sequence[str], standards: Standards
+) -> list[Finding]:
+    """The findings without those of a rule-only code at a path none of its rules covers.
+
+    Ruff ran such a code only for Forge's rules, so where they don't apply (a test file a
+    rule excludes, a file outside its ``paths``) the code was never part of the check.
+    """
+    added = set(extra)
+    if not added:
+        return findings
+    rules = standards.active_rules()
+    return [
+        f
+        for f in findings
+        if f.tool != "ruff"
+        or f.code not in added
+        or any(f.code in r.codes_for("ruff") and r.applies_to(f.path) for r in rules)
+    ]
+
+
 class PythonRunner:
     language = "python"
 
@@ -83,23 +141,40 @@ class PythonRunner:
             return result
         checks = standards.checks
         if "lint" in checks:
-            self._lint(root, files, checks["lint"], result)
+            extra = _rule_only_codes(checks["lint"], standards, root)
+            self._lint(root, files, checks["lint"], result, extra)
+            result.findings = _in_rule_scope(result.findings, extra, standards)
         if "format" in checks:
             self._format(root, files, checks["format"], result)
         if "typecheck" in checks:
             self._typecheck(root, files, checks["typecheck"], work, result)
         return result
 
-    def _lint(self, root: Path, files: list[str], spec: CheckSpec, result: RunResult) -> None:
+    def _lint(
+        self,
+        root: Path,
+        files: list[str],
+        spec: CheckSpec,
+        result: RunResult,
+        extra: Sequence[str] = (),
+    ) -> None:
         args = ["ruff", "check", "--output-format", "json", "--no-cache", "--exit-zero"]
         args += _ruff_config_args(spec)
+        if extra:  # codes only Forge's rules name; ruff adds them to its selection
+            args += ["--extend-select", ",".join(extra)]
         if spec.select:
             args += ["--select", ",".join(spec.select)]
         proc = _tool(*args, "--", *files, cwd=root)
+        # With --exit-zero ruff exits 0 whatever it finds; anything else (2: a selector or
+        # setting it doesn't know, 1: no ruff in this interpreter) means it didn't lint, and
+        # its empty output must not read as "no findings".
         try:
-            items = json.loads(proc.stdout or "[]")
+            items = json.loads(proc.stdout or "[]") if proc.returncode == 0 else None
         except json.JSONDecodeError:
-            result.checks_failed_to_run["lint"] = (proc.stderr or proc.stdout).strip()[:500]
+            items = None
+        if not isinstance(items, list):
+            why = (proc.stderr or proc.stdout).strip()[:500] or f"ruff exited {proc.returncode}"
+            result.checks_failed_to_run["lint"] = why
             return
         result.checks_run.append("lint")
         result.tool_versions["ruff"] = _version("ruff", root)
@@ -159,22 +234,27 @@ class PythonRunner:
             *spec.flags,
             "--config-file",
             str(empty_config),
-            "--cache-dir",
-            str(work / "mypy-cache"),
             "--follow-imports=silent",
             "--no-error-summary",
             "--show-error-codes",
             "--no-color-output",
             "--no-pretty",
         ]
-        proc = _tool(*args, "--", *files, cwd=root)
-        if proc.returncode not in (0, 1):
-            result.checks_failed_to_run["typecheck"] = (proc.stderr or proc.stdout).strip()[:500]
-            return
+        # mypy refuses to check two files with the same module name in one run ("Duplicate
+        # module named"), so files like a/main.py and b/main.py are checked in separate runs.
+        outputs: list[str] = []
+        for i, group in enumerate(_mypy_groups(root, files)):
+            cache = work / ("mypy-cache" if i == 0 else f"mypy-cache-{i}")
+            proc = _tool(*args, "--cache-dir", str(cache), "--", *group, cwd=root)
+            if proc.returncode not in (0, 1):
+                failed = (proc.stderr or proc.stdout).strip()[:500]
+                result.checks_failed_to_run["typecheck"] = failed
+                return
+            outputs.append(proc.stdout)
         result.checks_run.append("typecheck")
         result.tool_versions["mypy"] = _version("mypy", root)
         found: list[Finding] = []
-        for raw in proc.stdout.splitlines():
+        for raw in "\n".join(outputs).splitlines():
             match = _MYPY_LINE.match(raw)
             if not match:
                 continue
@@ -224,3 +304,34 @@ def unseen_import_effects(findings: list[Finding]) -> list[Finding]:
             )
         out.append(f)
     return out
+
+
+def _mypy_module(root: Path, path: str) -> str:
+    """The module name mypy gives a file it is passed: packages up to the first directory
+    without an ``__init__.py`` (mypy's default, without ``--explicit-package-bases``)."""
+    rel = Path(path)
+    names = [] if rel.stem == "__init__" else [rel.stem]
+    directory = rel.parent
+    while directory.name and any(
+        (root / directory / init).is_file() for init in ("__init__.py", "__init__.pyi")
+    ):
+        names.insert(0, directory.name)
+        directory = directory.parent
+    return ".".join(names)
+
+
+def _mypy_groups(root: Path, files: list[str]) -> list[list[str]]:
+    """Split files into as few mypy runs as keep each module name once per run, in order.
+
+    Without a duplicate this is one run of all the files, as before.
+    """
+    groups: list[tuple[set[str], list[str]]] = []
+    for path in files:
+        module = _mypy_module(root, path)
+        group = next((g for g in groups if module not in g[0]), None)
+        if group is None:
+            group = (set(), [])
+            groups.append(group)
+        group[0].add(module)
+        group[1].append(path)
+    return [paths for _, paths in groups]

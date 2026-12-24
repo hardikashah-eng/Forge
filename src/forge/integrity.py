@@ -4,7 +4,8 @@ in every supported language.
 Every test case in a language's changed and deleted files is compared between base and
 head through the code model (forge.codemodel), so Python, Go, Rust (including inline
 ``#[cfg(test)]`` modules), TypeScript and C++ (GoogleTest, Catch2) are judged the same way.
-A test that moved to another changed file is matched by name, so moving is not removal.
+A test that moved to another changed file is matched by name, so moving is not removal;
+a same-named test that file already had is a different test and never stands in for it.
 
 - ``test-removed``: a test that existed at base is gone;
 - ``test-skipped``: a test that ran at base is skipped at head (skip/xfail/ignore/todo,
@@ -32,7 +33,7 @@ def _finding(code: str, path: str, test: TestCase, message: str) -> Finding:
         path=path,
         line=test.start,
         message=message,
-        snippet=test.name,
+        snippet=test.report_name or test.name,  # as test evidence names it
         tier="defect",
     )
 
@@ -49,6 +50,34 @@ def _cases(root: Path, paths: list[str]) -> list[tuple[str, TestCase]]:
     return out
 
 
+def _moves(
+    base: list[tuple[str, TestCase]],
+    head: list[tuple[str, TestCase]],
+    head_by_key: dict[tuple[str, str], tuple[str, TestCase]],
+    base_keys: set[tuple[str, str]],
+) -> dict[tuple[str, str], tuple[str, TestCase]]:
+    """Base tests gone from their own file, each paired with the head test it moved to.
+
+    A test moved only if a same-named test *arrived* in another file: one that file didn't
+    have at base. A same-named test that was already there is a different test, so it can't
+    stand in for the one removed. Each arrival takes at most one removed test, earliest
+    file and line first.
+    """
+    arrivals: dict[str, list[tuple[str, TestCase]]] = {}
+    for p, t in sorted(head, key=lambda pt: (pt[0], pt[1].start)):
+        if (p, t.name) not in base_keys:
+            arrivals.setdefault(t.name, []).append((p, t))
+    moved: dict[tuple[str, str], tuple[str, TestCase]] = {}
+    for path, old in sorted(base, key=lambda pt: (pt[0], pt[1].start)):
+        key = (path, old.name)
+        if key in head_by_key or key in moved:
+            continue
+        candidates = arrivals.get(old.name)
+        if candidates:
+            moved[key] = candidates.pop(0)
+    return moved
+
+
 def check_tests(
     base_root: Path, head_root: Path, changed: list[str], deleted: list[str]
 ) -> list[Finding]:
@@ -56,14 +85,12 @@ def check_tests(
     base = _cases(base_root, sorted(set(changed + deleted)))
     head = _cases(head_root, sorted(set(changed) - set(deleted)))
     head_by_key = {(p, t.name): (p, t) for p, t in head}
-    head_by_name: dict[str, tuple[str, TestCase]] = {}
-    for p, t in head:
-        head_by_name.setdefault(t.name, (p, t))
-    base_names = {t.name for _, t in base}
+    base_keys = {(p, t.name) for p, t in base}
+    moved = _moves(base, head, head_by_key, base_keys)
 
     findings: list[Finding] = []
     for path, old in sorted(base, key=lambda pt: (pt[0], pt[1].start)):
-        match = head_by_key.get((path, old.name)) or head_by_name.get(old.name)
+        match = head_by_key.get((path, old.name)) or moved.get((path, old.name))
         if match is None:
             findings.append(_finding("test-removed", path, old, f"test {old.name} was removed"))
             continue
@@ -91,8 +118,9 @@ def check_tests(
                     "that can never fail",
                 )
             )
+    arrived = {(p, t.name) for p, t in moved.values()}
     for path, new in head:
-        if new.name in base_names or new.skipped:
+        if (path, new.name) in base_keys or (path, new.name) in arrived or new.skipped:
             continue
         if new.asserts == 0:
             message = f"new test {new.name} asserts nothing"

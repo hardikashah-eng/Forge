@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from forge import codemodel, globs, pyast
+from forge import codemodel, globs, numstat, pyast
 from forge.context import Context
 from forge.dimensions import Dimension, DimensionResult, Item, _langs, combine, signal
 from forge.spec import Spec
@@ -36,6 +36,7 @@ class Scope(Dimension):
 
         changed_lines = incidental = 0
         areas: set[str] = set()
+        outside: set[str] = set()  # areas of non-test files outside the declared scope
         for path in code:
             added, removed = ctx.line_changes(path)
             lines = len(added) + len(removed)
@@ -43,6 +44,8 @@ class Scope(Dimension):
             if not ctx.is_test(path):
                 areas.add(_area(path))
             if declared and not globs.match_any(path, declared):
+                if not ctx.is_test(path):
+                    outside.add(_area(path))
                 incidental += lines
                 result.items.append(
                     Item(signal="fluff", path=path,
@@ -55,7 +58,9 @@ class Scope(Dimension):
                 incidental += self._same_tokens(ctx, path, added, removed, result)
 
         if declared:
-            spread = len({a for a in areas if not any(globs.match(a + "/x", g) for g in declared)})
+            # An area counts when the PR touched a file there that the scope doesn't cover,
+            # so a scope narrower than an area (src/pkg/auth/** in src/pkg) isn't spread.
+            spread = len(outside)
         else:
             spread = max(0, len(areas) - 1)
         size = self._size_ratio(ctx, spec, changed_lines, suffixes)
@@ -96,10 +101,10 @@ class Scope(Dimension):
                      message="formatting or comments only: no change in behavior")
             )  # fmt: skip
             return len(added) + len(removed)
-        base_fns = {f.qualname: f for f in pyast.functions(base)}
+        base_fns = pyast.keyed(pyast.functions(base))
         count = 0
-        for fn in pyast.functions(head):
-            old = base_fns.get(fn.qualname)
+        for key, fn in pyast.keyed(pyast.functions(head)).items():
+            old = base_fns.get(key)
             if old is None or not fn.touches(added) or not _same_tree(old.node, fn.node):
                 continue
             lines = sum(1 for n in added if fn.start <= n <= fn.end)
@@ -162,11 +167,9 @@ class Scope(Dimension):
             parents = ctx.git("rev-list", "--parents", "-n1", sha).split()
             if len(parents) < 2:
                 continue
-            total = 0
-            for row in ctx.git("diff", "--numstat", parents[1], sha).splitlines():
-                added, removed, name = row.split("\t", 2)
-                if name.endswith(suffixes) and added != "-":
-                    total += int(added) + int(removed)
+            # measured like the PR's own changed lines: paths as on disk, no rename detection
+            raw = ctx.git(*numstat.diff_args(parents[1], sha, renames=False))
+            total = sum(c.lines for c in numstat.parse(raw) if c.path.endswith(suffixes))
             if total:
                 sizes.append(total)
         if len(sizes) < int(spec.params["history_minimum"]):
@@ -196,7 +199,7 @@ class Scope(Dimension):
         if not new_fns and not other:
             return None, "no new functions"
         references: dict[str, int] = {}
-        for file in sorted(ctx.head_tree.rglob("*.py")):
+        for file in pyast.python_files(ctx.head_tree):
             tree = pyast.parse(file.read_text(encoding="utf-8", errors="replace"))
             if tree is None:
                 continue

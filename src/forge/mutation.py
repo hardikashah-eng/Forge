@@ -42,8 +42,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, covmap, testrun
+from forge import __version__, covmap, mdtable, testrun
 from forge.standards import Standards
+from forge.tests_network import NetworkPolicy, SandboxRecord, seal_payload
 
 if TYPE_CHECKING:
     from forge.context import Context
@@ -148,6 +149,9 @@ class MutationEvidence(BaseModel):
     test_selection: Selection = "full"
     selection_reason: str | None = None
     coverage_map: str | None = None  # fingerprint of the map used
+    # The network isolation the mutants ran under (as in `forge tests run`'s evidence);
+    # None: run without a network policy, as before it existed.
+    sandbox: SandboxRecord | None = None
     fingerprint: str = ""
 
     def seal(self) -> MutationEvidence:
@@ -159,6 +163,7 @@ class MutationEvidence(BaseModel):
             "mutants": {"__all__": {"tests_run"}},
         }  # fmt: skip
         payload = self.model_dump(mode="json", exclude=exclude)
+        seal_payload(payload)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -176,7 +181,7 @@ class _Site:
     operator: str
     node: ast.AST  # whose source range is replaced
     replacement: str
-    line: int  # the line the mutant belongs to
+    line: int  # the line the mutant belongs to (where its replaced text starts)
 
 
 def _names(node: ast.AST) -> set[str]:
@@ -211,6 +216,19 @@ def _expr(node: ast.expr) -> str:
     return f"({ast.unparse(node)})"
 
 
+def _return_none(stmt: ast.Return, value: ast.expr) -> _Site:
+    """``return x`` -> ``return None``, starting on the ``return`` line.
+
+    When the value starts on a later line (``return (`` with the value below it), the
+    whole statement is replaced: the mutant then starts on the line it belongs to, so it
+    is counted against that line's ``per_line`` limit and reported there, instead of
+    taking the slot of the value's first line.
+    """
+    if value.lineno == stmt.lineno:
+        return _Site("return-none", value, "None", stmt.lineno)
+    return _Site("return-none", stmt, "return None", stmt.lineno)
+
+
 def _sites_of(node: ast.AST) -> Iterator[_Site]:
     """The mutations one node offers (not its children)."""
     if isinstance(node, ast.Compare):
@@ -240,7 +258,7 @@ def _sites_of(node: ast.AST) -> Iterator[_Site]:
     elif isinstance(node, ast.Return) and node.value is not None:
         value = node.value
         if not (isinstance(value, ast.Constant) and value.value is None):
-            yield _Site("return-none", value, "None", node.lineno)
+            yield _return_none(node, value)
     elif isinstance(node, ast.Constant):
         const = node.value
         if type(const) is bool:  # not via a dict: True == 1 as a key
@@ -277,6 +295,16 @@ def _offsets(source: bytes) -> list[int]:
     return starts
 
 
+def _split_bom(source: str) -> tuple[str, str]:
+    """(the UTF-8 byte-order mark the source starts with, or "", and the rest).
+
+    Python reads a leading BOM as an encoding mark, but ``ast.parse`` and ``compile`` on
+    text reject it. Mutant lines and columns are counted in the rest, as Python counts them.
+    """
+    body = source.removeprefix("\ufeff")
+    return source[: len(source) - len(body)], body
+
+
 def _span(starts: list[int], node: ast.AST) -> tuple[int, int, int, int]:
     line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
     end_line, end_col = getattr(node, "end_lineno", line), getattr(node, "end_col_offset", col)
@@ -284,12 +312,13 @@ def _span(starts: list[int], node: ast.AST) -> tuple[int, int, int, int]:
 
 
 def apply(source: str, mutant: Mutant) -> str:
-    """The source with one mutant applied."""
-    data = source.encode("utf-8")
+    """The source with one mutant applied (a leading byte-order mark is kept)."""
+    bom, body = _split_bom(source)
+    data = body.encode("utf-8")
     starts = _offsets(data)
     start = starts[mutant.line - 1] + mutant.col
     end = starts[mutant.end_line - 1] + mutant.end_col
-    return (data[:start] + mutant.replacement.encode("utf-8") + data[end:]).decode("utf-8")
+    return bom + (data[:start] + mutant.replacement.encode("utf-8") + data[end:]).decode("utf-8")
 
 
 def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> list[Mutant]:
@@ -298,11 +327,12 @@ def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> l
     Each line keeps at most ``per_line`` mutants, by operator priority then column. A mutant
     whose result doesn't compile is dropped.
     """
+    _, body = _split_bom(source)
     try:
-        tree = ast.parse(source, filename=path)
+        tree = ast.parse(body, filename=path)
     except (SyntaxError, ValueError):
         return []
-    data = source.encode("utf-8")
+    data = body.encode("utf-8")
     starts = _offsets(data)
     by_line: dict[int, list[Mutant]] = {}
     for node in _walk(tree):
@@ -323,19 +353,21 @@ def mutants_for(path: str, source: str, lines: set[int], per_line: int = 1) -> l
     kept: list[Mutant] = []
     for line in sorted(by_line):
         ranked = sorted(by_line[line], key=lambda m: (_PRIORITY[m.operator], m.col, m.end_col))
+        taken = 0  # counted per line the mutants belong to, whatever lines they span
         for mutant in ranked:
-            if len([m for m in kept if m.line == line]) >= per_line:
+            if taken >= per_line:
                 break
             mutated = apply(source, mutant)
             if mutated == source or not _compiles(mutated, path):
                 continue
             kept.append(mutant)
+            taken += 1
     return sorted(kept, key=lambda m: (m.line, m.col, _PRIORITY[m.operator]))
 
 
 def _compiles(source: str, path: str) -> bool:
     try:
-        compile(source, path, "exec", dont_inherit=True)
+        compile(_split_bom(source)[1], path, "exec", dont_inherit=True)
     except (SyntaxError, ValueError):
         return False
     return True
@@ -462,6 +494,7 @@ def run(
     mutant_timeout: int | None = None,
     selection: Selection = "coverage",
     coverage_map: covmap.CoverageMap | None = None,
+    network: NetworkPolicy | None = None,
 ) -> MutationEvidence:
     """Mutate the changed lines and run the trusted tests once per mutant.
 
@@ -472,14 +505,18 @@ def run(
     With ``selection="coverage"`` each mutant runs only the tests that execute its line,
     from ``coverage_map`` or, without one, from a map collected during the unmutated run.
     When no usable map is available, the whole suite runs; the verdicts are the same.
+
+    ``network`` runs setup and every mutant in the hardened sandbox ``forge tests run``
+    uses (no network for the tests); None keeps the old behaviour.
     """
     budget = budget or Budget()
     started = time.monotonic()
     base_sha, head_sha, policy_sha = shas
-    sandbox = testrun.Sandbox(sandbox_user, timeout)
+    sandbox = testrun.Sandbox(sandbox_user, timeout, network)
     evidence = MutationEvidence(base=base_sha, head=head_sha, policy_revision=policy_sha,
                                 budget=budget, status="n/a", isolation=sandbox.isolation,
                                 not_measured=list(not_measured or []))  # fmt: skip
+    evidence.sandbox = sandbox.record()
     evidence.mutants = plan(head_tree, changed, budget.per_line)
     if not evidence.mutants:
         evidence.status = "none"
@@ -512,7 +549,7 @@ def function_body_lines(source: str) -> set[int]:
     runs on import, so a mutant there can affect any test.
     """
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(_split_bom(source)[1])
     except (SyntaxError, ValueError):
         return set()
     lines: set[int] = set()
@@ -577,7 +614,8 @@ def _clean_run(
     cmap = covmap.CoverageMap(base=evidence.base, head=evidence.head,
                               policy_revision=evidence.policy_revision, status="n/a",
                               isolation=evidence.isolation, tool=runner.tool,
-                              commands=evidence.commands)  # fmt: skip
+                              commands=evidence.commands,
+                              sandbox=evidence.sandbox)  # fmt: skip
     _, session = covmap.read_records(runner.report / out.name)
     covmap.fill(cmap, runner.report / out.name, clean, runner.tree, standards,
                 runner.sandbox.timeout)  # fmt: skip
@@ -603,6 +641,11 @@ def _run_all(
     testrun.prepare(base_tree, head_tree, tree, standards)
     tool = testrun.detect_tool(tree, "python", standards)
     evidence.tool = tool
+    sandbox.begin(tool)
+    evidence.sandbox = sandbox.record()
+    if sandbox.refused:
+        evidence.reason = sandbox.refused
+        return
     if tool is None or tool not in testrun.DEFAULTS:
         evidence.reason = "no Python test runner configured"
         return
@@ -615,10 +658,12 @@ def _run_all(
     for path in (tree, runner.home):
         sandbox.own(path)
     for step in setup:
-        code = sandbox.run(step, tree, runner.home)
+        code = sandbox.run(step, tree, runner.home, phase="setup")
         if code != 0:
             evidence.reason = f"setup failed ({code}): {step}"
+            evidence.sandbox = sandbox.record()
             return
+    evidence.sandbox = sandbox.record()
     if tool != "pytest" and selection == "coverage":
         selection = "full"
         evidence.selection_reason = f"test selection needs pytest; the test runner is {tool}"
@@ -686,6 +731,7 @@ def collect(
     mutant_timeout: int | None = None,
     selection: Selection = "coverage",
     coverage_map: covmap.CoverageMap | None = None,
+    network: NetworkPolicy | None = None,
 ) -> MutationEvidence:
     """Mutation evidence for the PR a scoring context describes."""
     changed, other = targets(ctx)
@@ -693,7 +739,7 @@ def collect(
         ctx.base_tree, ctx.head_tree, ctx.standards["python"], changed,
         (ctx.compare_sha, ctx.head_sha, ctx.policy_sha), sandbox_user=sandbox_user,
         timeout=timeout, budget=budget, not_measured=other, mutant_timeout=mutant_timeout,
-        selection=selection, coverage_map=coverage_map,
+        selection=selection, coverage_map=coverage_map, network=network,
     )  # fmt: skip
 
 
@@ -740,9 +786,10 @@ def markdown(evidence: MutationEvidence, head: str | None = None, limit: int = 2
         lines += ["", "<details><summary>Mutants no test caught: "
                   f"{len(survivors)}</summary>", "", "| Where | Change |", "|---|---|"]  # fmt: skip
         for m in survivors[:limit]:
-            change = f"`{m.original}` → `{m.replacement}`".replace("|", "\\|")
+            change = f"{mdtable.code(m.original)} → {mdtable.code(m.replacement)}"
             unrun = "; no test executes this line" if m.tests_run == 0 else ""
-            lines.append(f"| `{m.path}:{m.line}` | {change} ({m.operator}{unrun}) |")
+            where = mdtable.code(f"{m.path}:{m.line}")
+            lines.append(f"| {where} | {change} ({mdtable.cell(m.operator)}{unrun}) |")
         if len(survivors) > limit:
             lines.append(f"| | …and {len(survivors) - limit} more |")
         lines += ["", "</details>"]

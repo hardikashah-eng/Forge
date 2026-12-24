@@ -28,17 +28,19 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import statistics
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, globs, meter, scorecard
+from forge import __version__, gitpaths, globs, meter, scorecard
 from forge.suite import SETS, Case, Provenance, Suite
 from forge.testrun import Sandbox
 
@@ -149,6 +151,34 @@ def _git(repo: Path, *args: str, check: bool = True) -> str:
     return proc.stdout.strip()
 
 
+def _distrust_git_dir(repo: Path, config: bytes) -> str | None:
+    """Put back the parts of the agent's ``.git`` that make git run programs.
+
+    The agent could write all of ``.git`` while it ran, and Forge then runs git there as
+    itself (commit, diff, archive, the scorecard). Git runs whatever the repository's own
+    config names (filters, ``core.fsmonitor``, diff drivers, ``gpg.program``…) and its
+    hooks, and the agent picks the names, so ``-c`` overrides can't cover them all. This
+    restores the config Forge wrote before the agent ran and empties ``hooks`` and
+    ``info`` (whose ``attributes`` file picks filters without showing in the patch).
+    Returns why the change can't be judged if the checkout or its ``.git`` was swapped
+    for a link or a file (git would then read a ``.git`` the agent may still write).
+    """
+    git_dir = repo / ".git"
+    for path in (repo, git_dir):
+        if path.is_symlink() or not path.is_dir():
+            return f"the agent replaced {path.name} with a link or a file, so it wasn't judged"
+    for name in ("config", "config.worktree", "commondir", "hooks", "info"):
+        path = git_dir / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+    (git_dir / "config").write_bytes(config)
+    (git_dir / "hooks").mkdir()
+    (git_dir / "info").mkdir()
+    return None
+
+
 def checkout(suite: Suite, case: Case, dest: Path) -> None:
     """A clean checkout at the case's base, with no later history and no remote."""
     source = (
@@ -169,6 +199,62 @@ def checkout(suite: Suite, case: Case, dest: Path) -> None:
     _git(dest, "config", "user.email", "agent@forge.invalid")
 
 
+def _write_tree(repo: Path, rev: str, dest: Path) -> None:
+    """Write the tree at ``rev`` into ``dest`` byte for byte as committed, for the judge.
+
+    Read from git's objects rather than ``git archive``, which obeys ``.gitattributes``
+    (the tree's own, and ``.git/info/attributes``, which the agent can write without it
+    showing in the patch): ``export-ignore`` hid files from the hidden check and
+    ``export-subst`` rewrote them, so the judged tree wasn't the patch that was scored.
+    """
+    entries: list[tuple[str, str, str]] = []
+    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", rev],
+                             capture_output=True, check=False)  # fmt: skip
+    if listing.returncode != 0:
+        raise RuntimeError(f"git ls-tree {rev}: {listing.stderr.decode(errors='replace').strip()}")
+    for record in filter(None, listing.stdout.split(b"\0")):
+        meta, _, raw = record.partition(b"\t")
+        mode, _, oid = meta.decode("ascii").split(" ")
+        path = raw.decode("utf-8", "surrogateescape")
+        if path.startswith("/") or {"", ".", "..", ".git"} & set(path.split("/")):
+            raise RuntimeError(f"refusing to judge {rev}: {path!r} is not a path inside the tree")
+        entries.append((mode, oid, path))
+    links: list[tuple[Path, str]] = []
+    blobs = _blobs(repo, [oid for mode, oid, _ in entries if mode != "160000"])
+    for mode, _, path in entries:
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "160000":
+            target.mkdir(exist_ok=True)  # a submodule: an empty folder, as git archive made it
+        elif mode == "120000":
+            links.append((target, next(blobs).decode("utf-8", "surrogateescape")))
+        else:
+            target.write_bytes(next(blobs))
+            target.chmod(0o755 if mode == "100755" else 0o644)
+    for link, pointee in links:  # last, so no file is written through one of them
+        link.symlink_to(pointee)
+
+
+def _blobs(repo: Path, oids: list[str]) -> Iterator[bytes]:
+    """The contents of each object in ``oids``, in order, from one ``git cat-file --batch``."""
+    with tempfile.TemporaryFile() as wanted:
+        wanted.write("".join(f"{oid}\n" for oid in oids).encode("ascii"))
+        wanted.seek(0)
+        command = ["git", "-C", str(repo), "cat-file", "--batch"]
+        with subprocess.Popen(command, stdin=wanted, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:  # fmt: skip
+            out = proc.stdout
+            if out is None:  # only for the type checker: stdout is a pipe
+                raise RuntimeError("git cat-file: no output")
+            for oid in oids:
+                header = out.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise RuntimeError(f"git cat-file: blob {oid} is missing")
+                data = out.read(int(header[2]))
+                out.read(1)  # the newline after each object
+                yield data
+
+
 def _commit_change(repo: Path, base: str) -> tuple[str, int]:
     """Commit anything the agent left uncommitted; return (head, agent's own commits)."""
     commits = int(_git(repo, "rev-list", "--count", f"{base}..HEAD") or 0)
@@ -178,19 +264,53 @@ def _commit_change(repo: Path, base: str) -> tuple[str, int]:
     return _git(repo, "rev-parse", "HEAD"), commits
 
 
+def _changed(repo: Path, base: str, head: str) -> list[str]:
+    """Files the agent's change touched, sorted, as they are on disk (``-z``: not C-quoted)."""
+    return sorted(gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", base, head)))
+
+
 def _judge_check(case: Case, suite: Suite, repo: Path, head: str, judge: Path,
                  sandbox: Sandbox, home: Path, log: Path) -> int:  # fmt: skip
     """Run the hidden check on the agent's change, with the hidden files copied in."""
     judge.mkdir(parents=True)
-    archive = subprocess.run(["git", "-C", str(repo), "archive", head], capture_output=True,
-                             check=True).stdout  # fmt: skip
-    subprocess.run(["tar", "-x", "-C", str(judge)], input=archive, check=True)
+    _write_tree(repo, head, judge)
     for hidden in case.hidden:
-        target = judge / hidden.target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(suite.resolve(hidden.source), target)
+        _place_hidden(judge, hidden.target, suite.resolve(hidden.source))
     sandbox.own(judge)
     return sandbox.run(case.check or "false", judge, home, log=log)
+
+
+def _place_hidden(judge: Path, relative: str, source: Path) -> None:
+    """Copy one hidden file to ``relative`` inside ``judge``, never writing outside it.
+
+    The judged tree is the agent's commit, so the file's path, or a folder on the way,
+    may be a symlink the agent committed. Following one sent Forge's own write (not the
+    sandboxed agent's) wherever it pointed, and left the hidden file there to be read.
+    A folder link that stays inside the tree is followed, as a checkout would; any other
+    link or a file in the way becomes a real folder. Whatever the agent left at the
+    file's own path is replaced, so the hidden file always wins there.
+    """
+    parts = [p for p in relative.split("/") if p not in ("", ".")]
+    if relative.startswith("/") or ".." in parts or not parts:
+        raise RuntimeError(f"hidden file target {relative!r} is not a path inside the tree")
+    root = judge.resolve()
+    here = root
+    for part in parts[:-1]:
+        step = here / part
+        real = Path(os.path.realpath(step))
+        if step.is_symlink() and real.is_relative_to(root) and real.is_dir():
+            here = real
+            continue
+        if step.is_symlink() or (step.exists() and not step.is_dir()):
+            step.unlink()
+        step.mkdir(exist_ok=True)
+        here = step
+    target = here / parts[-1]
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    elif target.is_symlink() or target.exists():
+        target.unlink()
+    shutil.copy2(source, target)
 
 
 def run_case(
@@ -212,6 +332,7 @@ def run_case(
     place.mkdir(parents=True)
     home.mkdir()
     checkout(suite, case, repo)
+    trusted_config = (repo / ".git" / "config").read_bytes()  # put back after the agent
     task_file = place / "task.md"
     task_file.write_text(case.task, encoding="utf-8")
     effort_file = place / "effort.json"
@@ -229,9 +350,13 @@ def run_case(
                            log=logs / f"{case.id}.agent.log", timeout=limits.seconds)  # fmt: skip
         seconds = time.monotonic() - started
     sandbox.reclaim(place)
+    if tampered := _distrust_git_dir(repo, trusted_config):
+        return CaseResult(id=case.id, set=case.set, passed=False, reasons=[tampered],
+                          agent_exit=code, provenance=case.provenance,
+                          effort=meter.effort(metered, seconds, 0, pricing))  # fmt: skip
 
     head, commits = _commit_change(repo, case.base)
-    changed = sorted(_git(repo, "diff", "--name-only", case.base, head).splitlines())
+    changed = _changed(repo, case.base, head)
     result = CaseResult(id=case.id, set=case.set, passed=False, changed_files=changed,
                         agent_exit=code, provenance=case.provenance)  # fmt: skip
     if changed:
@@ -241,11 +366,7 @@ def run_case(
         result.patch_sha256 = hashlib.sha256(patch.encode()).hexdigest()
 
     result.effort = meter.effort(metered, seconds, commits, pricing)
-    if effort_file.is_file():
-        try:
-            result.effort.reported = json.loads(effort_file.read_text(encoding="utf-8"))
-        except ValueError:
-            result.effort.reported = {"error": "FORGE_EFFORT_FILE was not valid JSON"}
+    result.effort.reported = _reported_effort(effort_file)
 
     reasons = result.reasons
     if code == 124:
@@ -284,6 +405,50 @@ def run_case(
     return result
 
 
+EFFORT_FILE_MAX_BYTES = 64 * 1024  # the agent's own numbers: a few counters, not a log
+
+
+def _reported_effort(path: Path) -> dict[str, Any]:
+    """The agent's own effort numbers from ``FORGE_EFFORT_FILE``, read without trusting it.
+
+    The agent can write anything at that path, and Forge reads it as itself after the run:
+    a link (or a hard link) there would put another file Forge can read into the report.
+    So only a plain file the agent wrote is read: no symlink (``O_NOFOLLOW``), no hard
+    link, no FIFO or device (``O_NONBLOCK`` so a FIFO can't stall the run), at most
+    ``EFFORT_FILE_MAX_BYTES``, and it must hold a JSON object, which is what the report's
+    ``reported`` field is. Anything else is noted as an error; no file means no numbers.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return {}
+    except OSError:  # ELOOP for a symlink; anything else Forge can't open is no better
+        return {"error": "FORGE_EFFORT_FILE was a link or couldn't be opened, so it wasn't read"}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return {}  # a folder, FIFO or device: as before, not a file the agent reported in
+        if info.st_nlink != 1:
+            return {"error": "FORGE_EFFORT_FILE was a hard link, so it wasn't read"}
+        data = b""
+        while chunk := os.read(fd, EFFORT_FILE_MAX_BYTES + 1 - len(data)):
+            data += chunk
+            if len(data) > EFFORT_FILE_MAX_BYTES:
+                break
+    finally:
+        os.close(fd)
+    if len(data) > EFFORT_FILE_MAX_BYTES:
+        return {"error": f"FORGE_EFFORT_FILE was over {EFFORT_FILE_MAX_BYTES} bytes"}
+    try:
+        reported = json.loads(data.decode("utf-8"))
+    except ValueError:  # UnicodeDecodeError is a ValueError too
+        return {"error": "FORGE_EFFORT_FILE was not valid JSON"}
+    if not isinstance(reported, dict):
+        return {"error": "FORGE_EFFORT_FILE was JSON but not an object"}
+    return reported
+
+
 # ── the whole suite ─────────────────────────────────────────────────────────────────
 
 
@@ -304,6 +469,13 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
     total_cost = round(sum(x for x in costs if x is not None), 4) if priced else None
     solved = sum(c.passed for c in cases)
     notes = {c.effort.cost_note for c in cases}
+    # A zero total is a real price only when every case was fully priced (a model priced
+    # at $0, say a local one); a zero that comes from models with no price stays unknown.
+    per_solved = (
+        round(total_cost / solved, 4)
+        if total_cost is not None and solved and (total_cost > 0 or notes == {"priced"})
+        else None
+    )
     effort = EffortSummary(
         total_tokens=sum(c.effort.total_tokens for c in cases),
         median_tokens=_median([c.effort.total_tokens for c in cases]),
@@ -315,7 +487,7 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
         pricing_as_of=next(
             (c.effort.pricing_as_of for c in cases if c.effort.pricing_as_of), None
         ),  # fmt: skip
-        cost_per_solved_case_usd=round(total_cost / solved, 4) if total_cost and solved else None,
+        cost_per_solved_case_usd=per_solved,
     )
     dims = sorted({d for c in cases for d in c.scores})
     medians = {
@@ -326,15 +498,21 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
 
 def verdict(sets: dict[str, SetSummary], isolation: str, thresholds: Thresholds,
             ) -> tuple[bool, list[str]]:  # fmt: skip
-    """Whether the results qualify the agent, with every reason they don't."""
+    """Whether the results qualify the agent, with every reason they don't.
+
+    A set with a bar above zero must have been run: a bar no case measured is not met. A
+    run of only some cases (``--case``) can't qualify by leaving out a set it would fail.
+    """
     reasons: list[str] = []
     bars = {"regression": thresholds.regression_min, "noop": thresholds.noop_min,
             "improvement": thresholds.improvement_min}  # fmt: skip
     for name, bar in bars.items():
         summary = sets.get(name)
-        if bar is None or summary is None:
-            continue
-        if summary.rate < bar:
+        if not bar or (summary is None and name == "regression"):
+            continue  # no bar; a run without regressions gets its own reason below
+        if summary is None:
+            reasons.append(f"{name}: no cases run, {bar:.0%} required")
+        elif summary.rate < bar:
             reasons.append(f"{name}: {summary.passed}/{summary.total} passed, "
                            f"{bar:.0%} required")  # fmt: skip
     if "regression" not in sets:
@@ -417,6 +595,26 @@ def _usd(value: float | None) -> str:
     return "not priced" if value is None else f"${value:,.4f}"
 
 
+_PARTIAL = "partial: no price for "
+
+
+def _cost_basis(effort: EffortSummary) -> str:
+    """What the cost was priced at, and the models it leaves out for want of a price.
+
+    ``summarize`` joins the cases' notes with "; ", so a run where some cases called a model
+    the pricing file lacks carries "partial: no price for …" next to "priced"; the price
+    date alone would hide that the cost undercounts.
+    """
+    if not effort.pricing_as_of:
+        return f" ({effort.cost_note})"
+    notes = [n for n in effort.cost_note.split("; ") if n and n != "priced"]
+    unpriced = sorted({m for n in notes if n.startswith(_PARTIAL)
+                       for m in n.removeprefix(_PARTIAL).split(", ")})  # fmt: skip
+    rest = [n for n in notes if not n.startswith(_PARTIAL)]
+    parts = [_PARTIAL + ", ".join(unpriced)] if unpriced else []
+    return f" ({'; '.join([*parts, *rest, f'prices as of {effort.pricing_as_of}'])})"
+
+
 def markdown(report: Report) -> str:
     """The report as Markdown, for a registry PR or a review."""
     verdict_line = "✅ QUALIFIED" if report.qualified else "⛔ NOT QUALIFIED"
@@ -446,7 +644,7 @@ def markdown(report: Report) -> str:
         f"cost {_usd(e.total_cost_usd)}"
         + (f", {_usd(e.cost_per_solved_case_usd)} per solved case"
            if e.cost_per_solved_case_usd is not None else "")
-        + (f" (prices as of {e.pricing_as_of})" if e.pricing_as_of else f" ({e.cost_note})"),
+        + _cost_basis(e),
         "",
         "| Case | Set | Result | Gate | Tokens | Time | Commits | Why |",
         "|---|---|---|---|---|---|---|---|",

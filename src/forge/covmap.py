@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from forge import __version__, globs, testrun
 from forge.standards import Standards
+from forge.tests_network import NetworkPolicy, SandboxRecord, seal_payload
 
 if TYPE_CHECKING:
     from forge.context import Context
@@ -79,12 +80,16 @@ class CoverageMap(BaseModel):
     not_measured: list[str] = Field(default_factory=list)  # changed code in other languages
     seconds: float = 0
     baseline_seconds: float | None = None  # the same run without the plugin (--overhead)
+    # The network isolation the tests ran under (as in `forge tests run`'s evidence);
+    # None: run without a network policy, as before it existed.
+    sandbox: SandboxRecord | None = None
     fingerprint: str = ""
 
     def seal(self) -> CoverageMap:
         """Return a copy with the fingerprint of its contents (timings excluded)."""
         payload = self.model_dump(mode="json", exclude={"fingerprint", "seconds",
                                                          "baseline_seconds"})  # fmt: skip
+        seal_payload(payload)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -175,7 +180,15 @@ def read_records(out: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None
 
 
 def name_of(node_id: str) -> str:
-    """A node id's test name, spelled as test evidence spells it (see testrun._junit)."""
+    """A node id's test name, spelled as test evidence spells it (see testrun._junit).
+
+    The parameter part goes first: it can hold ``::`` and brackets of its own
+    (``test_x[std::vector]``). Class and function names are identifiers, so the first
+    ``[`` after the file part starts it; the file part itself may hold brackets.
+    """
+    path, sep, rest = node_id.partition("::")
+    if sep:
+        node_id = f"{path}{sep}{rest.partition('[')[0]}"
     parts = node_id.split("::")
     name = parts[-1]
     for part in reversed(parts[1:-1]):  # enclosing Test classes, innermost first
@@ -327,18 +340,22 @@ def run(
     timeout: int = 1800,
     overhead: bool = False,
     not_measured: list[str] | None = None,
+    network: NetworkPolicy | None = None,
 ) -> CoverageMap:
     """Run the trusted tests at head once with the plugin and return the sealed map.
 
     ``changed`` maps changed Python source files to their added or modified lines (for
     ``changed_executed``). With ``overhead``, the tests also run once without the plugin
-    first, and both timings are recorded (outside the fingerprint).
+    first, and both timings are recorded (outside the fingerprint). ``network`` runs
+    them in the hardened sandbox ``forge tests run`` uses (no network for the tests);
+    None keeps the old behaviour.
     """
     base_sha, head_sha, policy_sha = shas
-    sandbox = testrun.Sandbox(sandbox_user, timeout)
+    sandbox = testrun.Sandbox(sandbox_user, timeout, network)
     cmap = CoverageMap(base=base_sha, head=head_sha, policy_revision=policy_sha,
                        status="n/a", isolation=sandbox.isolation,
                        not_measured=list(not_measured or []))  # fmt: skip
+    cmap.sandbox = sandbox.record()
     with tempfile.TemporaryDirectory(prefix="forge-covmap-") as tmp:
         work = Path(tmp)
         if sandbox_user:
@@ -366,6 +383,11 @@ def _run(
     testrun.prepare(base_tree, head_tree, tree, standards)
     tool = testrun.detect_tool(tree, "python", standards)
     cmap.tool = tool
+    sandbox.begin(tool)
+    cmap.sandbox = sandbox.record()
+    if sandbox.refused:
+        cmap.reason = sandbox.refused
+        return
     if tool is None or tool not in testrun.DEFAULTS:
         cmap.reason = "no Python test runner configured"
         return
@@ -381,10 +403,12 @@ def _run(
     for path in (tree, home):
         sandbox.own(path)
     for step in setup:
-        code = sandbox.run(step, tree, home)
+        code = sandbox.run(step, tree, home, phase="setup")
         if code != 0:
             cmap.reason = f"setup failed ({code}): {step}"
+            cmap.sandbox = sandbox.record()
             return
+    cmap.sandbox = sandbox.record()
     plugin = install_plugin(work)
     if overhead:
         plain = work / "report-plain"
@@ -435,7 +459,11 @@ def targets(ctx: Context) -> tuple[dict[str, set[int]], list[str]]:
 
 
 def collect(
-    ctx: Context, sandbox_user: str | None = None, timeout: int = 1800, overhead: bool = False
+    ctx: Context,
+    sandbox_user: str | None = None,
+    timeout: int = 1800,
+    overhead: bool = False,
+    network: NetworkPolicy | None = None,
 ) -> CoverageMap:
     """The coverage map for the PR a scoring context describes."""
     changed, other = targets(ctx)
@@ -443,6 +471,7 @@ def collect(
         ctx.base_tree, ctx.head_tree, ctx.standards["python"],
         (ctx.compare_sha, ctx.head_sha, ctx.policy_sha), changed=changed,
         sandbox_user=sandbox_user, timeout=timeout, overhead=overhead, not_measured=other,
+        network=network,
     )  # fmt: skip
 
 

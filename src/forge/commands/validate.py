@@ -41,10 +41,30 @@ def add_parsers(sub: Any) -> None:
 
 
 def _checkout(repo: str, work: Path) -> Path:
+    """``repo`` itself if it's a directory, else a clone of it in ``work``.
+
+    A path that doesn't exist, or a URL that won't clone, prints why and exits 2 (input error)
+    instead of a ``git clone`` traceback; ``forge replay`` shares this.
+    """
     if Path(repo).is_dir():
         return Path(repo)
+    # git's own rule: "scheme://…" or scp-like "[user@]host:path" (no slash before the colon)
+    # is a URL; anything else is a local path, and a local path that isn't there is a typo.
+    head, colon, _ = repo.partition(":")
+    if "://" not in repo and not (colon and "/" not in head) and not Path(repo).exists():
+        print(f"forge: no such directory: {repo} (give a local clone or a git URL)",
+              file=sys.stderr)  # fmt: skip
+        raise SystemExit(2)
     dest = work / "repo"
-    subprocess.run(["git", "clone", "--quiet", repo, str(dest)], check=True, capture_output=True)
+    try:
+        subprocess.run(["git", "clone", "--quiet", repo, str(dest)], check=True,
+                       capture_output=True, text=True)  # fmt: skip
+    except subprocess.CalledProcessError as err:
+        # git's first "fatal:" line says why; the lines after it are generic advice.
+        fatal = [ln for ln in (err.stderr or "").splitlines() if ln.startswith("fatal: ")]
+        why = fatal[0].removeprefix("fatal: ") if fatal else f"git clone exited {err.returncode}"
+        print(f"forge: could not clone {repo}: {why}", file=sys.stderr)
+        raise SystemExit(2) from None
     return dest
 
 
@@ -55,7 +75,11 @@ def run(args: argparse.Namespace) -> int | None:
         repo = _checkout(args.repo, Path(tmp))
         if args.command == "outcomes":
             ci = ci_history.load(args.ci_history) if args.ci_history else None
-            reviews = review_history.load_optional(args.review_history)
+            try:
+                reviews = review_history.load_optional(args.review_history)
+            except review_history.ReviewHistoryError as err:
+                print(f"forge: {err}", file=sys.stderr)
+                return 2
             ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz,
                                     fixed_forward_days=args.fixed_forward_days, ci=ci,
                                     reviews=reviews)  # fmt: skip

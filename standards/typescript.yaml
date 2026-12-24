@@ -1,6 +1,6 @@
 # Forge default standards for TypeScript. Repos override this in .forge/standards/typescript.yaml.
 language: typescript
-version: 0.2.0
+version: 0.2.1
 files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"]
 
 toolchain:                      # Forge installs exactly these, outside the repo, with --ignore-scripts
@@ -16,8 +16,10 @@ checks:
   format:    { tool: prettier }   # the repo's JSON/YAML Prettier config, else defaults
   tests:     { cmd: "npm test", required: true }   # needs the test sandbox
 
-tests:
-  paths: ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/__tests__/**", "test/**", "tests/**"]
+tests:                          # every suffix in files has its .test and .spec form
+  paths: ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx",
+          "**/*.test.mts", "**/*.spec.mts", "**/*.test.cts", "**/*.spec.cts",
+          "**/__tests__/**", "test/**", "tests/**"]
 
 tiers:
   evidence: [dependency-missing]

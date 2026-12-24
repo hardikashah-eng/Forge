@@ -1,0 +1,77 @@
+# Example only: the gate's report job posting as a GitHub App, with no long-lived secret.
+# Not used by this repository's workflows. Copy the parts you need into the report job of
+# .github/workflows/forge-gate.yml (and the same token step into forge-approval.yml: both
+# must post as the same identity, see docs/github-app-auth.md "Before you switch").
+#
+# Option A (keyless, recommended): trade the job's Actions OIDC token for an installation
+# token at a token-exchange service you run. Repository settings: variable
+# FORGE_TOKEN_EXCHANGE_URL. No secret.
+#
+# Option B (fallback, NOT keyless): actions/create-github-app-token with the App's private
+# key in a secret. Repository settings: variable FORGE_APP_CLIENT_ID, secret
+# FORGE_APP_PRIVATE_KEY.
+
+  report:
+    name: Report the gate result
+    needs: [find, score]
+    if: always() && needs.find.outputs.number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the trusted default branch
+      id-token: write # Option A only: lets this job ask for its OIDC token
+      # statuses and pull-requests are no longer needed on GITHUB_TOKEN: the App posts.
+    steps:
+      - name: Check out the trusted default branch (Forge only, no PR code)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Forge
+        run: python -m pip install --quiet .
+
+      # Option A: keyless.
+      - name: Mint a short-lived App token (OIDC exchange)
+        id: app
+        env:
+          FORGE_TOKEN_EXCHANGE_URL: ${{ vars.FORGE_TOKEN_EXCHANGE_URL }}
+        run: forge app-token --mode oidc --permission statuses=write --permission pull_requests=write
+
+      # Option B: replace the step above with this one (needs the private-key secret).
+      # - name: Mint a short-lived App token (App key)
+      #   id: app
+      #   uses: actions/create-github-app-token@v3
+      #   with:
+      #     client-id: ${{ vars.FORGE_APP_CLIENT_ID }}
+      #     private-key: ${{ secrets.FORGE_APP_PRIVATE_KEY }}
+      #     permission-statuses: write
+      #     permission-pull-requests: write
+      #     repositories: ${{ github.event.repository.name }}
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: forge-scorecard
+          path: out
+
+      - name: Post the scorecard and set the gate status
+        env:
+          FORGE_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.find.outputs.number }}
+          SHA: ${{ needs.find.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          forge post --repository "$REPO" --pr "$PR" --sha "$SHA" \
+            --scorecard out/scorecard.json --markdown out/scorecard.md \
+            --target-url "$RUN_URL" --fail-on block --policy .forge/policy.yaml
+
+      # Option A only (Option B's action revokes its own token in its post step).
+      - name: Revoke the App token
+        if: always() && steps.app.outputs.token != ''
+        env:
+          FORGE_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+        run: forge app-token --revoke

@@ -115,20 +115,53 @@ def _broad(code: str, semantics: Semantics) -> bool:
     return semantics == "prefix" or (semantics == "glob" and "*" in code)
 
 
+def _ruff_reaches(prefix: str, other: str) -> bool:
+    """Whether ruff prefix ``prefix`` reaches ``other`` (a rule code or a narrower prefix).
+
+    A ruff prefix stops at the linter's name: ``E`` (pycodestyle) doesn't reach eradicate's
+    ``ERA001``, ``S`` (bandit) doesn't reach ``SIM108``, ``F`` (pyflakes) doesn't reach
+    ``FBT003``. Pylint is the one linter with a category letter after its name, so ``PL``
+    reaches ``PLR0913``. The empty prefix (from ``ALL``) reaches everything.
+    """
+    if not other.startswith(prefix):
+        return False
+    rest = other[len(prefix) :]
+    return not prefix or not rest[:1].isalpha() or prefix == "PL"
+
+
+def _tier_of(stem: str, semantics: Semantics, tiers: standards.Tiers) -> Tier:
+    """The Forge tier of ``stem``: the longest tier prefix that reaches it."""
+    if semantics != "prefix":
+        return tiers.classify(stem, default="hygiene")
+    best: tuple[int, Tier] = (-1, "hygiene")
+    for tier in _TIERS:
+        for p in getattr(tiers, tier):
+            if _ruff_reaches(p, stem) and len(p) > best[0]:
+                best = (len(p), tier)
+    return best[1]
+
+
+def _within(stem: str, semantics: Semantics, other: str) -> bool:
+    """Whether a broad ``stem`` (prefix or glob stem) includes ``other``."""
+    if semantics == "prefix":
+        return _ruff_reaches(stem, other)
+    return other.startswith(stem)
+
+
 def loosened_tier(code: str, semantics: Semantics, tiers: standards.Tiers) -> Tier:
     """The most serious Forge tier a switched-off ``code`` reaches."""
     stem = _stem(code, semantics)
-    found = {tiers.classify(stem, default="hygiene")}
+    found = {_tier_of(stem, semantics, tiers)}
     if _broad(code, semantics):
         for tier in _TIERS:
-            found |= {tier for p in getattr(tiers, tier) if p.startswith(stem)}
+            found |= {tier for p in getattr(tiers, tier) if _within(stem, semantics, p)}
     return max(found, key=lambda t: _TIER_ORDER[t])
 
 
 def _covers(code: str, semantics: Semantics, other: str) -> bool:
     """Whether switching off ``code`` switches off ``other`` (a code or a family)."""
     if semantics == "prefix":
-        return code == "ALL" or other.startswith(code)
+        return code == "ALL" or _ruff_reaches(code, other)
     if semantics == "glob":
         return fnmatchcase(other, code)
     return other == code
@@ -137,6 +170,8 @@ def _covers(code: str, semantics: Semantics, other: str) -> bool:
 def _overlaps(code: str, semantics: Semantics, family: str) -> bool:
     """Whether ``code`` and a Forge family (a code prefix) share any check."""
     stem = _stem(code, semantics)
+    if semantics == "prefix":
+        return _ruff_reaches(stem, family) or _ruff_reaches(family, stem)
     if _broad(code, semantics):
         return stem.startswith(family) or family.startswith(stem)
     return stem.startswith(family)
@@ -216,13 +251,17 @@ def _uncovered_ruff(selected: list[str], families: list[str], tiers: standards.T
     known = sorted({p for t in _TIERS for p in getattr(tiers, t)})
     out: list[str] = []
     for family in families:
-        if any(s == "ALL" or family.startswith(s) for s in selected):
+        if any(s == "ALL" or _ruff_reaches(s, family) for s in selected):
             continue
-        if not any(s.startswith(family) for s in selected):
+        if not any(_ruff_reaches(family, s) for s in selected):
             out.append(family)
             continue
-        parts = [p for p in known if p.startswith(family) and len(p) == len(family) + 1]
-        out += [p for p in parts if not any(p.startswith(s) or s.startswith(p) for s in selected)]
+        parts = [p for p in known if _ruff_reaches(family, p) and len(p) == len(family) + 1]
+        out += [
+            p
+            for p in parts
+            if not any(_ruff_reaches(p, s) or _ruff_reaches(s, p) for s in selected)
+        ]
     return out
 
 

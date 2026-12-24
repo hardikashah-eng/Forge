@@ -24,6 +24,26 @@ from forge.policy import load as load_policy
 EXIT_ON = {"block": {"block"}, "review": {"review", "block"}, "never": set()}
 
 _ORDER = {"pass": 0, "review": 1, "block": 2}
+_NO_RESULT = "> ⛔ **Agent registry:** the registry check produced no result.\n\n"
+
+
+def _read_check(path: Path) -> dict[str, Any] | None:
+    """The check result as a JSON object, or ``None`` when it is unreadable or not an object."""
+    try:
+        check = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return check if isinstance(check, dict) else None
+
+
+def _budget(value: Any) -> int | None:
+    """A risk budget as a whole number; ``None`` when it isn't one (``True`` is not 1)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def agent_gate(
@@ -33,7 +53,9 @@ def agent_gate(
     the PR's Risk is over the agent's risk budget.
 
     With ``required`` (a registry is configured), a missing or unreadable check result
-    blocks: the registry must be reached and verified, never skipped.
+    blocks: the registry must be reached and verified, never skipped. A result that is
+    malformed (not a JSON object, ``allowed`` not ``true``, an unknown gate level, a risk
+    budget that is not a number) fails closed too, never open and never with a crash.
     """
     if gate is None:
         return gate, ""
@@ -42,17 +64,21 @@ def agent_gate(
             return "block", ("> ⛔ **Agent registry:** a registry is configured, but its check "
                              "produced no result (unreachable or failed).\n\n")  # fmt: skip
         return gate, ""
-    try:
-        check = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return "block", "> ⛔ **Agent registry:** the registry check produced no result.\n\n"
+    check = _read_check(path)
+    if check is None:
+        return "block", _NO_RESULT
     message = str(check.get("message", ""))
-    if not check.get("allowed"):
+    if check.get("allowed") is not True:
         level = str(check.get("gate", "block"))
-        raised = level if _ORDER.get(level, 2) > _ORDER[gate] else gate
+        level = level if level in _ORDER else "block"
+        raised = level if _ORDER[level] > _ORDER[gate] else gate
         return raised, f"> ⛔ **Agent registry:** {message}\n\n"
     budget = check.get("risk_budget")
-    if budget is not None and risk is not None and risk > int(budget):
+    limit = _budget(budget)
+    if budget is not None and limit is None:
+        return "block", (f"> ⛔ **Agent registry:** {message}, but its risk budget "
+                         f"{budget!r} is not a number.\n\n")  # fmt: skip
+    if limit is not None and risk is not None and risk > limit:
         return "block", (f"> ⛔ **Agent registry:** {message}, but this PR's Risk {risk} is over "
                          f"its risk budget of {budget}.\n\n")  # fmt: skip
     return gate, f"> ✅ **Agent registry:** {message}\n\n"
@@ -88,15 +114,33 @@ def add_common_options(p: argparse.ArgumentParser) -> None:
 
 
 def read_card(path: Path | None) -> tuple[str | None, dict[str, Any]]:
-    """The gate and the scorecard JSON; a missing or malformed card is no verdict."""
+    """The gate and the scorecard JSON; a missing or malformed card is no verdict.
+
+    Malformed includes JSON that isn't an object (``[]``, a string, ``null``), dimensions
+    that aren't a list of objects, and a Risk score that isn't a whole number: each would
+    otherwise crash the post before any status is set.
+    """
     if not path or not path.is_file():
         return None, {}
     try:
         card = json.loads(path.read_text(encoding="utf-8"))
-        gate = str(card["gate"])
-    except (ValueError, KeyError):
+    except (OSError, ValueError):
         return None, {}
+    if not _well_formed(card):
+        return None, {}
+    gate = str(card["gate"])
     return (gate if gate in ("pass", "review", "block") else None), card
+
+
+def _well_formed(card: Any) -> bool:
+    """A JSON object with a gate, a list of dimension objects, and a numeric (or no) Risk."""
+    if not isinstance(card, dict) or "gate" not in card:
+        return False
+    dimensions = card.get("dimensions", [])
+    if not isinstance(dimensions, list) or not all(isinstance(d, dict) for d in dimensions):
+        return False
+    risk = next((d.get("score") for d in dimensions if d.get("id") == "risk"), None)
+    return risk is None or (isinstance(risk, int) and not isinstance(risk, bool))
 
 
 def risk_of(card: dict[str, Any]) -> int | None:

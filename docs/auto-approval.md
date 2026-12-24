@@ -26,6 +26,8 @@ auto_approve:
 
 Start with `dry_run`: every scorecard says whether Forge *would* approve and, if not, every reason why. Move to `approve` once the decisions match your reviewers (see [Measuring agreement](#measuring-agreement)). In `approve` mode, Forge submits an approving review of the PR's exact head commit; a person still merges. GitHub only accepts that review if the repository (or organization) setting **Allow GitHub Actions to create and approve pull requests** is on; if it's off, the scorecard says the approval failed and the PR waits for a person.
 
+An approval is for one commit. When a later push no longer qualifies (it touches a protected path, the gate stops passing, it grows past `max_lines`), or the policy moves to `dry_run`, Forge dismisses its own earlier approvals, because GitHub keeps counting an approval of an older commit unless branch protection dismisses stale approvals. People's approvals and other bots' are never touched. If the dismissal fails, the scorecard says the earlier approval still counts toward merging.
+
 ## Who qualifies
 
 A PR qualifies only if **all** of these hold:

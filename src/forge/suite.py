@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -98,14 +98,27 @@ def fingerprint(directory: Path) -> str:
     return digest.hexdigest()
 
 
+def _manifest(manifest: Path) -> dict[str, Any]:
+    """``suite.yaml``'s top-level mapping (empty for an empty file); SuiteError otherwise."""
+    where = f"{manifest.parent.name}/{manifest.name}"
+    try:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except yaml.YAMLError as err:
+        raise SuiteError(f"{where}: not valid YAML: {err}") from err
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise SuiteError(f"{where}: the top level must be a mapping, not a {type(data).__name__}")
+    return data
+
+
 def load(directory: Path) -> Suite:
     """Load and check a suite directory."""
     directory = directory.resolve()
     manifest = directory / "suite.yaml"
     if not manifest.is_file():
         raise SuiteError(f"{directory}: no suite.yaml")
-    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    suite = Suite.model_validate({**data, "path": directory})
+    suite = Suite.model_validate({**_manifest(manifest), "path": directory})
     if directory.name != f"{suite.name}.v{suite.version}":
         raise SuiteError(f"{directory.name}: a suite lives in {suite.name}.v{suite.version}/")
     ids = [c.id for c in suite.cases]
@@ -114,10 +127,32 @@ def load(directory: Path) -> Suite:
     for case in suite.cases:
         if case.set != "noop" and not case.check:
             raise SuiteError(f"{case.id}: a {case.set} case needs a hidden check")
-        for hidden in case.hidden:
-            if not (directory / hidden.source).is_file():
-                raise SuiteError(f"{case.id}: hidden file {hidden.source} is missing")
+        _check_hidden(directory, case)
     return suite.model_copy(update={"fingerprint": fingerprint(directory)})
+
+
+def _check_hidden(directory: Path, case: Case) -> None:
+    """Each hidden file of ``case`` is a file inside ``directory``; SuiteError otherwise."""
+    for hidden in case.hidden:
+        if not _inside(directory, hidden.source):
+            raise SuiteError(
+                f"{case.id}: hidden file {hidden.source} is not inside {directory.name}/"
+            )
+        if not (directory / hidden.source).is_file():
+            raise SuiteError(f"{case.id}: hidden file {hidden.source} is missing")
+
+
+def _inside(directory: Path, relative: str) -> bool:
+    """Whether ``relative`` names a path inside ``directory`` once links and ``..`` resolve.
+
+    The suite's fingerprint covers only the files under its directory (and ``rglob`` does
+    not descend into linked folders), so a hidden check anywhere else could change without
+    changing the fingerprint that reports and the registry pin. A link loop is not inside.
+    """
+    try:
+        return (directory / relative).resolve().is_relative_to(directory)
+    except (OSError, RuntimeError):  # a link loop: OSError from 3.13, RuntimeError before
+        return False
 
 
 def verify_locked(repo: Path, base: str, head: str, root: str = "suites") -> list[str]:

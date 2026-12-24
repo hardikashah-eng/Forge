@@ -15,12 +15,14 @@ from typing import Any, Literal
 
 import yaml
 
-from forge import globs
+from forge import codeowners, globs
 from forge.dimensions.risk import criticality
 from forge.policy import AutoApprovePolicy
 
 REVIEW_MARKER = "<!-- forge-auto-approval-review -->"
 DEFAULT_CRITICALITY = 0.2
+# GitHub's list of a PR's files stops at 3,000 entries, without saying it stopped.
+GITHUB_LISTED_FILES = 3000
 
 Grade = Literal["correct approval", "wrong approval", "correct hold", "unnecessary hold"]
 
@@ -42,25 +44,15 @@ def load_profile(root: Path) -> dict[str, Any] | None:
 
 
 def codeowners_patterns(root: Path) -> list[str]:
-    """CODEOWNERS paths as Forge globs (any owned path is protected)."""
-    for rel in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
+    """CODEOWNERS paths as Forge globs (any owned path is protected).
+
+    Reads the file GitHub uses: the first of ``.github/``, the root and ``docs/``.
+    """
+    for rel in codeowners.LOCATIONS:
         path = root / rel
         if path.is_file():
-            break
-    else:
-        return []
-    patterns: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line or len(line.split()) < 2:
-            continue
-        pattern = line.split()[0]
-        anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
-        pattern = pattern.strip("/")
-        if not anchored:
-            pattern = f"**/{pattern}"
-        patterns += [pattern, f"{pattern}/**"]
-    return patterns
+            return codeowners.globs(path.read_text(encoding="utf-8"))
+    return []
 
 
 def decide(
@@ -138,6 +130,29 @@ def agreement(qualified: bool, changes_requested: bool, reverted: bool) -> Grade
     return "correct hold" if bad else "unnecessary hold"
 
 
+def author_of(
+    agent_check: object, author_type: str | None
+) -> tuple[Literal["agent", "person"], bool]:
+    """Who wrote the PR, by the registry check and GitHub's user type, and whether an agent
+    author may be auto-approved.
+
+    Fails closed. Only a JSON ``true`` ``allowed`` for a named, registered agent allows it:
+    the string ``"false"``, a number or a missing value doesn't, and neither does
+    ``allowed`` for a login the registry doesn't know (``unregistered_agent: pass`` lets its
+    PR through the gate, but it isn't onboarded). A ``Bot`` author is an agent even when
+    the check names none, and a check that isn't a JSON object counts as an agent that
+    isn't allowed.
+    """
+    if agent_check is None:
+        return ("agent" if author_type == "Bot" else "person"), False
+    if not isinstance(agent_check, dict):
+        return "agent", False
+    name = agent_check.get("agent")
+    is_agent = bool(name) or author_type == "Bot"
+    allowed = agent_check.get("allowed") is True and isinstance(name, str) and bool(name)
+    return ("agent" if is_agent else "person"), allowed
+
+
 def for_pr(
     token: str,
     repository: str,
@@ -160,13 +175,13 @@ def for_pr(
     paths = sorted({f["filename"] for f in files} | {f["previous_filename"] for f in files
                                                      if f.get("previous_filename")})  # fmt: skip
     lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in files)
-    if agent_check is not None:
-        author: Literal["agent", "person"] = "agent" if agent_check.get("agent") else "person"
-        allowed = bool(agent_check.get("allowed"))
-    else:
-        author, allowed = ("agent" if author_type == "Bot" else "person"), False
+    author, allowed = author_of(agent_check, author_type)
     decision = decide(policy, gate, paths, lines, author, allowed or author == "person",
                       load_profile(trusted_root), codeowners_patterns(trusted_root))  # fmt: skip
+    if len(files) >= GITHUB_LISTED_FILES:  # the files past GitHub's limit went unchecked
+        unseen = (f"GitHub lists only the first {GITHUB_LISTED_FILES:,} changed files, "
+                  "so the rest can't be checked")  # fmt: skip
+        decision = Decision(False, [*decision.reasons, unseen], decision.max_criticality)
     note = markdown(decision, policy.mode)
     if decision.qualifies and policy.mode == "approve":
         try:
@@ -180,7 +195,49 @@ def for_pr(
         except OSError as exc:  # urllib errors are OSErrors; never fail the gate over this
             note += (f"> ⚠️ Forge could not approve ({exc}). Check that the repository lets "
                      "GitHub Actions approve pull requests.\n\n")  # fmt: skip
+    else:
+        note += withdraw(token, repository, pr, sha)
     return note, decision
+
+
+def stale_approvals(reviews: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Forge's own approving reviews that still count: approved, by a bot, with the marker.
+
+    Called when Forge doesn't approve the PR's current commit, so every one of them is
+    stale. A person's approval, or another bot's, is never one of them.
+    """
+    return [r for r in reviews
+            if r.get("state") == "APPROVED" and REVIEW_MARKER in (r.get("body") or "")
+            and ((r.get("user") or {}).get("type") == "Bot"
+                 or str((r.get("user") or {}).get("login", "")).endswith("[bot]"))]  # fmt: skip
+
+
+def withdraw(token: str, repository: str, pr: int, sha: str) -> str:
+    """Dismiss Forge's earlier approvals of a PR whose current commit it doesn't approve.
+
+    GitHub keeps counting an approval of an earlier commit unless branch protection
+    dismisses stale approvals, so without this a PR approved while it was low risk stays
+    approved after a push that needs a person. Returns a scorecard note; problems are
+    reported there and never fail the gate.
+    """
+    from forge import github
+
+    try:
+        stale = stale_approvals(github.reviews(token, repository, pr))
+    except OSError as exc:
+        return f"> ⚠️ Forge could not check for its earlier approvals ({exc}).\n\n"
+    if not stale:
+        return ""
+    shown = ", ".join(sorted({f"`{str(r.get('commit_id') or '?')[:7]}`" for r in stale}))
+    message = f"Forge doesn't approve {sha[:7]}, the PR's current commit; it needs a person."
+    try:
+        for review in stale:
+            github.dismiss_review(token, repository, pr, int(review["id"]), message)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return (f"> ⚠️ Forge could not withdraw its earlier approval of {shown} ({exc}). "
+                "It still counts toward merging: dismiss it, or turn on the branch "
+                "protection setting that dismisses stale approvals.\n\n")  # fmt: skip
+    return f"> Forge withdrew its earlier approval of {shown}: it doesn't approve this commit.\n\n"
 
 
 @dataclass

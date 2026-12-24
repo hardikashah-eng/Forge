@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from forge import outcomes, scorecard
+from forge import gitpaths, outcomes, scorecard
 from forge.outcomes import CODE_SUFFIXES, DAY, Outcome
 
 
@@ -74,15 +74,13 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _size(repo: Path, base: str, head: str) -> tuple[int, int, list[str]]:
-    files = lines = 0
-    paths: list[str] = []
-    for row in _git(repo, "diff", "--numstat", base, head).splitlines():
-        added, removed, path = row.split("\t", 2)
-        files += 1
-        paths.append(path)
-        if added != "-":
-            lines += int(added) + int(removed)
-    return files, lines, paths
+    """(files, lines, paths) changed; ``paths`` names each file as on disk, a renamed file
+    under its new and its old path (the old one is what has history before the base)."""
+    from forge import numstat  # imported here to keep this fix out of the shared import block
+
+    changes = numstat.parse(_git(repo, *numstat.diff_args(base, head, renames=True)))
+    paths = [p for c in changes for p in (c.path, c.old_path) if p is not None]
+    return len(changes), sum(c.lines for c in changes), paths
 
 
 def _churn(repo: Path, base: str, paths: list[str]) -> int:
@@ -202,7 +200,7 @@ def _changes_code(repo: Path, outcome: Outcome) -> str | None:
     parents = _git(repo, "log", "-1", "--format=%P", outcome.sha).split()
     if not parents:
         return None
-    changed = _git(repo, "diff", "--name-only", parents[0], outcome.sha).splitlines()
+    changed = gitpaths.split_paths(_git(repo, "diff", "-z", "--name-only", parents[0], outcome.sha))
     return parents[0] if any(p.endswith(CODE_SUFFIXES) for p in changed) else None
 
 
@@ -293,6 +291,12 @@ def _section(m: Metrics, heading: str) -> list[str]:
     ]
 
 
+def _cell(text: str) -> str:
+    """``text`` for one Markdown table cell: on one line, with ``|`` escaped, so a PR title
+    such as ``Support a | b`` doesn't split into an extra cell that GitHub drops."""
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
 def report(rows: list[Row], m: Metrics, title: str, m_any: Metrics | None = None) -> str:
     lines = [
         f"# Backtest: {title}",
@@ -320,7 +324,7 @@ def report(rows: list[Row], m: Metrics, title: str, m_any: Metrics | None = None
         "",
         "| PR | Commit | Gate | Labels | Title |",
         "|---|---|---|---|---|",
-        *[f"| {r.pr} | `{r.sha}` | {r.gate} | {'; '.join(r.labels)} | {r.title} |"
+        *[f"| {r.pr} | `{r.sha}` | {r.gate} | {_cell('; '.join(r.labels))} | {_cell(r.title)} |"
           for r in rows if r.positive_any],
         "",
     ]  # fmt: skip

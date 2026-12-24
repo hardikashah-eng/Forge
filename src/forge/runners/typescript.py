@@ -22,6 +22,8 @@ from forge.standards import Standards
 _SUPPORTED = {"format", "typecheck", "lint"}
 _TSC = re.compile(r"^(?P<path>[^(]+)\((?P<line>\d+),\d+\): error (?P<code>TS\d+): (?P<msg>.+)$")
 _MISSING = {"TS2307", "TS7016", "TS2688"}  # cannot find module / declaration / type library
+# A project-level error has no file position ("error TS18003: No inputs were found ...").
+_TSC_GLOBAL = re.compile(r"^error (?P<code>TS\d+): (?P<msg>.+)$")
 
 ESLINT_CONFIG = """import tseslint from "typescript-eslint";
 export default tseslint.config(
@@ -70,6 +72,48 @@ def toolchain(standards: Standards, work: Path) -> Path | None:
 def _version(prefix: Path, package: str) -> str:
     data = json.loads((prefix / "node_modules" / package / "package.json").read_text())
     return str(data.get("version", "unknown"))
+
+
+def _failed(result: RunResult, check: str, why: str) -> None:
+    """Record a check that didn't run; a second project's reason is added to the first's."""
+    earlier = result.checks_failed_to_run.get(check)
+    joined = f"{earlier}\n{why}" if earlier else why
+    result.checks_failed_to_run[check] = joined[:500]
+
+
+def _tsc_output(stdout: str, project: Path, root: Path) -> tuple[list[Finding], list[str]]:
+    """tsc's diagnostics as findings, and its project-level errors.
+
+    A project-level error is one with no file position, or one in a JSON config file (an
+    option tsc rejects): with either, tsc may not type check the files at all. A type
+    library it can't find is a missing dependency instead, like an unresolved import.
+    """
+    findings: list[Finding] = []
+    problems: list[str] = []
+    config = project / "tsconfig.json"
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if match := _TSC.match(line):
+            path = rel(root, str(project / match["path"]))
+            line_no = int(match["line"])
+            if path.endswith(".json") and match["code"] not in _MISSING:
+                problems.append(line)
+                continue
+            code = "dependency-missing" if match["code"] in _MISSING else match["code"]
+            findings.append(
+                Finding(kind="type", tool="tsc", code=code, path=path, line=line_no,
+                        message=match["msg"], snippet=read_line(root, path, line_no))
+            )  # fmt: skip
+        elif match := _TSC_GLOBAL.match(line):
+            if match["code"] not in _MISSING:
+                problems.append(line)
+                continue
+            findings.append(
+                Finding(kind="type", tool="tsc", code="dependency-missing",
+                        path=rel(root, str(config if config.is_file() else project)), line=0,
+                        message=match["msg"], snippet="")
+            )  # fmt: skip
+    return findings, problems
 
 
 def _project_root(root: Path, path: str) -> Path:
@@ -136,19 +180,17 @@ class TypeScriptRunner:
         if (project / "tsconfig.json").is_file():
             args += ["-p", "tsconfig.json"]
         proc = run(args, project, work)
+        findings, problems = _tsc_output(proc.stdout, project, root)
+        # tsc exits 0 when clean and 1 or 2 when it reports diagnostics. Anything else, a
+        # project-level error (which makes tsc skip type checking the files), or a non-zero
+        # exit with nothing tsc-shaped said (a crash) means the files weren't type checked.
+        if proc.returncode != 0 and (proc.returncode not in (1, 2) or problems or not findings):
+            why = "\n".join(problems) or (proc.stderr or proc.stdout).strip()
+            _failed(result, "typecheck", why or f"tsc exited {proc.returncode}")
+            return
         if "typecheck" not in result.checks_run:
             result.checks_run.append("typecheck")
-        for line in proc.stdout.splitlines():
-            match = _TSC.match(line.strip())
-            if not match:
-                continue
-            path = rel(root, str(project / match["path"]))
-            line_no = int(match["line"])
-            code = "dependency-missing" if match["code"] in _MISSING else match["code"]
-            result.findings.append(
-                Finding(kind="type", tool="tsc", code=code, path=path, line=line_no,
-                        message=match["msg"], snippet=read_line(root, path, line_no))
-            )  # fmt: skip
+        result.findings += findings
 
     def _eslint(
         self, bin_dir: Path, config: Path, project: Path, root: Path, files: list[str],
@@ -158,10 +200,17 @@ class TypeScriptRunner:
             [str(bin_dir / "eslint"), "-c", str(config), "-f", "json", *files],
             project, work,
         )  # fmt: skip
+        # ESLint exits 0 (no errors) or 1 (errors found); 2 is a configuration problem or an
+        # internal error (such as a rule the standards name that the pinned plugins lack), and
+        # its empty output must not read as "no findings".
+        text = proc.stdout or ("[]" if proc.returncode == 0 else "")
         try:
-            data = json.loads(proc.stdout or "[]")
+            data = json.loads(text) if proc.returncode in (0, 1) else None
         except json.JSONDecodeError:
-            result.checks_failed_to_run["lint"] = (proc.stderr or proc.stdout)[:500]
+            data = None
+        if not isinstance(data, list):
+            why = (proc.stderr or proc.stdout).strip()
+            _failed(result, "lint", why or f"eslint exited {proc.returncode}")
             return
         if "lint" not in result.checks_run:
             result.checks_run.append("lint")
@@ -187,12 +236,23 @@ class TypeScriptRunner:
         else:
             args += ["--no-config"]
         proc = run([*args, *files], project, work)
+        lines = (proc.stdout + proc.stderr).splitlines()
+        errors = [line for line in lines if line.startswith("[error] ")]
+        unformatted = [
+            line.removeprefix("[warn] ").strip() for line in lines
+            if line.startswith("[warn] ") and not line.startswith("[warn] Code style")
+        ]  # fmt: skip
+        # Prettier exits 0 when every file is formatted and 1 when some aren't, but it also
+        # exits 1 on an invalid config, with only [error] lines; 2 is "something's wrong".
+        if proc.returncode != 0 and (proc.returncode != 1 or errors or not unformatted):
+            why = "\n".join(errors) or (proc.stderr or proc.stdout).strip()
+            _failed(result, "format", why or f"prettier exited {proc.returncode}")
+            return
         if "format" not in result.checks_run:
             result.checks_run.append("format")
-        for line in (proc.stdout + proc.stderr).splitlines():
-            if line.startswith("[warn] ") and not line.startswith("[warn] Code style"):
-                path = rel(root, str(project / line.removeprefix("[warn] ").strip()))
-                result.findings.append(
-                    Finding(kind="format", tool="prettier", code="format", path=path, line=0,
-                            message="file is not prettier-formatted", snippet="")
-                )  # fmt: skip
+        for name in unformatted:
+            path = rel(root, str(project / name))
+            result.findings.append(
+                Finding(kind="format", tool="prettier", code="format", path=path, line=0,
+                        message="file is not prettier-formatted", snippet="")
+            )  # fmt: skip

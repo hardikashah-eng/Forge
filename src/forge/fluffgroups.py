@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, globs, pyast, testrun
+from forge import __version__, gitutil, globs, pyast, testrun
 
 if TYPE_CHECKING:
     from forge.context import Context
@@ -51,6 +51,7 @@ Removal = Literal["parses", "does-not-parse"]
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _KIND_ORDER: dict[str, int] = {"new": 0, "renamed": 1, "edit": 2, "module": 3}
 _DEF = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_BOM = "\ufeff"  # a UTF-8 byte order mark, as read_text keeps it at the start of a file
 
 
 # ── inputs ───────────────────────────────────────────────────────────────────────────
@@ -358,7 +359,8 @@ class _File:
     imports: set[str]
 
     def trivia(self, line: int) -> bool:
-        text = self.lines[line - 1].strip() if 0 < line <= len(self.lines) else ""
+        text = self.lines[line - 1] if 0 < line <= len(self.lines) else ""
+        text = text.removeprefix(_BOM).strip()
         return not text or text.startswith("#")
 
 
@@ -374,8 +376,11 @@ def _module(path: str) -> str:
 
 
 def _parse(text: str | None) -> ast.Module | None:
+    """The tree of a file's text, or None if it doesn't parse. A leading UTF-8 byte order
+    mark is dropped first, as Python does when it reads the file: ``ast.parse`` on a ``str``
+    rejects it. Lines don't move (the mark sits on line 1, before any newline)."""
     try:
-        return ast.parse(text or "")
+        return ast.parse((text or "").removeprefix(_BOM))
     except (SyntaxError, ValueError):
         return None
 
@@ -636,7 +641,7 @@ def _check(target: Group, changes: Sequence[FileChange]) -> Group:
     errors: list[str] = []
     for path, text in without(changes, target).items():
         try:
-            ast.parse(text)
+            ast.parse(text.removeprefix(_BOM))
         except SyntaxError as exc:
             errors.append(f"{path}:{exc.lineno}: {exc.msg}")
         except ValueError as exc:
@@ -665,7 +670,8 @@ def changes_of(ctx: Context) -> tuple[list[FileChange], list[NotGrouped]]:
             reason = "tests: the removal test's oracle, never fluff"
             skipped.append(NotGrouped(path=path, language=language, reason=reason))
             continue
-        diff = ctx.git("diff", "--no-renames", "-U0", ctx.compare_sha, ctx.head_sha, "--", path)
+        diff = ctx.git("diff", "--no-renames", "-U0", ctx.compare_sha, ctx.head_sha, "--",
+                        gitutil.literal_pathspec(path))  # fmt: skip
         out.append(FileChange(path, ctx.read("base", path), ctx.read("head", path),
                               tuple(parse_diff(diff)), language))  # fmt: skip
     return out, skipped

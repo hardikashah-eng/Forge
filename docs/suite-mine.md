@@ -11,6 +11,9 @@ forge suite-mine ../flask --name flask --source https://github.com/pallets/flask
 forge suite verify   # once the suite is merged, it is locked
 ```
 
+`--runs` and `--limit` must be at least 1 (exit 2 otherwise): a case is kept only on
+results of tests that actually ran.
+
 ## Which PRs become cases
 
 Newest first, each first-parent PR (merge or squash commit) is kept only if:
@@ -22,6 +25,8 @@ Newest first, each first-parent PR (merge or squash commit) is kept only if:
    network-dependent tests drop out;
 4. with `--reviewed`, the PR had at least one human review comment. The file is JSON lines,
    `{"pr": 123}` per line, exported from your platform. Mining itself never calls the network.
+   A file that can't be read, or a row that isn't an object with a PR number (`123`, `"123"`
+   or `"#123"`), stops the command with exit 2 and names the file and line.
 
 Every skipped PR is printed with its reason.
 

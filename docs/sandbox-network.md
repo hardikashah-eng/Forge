@@ -71,8 +71,9 @@ record existed has no `sandbox` key and keeps its fingerprint.
 
 ## Not covered yet
 
-- `forge mutate` and `forge agent qualify` still run with the network open (the agent
-  under qualification needs its model API).
+- `forge agent qualify` still runs with the network open (the agent under qualification
+  needs its model API). `forge mutate` and `forge coverage-map` run in this sandbox
+  ([sandbox-mutate.md](sandbox-mutate.md)).
 - The sandbox user can still read world-readable files on the runner; network isolation
   stops it sending them anywhere during the tests, not reading them.
 - Without a sandbox user, a process the tests leave behind after a timeout isn't killed.

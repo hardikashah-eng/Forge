@@ -8,17 +8,34 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import profiling
+from forge import gitutil, profiling
 
 LIVE = Path(".forge/risk-profile.yaml")
+
+
+def _at_least_one(text: str) -> int:
+    """A count of days, directory levels or files, refused below 1 (argparse exits 2).
+
+    Below 1 the commands printed or proposed wrong numbers and exited 0: a window of
+    fewer than one day starts at or after the revision, so it reads (almost) no history
+    and every area looks cold; a depth below 1 lumps unrelated files under ``*``; and a
+    negative ``--top`` drops rows from the end of the ranking instead of keeping some.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
 
 
 def history_options(p: argparse.ArgumentParser) -> None:
     """The options every command that scans a repository's history takes."""
     p.add_argument("--repo", type=Path, default=Path("."))
     p.add_argument("--rev", default="HEAD", help="revision to profile (history before it)")
-    p.add_argument("--window-days", type=int, default=365)
-    p.add_argument("--depth", type=int, default=2, help="directory levels per area")
+    p.add_argument("--window-days", type=_at_least_one, default=365)
+    p.add_argument("--depth", type=_at_least_one, default=2, help="directory levels per area")
 
 
 def add_parsers(sub: Any) -> None:
@@ -29,20 +46,28 @@ def add_parsers(sub: Any) -> None:
         p = sub.add_parser(name, help=help_text)
         history_options(p)
         if name == "scan-repo":
-            p.add_argument("--top", type=int, default=15)
+            p.add_argument("--top", type=_at_least_one, default=15)
             p.add_argument("--json", action="store_true")
         else:
             p.add_argument("--out", type=Path, default=Path(".forge/risk-profile.proposed.yaml"),
                            help="where to write the proposal ('-' for stdout)")  # fmt: skip
 
 
-def _scan(args: argparse.Namespace) -> profiling.Scan:
-    return profiling.scan(args.repo, args.rev, args.window_days, args.depth)
+def _scan(args: argparse.Namespace, commit: str) -> profiling.Scan:
+    return profiling.scan(args.repo, commit, args.window_days, args.depth)
 
 
 def run(args: argparse.Namespace) -> int | None:
+    if args.command not in ("scan-repo", "propose-profile"):
+        return None
+    try:  # a typo'd --rev or a --repo that isn't a checkout: one line, not a traceback.
+        # The commit, not the name: profiling.scan reads a tag object's time as the commit's
+        commit = gitutil.resolve(args.repo, args.rev)
+    except gitutil.GitError as exc:
+        print(f"forge: {exc}", file=sys.stderr)
+        return 2
     if args.command == "scan-repo":
-        top = profiling.summary(_scan(args), args.top)
+        top = profiling.summary(_scan(args, commit), args.top)
         if args.json:
             print(json.dumps(top, indent=2))
             return 0
@@ -53,14 +78,12 @@ def run(args: argparse.Namespace) -> int | None:
                   f"{r['fan_in']} | {'yes' if r['tested'] else 'no'} | "
                   f"{'yes' if r['owned'] else 'no'} |")  # fmt: skip
         return 0
-    if args.command != "propose-profile":
-        return None
     out = args.out if str(args.out) == "-" or args.out.is_absolute() else args.repo / args.out
     if str(args.out) != "-" and out.resolve() == (args.repo / LIVE).resolve():
         print("forge: won't write the live profile; a person saves it after review",
               file=sys.stderr)  # fmt: skip
         return 2
-    text = profiling.to_yaml(profiling.propose(_scan(args)))
+    text = profiling.to_yaml(profiling.propose(_scan(args, commit)))
     if str(args.out) == "-":
         print(text, end="")
         return 0

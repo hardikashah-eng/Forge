@@ -10,7 +10,9 @@ was last changed. It reports four kinds of finding:
   it touched files the profile rates below ``REVERT_FLOOR``;
 - **cooled**: the history scores it at least ``threshold`` below the profile. Reported only;
   history can't see why someone rated code as critical, so drift never proposes lowering;
-- **stale**: a rule that matches no file any more.
+- **stale**: a rule that matches no file any more. Every tracked file counts, not only the
+  code files the draft scores: Risk applies the profile to schema, CI and build files too
+  (``.sql``, ``.proto``, ``migrations/``, ``.github/``), so a rule for them is live.
 
 The result is a *proposal*: the live profile with hot spots and reverted files raised and
 stale rules marked, every change ``status: proposed`` with its evidence. Like
@@ -124,18 +126,28 @@ def _reverted(repo: Path, rev: str, live: dict[str, Any], since: int,
                     reason="; ".join(why)) for p, why in sorted(hits.items())]  # fmt: skip
 
 
+def _tracked(repo: Path, rev: str) -> list[str]:
+    """Every file in the tree at ``rev``, as git stores its name (NUL-separated, unquoted)."""
+    listing = gitutil.run_git(repo, "ls-tree", "-r", "-z", "--name-only", rev)
+    return [p for p in listing.split("\0") if p]
+
+
 def _stale(live: dict[str, Any], files: list[str]) -> list[Finding]:
+    """Rules that match none of ``files`` (every tracked file at the revision)."""
     rules = [r for r in live.get("rules") or [] if not _covered(str(r.get("path")), files)]
     return [Finding(kind="stale", path=str(r.get("path")), live=float(r.get("score", 0)),
-                    proposed=None, reason="matches no code file at this revision")
+                    proposed=None, reason="matches no file at this revision")
             for r in rules]  # fmt: skip
 
 
-def _apply(live: dict[str, Any], findings: list[Finding], rev: str) -> dict[str, Any]:
-    """The live profile with raises applied and stale rules marked, each as proposed."""
+def _apply(live: dict[str, Any], findings: list[Finding], rev: str,
+           files: list[str] | None = None) -> dict[str, Any]:  # fmt: skip
+    """The live profile with raises applied and stale rules marked, each as proposed. A rule
+    drift adds is pinned around for any of ``files`` it would otherwise lower."""
     proposal = copy.deepcopy(live)
     rules: list[dict[str, Any]] = proposal.setdefault("rules", [])
     by_path = {r.get("path"): r for r in rules}
+    added: list[str] = []
     for f in findings:
         if f.kind == "stale" and f.path in by_path:
             by_path[f.path].update(status="proposed: remove", drift=f.reason)
@@ -145,10 +157,41 @@ def _apply(live: dict[str, Any], findings: list[Finding], rev: str) -> dict[str,
         if rule is None:
             rule = by_path[f.path] = {"path": f.path}
             rules.append(rule)
+            added.append(f.path)
         rule.update(score=max(f.proposed, float(rule.get("score", 0))), status="proposed",
                     was=f.live, drift=f"{f.kind}: {f.reason}")  # fmt: skip
+    _keep_reviewed(live, proposal, by_path, added, files or [])
     proposal["drift_from"] = rev[:12]
     return proposal
+
+
+def _keep_reviewed(live: dict[str, Any], proposal: dict[str, Any],
+                   by_path: dict[Any, dict[str, Any]], added: list[str],
+                   files: list[str]) -> None:  # fmt: skip
+    """Pin each file a rule in ``added`` would lower to its reviewed score.
+
+    The longest matching pattern wins, so a new area rule (``src/api/**``) outranks a shorter
+    reviewed one (``**/auth*``) for every file both match, lowering those the reviewer rated
+    higher. An exact-path rule is longer than the area rule (or level with it and ahead of
+    it), so it keeps the reviewed score.
+    """
+    for path in sorted({f for f in files if any(globs.match(f, p) for p in added)}):
+        was = criticality(live, path)
+        if criticality(proposal, path) >= was - 1e-9:
+            continue
+        by = max((p for p in added if globs.match(path, p)), key=len)
+        rule = by_path.get(path)
+        if rule is None:  # ahead of the new rule: on equal length the first rule wins
+            rule = by_path[path] = {"path": path}
+            proposal["rules"].insert(proposal["rules"].index(by_path[by]), rule)
+        rule.update(score=max(was, float(rule.get("score", 0))), status="proposed", was=was,
+                    drift=f"kept at the reviewed score: `{by}` would lower it")  # fmt: skip
+
+
+def _tree_files(repo: Path, rev: str) -> list[str]:
+    """Every file at ``rev``: the profile scores schema, CI and build files too."""
+    listing = gitutil.run_git(repo, "ls-tree", "-r", "-z", "--name-only", rev)
+    return [p for p in listing.split("\0") if p]
 
 
 def detect(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2,
@@ -161,9 +204,11 @@ def detect(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2
     files = [f.path for f in scan.files]
     since = _changed_at(repo, rev) if since is None else since
     findings = (_compare(live, profiling.propose(scan), files, threshold)
-                + _reverted(repo, rev, live, since, set(files)) + _stale(live, files))  # fmt: skip
+                + _reverted(repo, rev, live, since, set(files))
+                + _stale(live, _tracked(repo, scan.revision)))  # fmt: skip
     return Drift(revision=scan.revision, since=since, threshold=threshold, findings=findings,
-                 profile=_apply(live, findings, scan.revision))  # fmt: skip
+                 profile=_apply(live, findings, scan.revision,
+                                _tree_files(repo, scan.revision)))  # fmt: skip
 
 
 def markdown(drift: Drift) -> str:

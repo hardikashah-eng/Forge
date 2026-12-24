@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from forge import gitdiff
+
 Kind = str  # "ai", "human", "mixed" or "unknown", as in Agent Trace
 DEFAULT_NOTES = ("refs/notes/ai", "refs/notes/agent-trace")
 
@@ -90,8 +92,35 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
-def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, str | None]:
-    obj = obj or {}
+class _Malformed(ValueError):
+    """A field of an Agent Trace record has the wrong type for the spec."""
+
+
+def _obj(value: Any, where: str) -> dict[str, Any]:
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise _Malformed(f"{where} isn't an object")
+    return value
+
+
+def _objs(value: Any, where: str) -> list[dict[str, Any]]:
+    if not value:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise _Malformed(f"{where} isn't a list of objects")
+    return value
+
+
+def _line(r: dict[str, Any], key: str) -> int:
+    try:
+        return int(r.get(key, 0))
+    except (TypeError, ValueError, OverflowError):
+        raise _Malformed(f"{key} isn't a line number") from None
+
+
+def _contributor(obj: Any, tool: str | None) -> tuple[Kind, str | None]:
+    obj = _obj(obj, "contributor")
     kind = str(obj.get("type") or "unknown")
     if kind not in ("ai", "human", "mixed", "unknown"):
         kind = "unknown"
@@ -102,29 +131,47 @@ def _contributor(obj: dict[str, Any] | None, tool: str | None) -> tuple[Kind, st
 
 def _trace_ranges(record: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], Any]]:
     """(path, range, the conversation's contributor) for every range in a record."""
-    for f in record.get("files") or []:
+    for f in _objs(record.get("files"), "files"):
         path = str(f.get("path") or "").removeprefix("./")
         if path:
-            yield from _file_ranges(path, f.get("conversations") or [])
+            yield from _file_ranges(path, _objs(f.get("conversations"), "conversations"))
 
 
 def _file_ranges(
     path: str, conversations: list[dict[str, Any]]
 ) -> Iterator[tuple[str, dict[str, Any], Any]]:
     for conv in conversations:
-        for r in conv.get("ranges") or []:
+        for r in _objs(conv.get("ranges"), "ranges"):
             yield path, r, conv.get("contributor")
 
 
-def add_agent_trace(sources: Sources, record: dict[str, Any], revision: str | None = None) -> None:
-    """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes)."""
-    rev = revision or (record.get("vcs") or {}).get("revision")
-    tool = (record.get("tool") or {}).get("name")
+def _trace_spans(
+    record: dict[str, Any], revision: str | None
+) -> Iterator[tuple[str | None, str, Span]]:
+    rev = revision or _obj(record.get("vcs"), "vcs").get("revision")
+    tool = _obj(record.get("tool"), "tool").get("name")
     for path, r, contributor in _trace_ranges(record):
         kind, agent = _contributor(r.get("contributor") or contributor, tool)
-        start, end = int(r.get("start_line", 0)), int(r.get("end_line", 0))
+        start, end = _line(r, "start_line"), _line(r, "end_line")
         if 1 <= start <= end:
-            sources.add(str(rev) if rev else None, path, Span(start, end, kind, agent))
+            yield str(rev) if rev else None, path, Span(start, end, kind, agent)
+
+
+def add_agent_trace(
+    sources: Sources, record: dict[str, Any], revision: str | None = None, origin: str = "record"
+) -> None:
+    """Add one Agent Trace record. ``revision`` overrides ``vcs.revision`` (git notes).
+
+    A record with a field of the wrong type is skipped whole and named in ``problems``
+    (``origin`` says where it came from), so its lines stay *unknown* rather than half
+    attributed, and one bad record never stops the scorecard."""
+    try:
+        spans = list(_trace_spans(record, revision))
+    except _Malformed as exc:
+        sources.problems.append(f"{origin}: skipped an Agent Trace record ({exc})")
+        return
+    for rev, path, span in spans:
+        sources.add(rev, path, span)
 
 
 _RANGE = re.compile(r"^(\d+)(?:-(\d+))?$")
@@ -137,9 +184,12 @@ def _git_ai_agents(meta_text: str) -> dict[str, str]:
     except (ValueError, AttributeError):
         return {}
     agents: dict[str, str] = {}
-    for prompt, record in prompts.items():
-        agent_id = (record or {}).get("agent_id") or {}
-        agents[prompt] = " / ".join(str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k))
+    for prompt, record in prompts.items() if isinstance(prompts, dict) else ():
+        agent_id = record.get("agent_id") if isinstance(record, dict) else None
+        if isinstance(agent_id, dict):  # else the spans are labelled plain "git-ai"
+            agents[prompt] = " / ".join(
+                str(agent_id[k]) for k in ("tool", "model") if agent_id.get(k)
+            )
     return agents
 
 
@@ -180,7 +230,7 @@ def add_note(sources: Sources, text: str, commit: str) -> None:
         sources.problems.append(f"note on {commit[:12]} isn't valid JSON")
         return
     for record in _records(data):
-        add_agent_trace(sources, record, revision=commit)
+        add_agent_trace(sources, record, revision=commit, origin=f"note on {commit[:12]}")
 
 
 def load_notes(repo: Path, commits: Iterable[str], refs: Iterable[str] = DEFAULT_NOTES,
@@ -210,23 +260,53 @@ def load_files(paths: Iterable[Path], sources: Sources | None = None) -> Sources
             sources.problems.append(f"{f.name}: {exc}")
             continue
         for record in _records(data):
-            add_agent_trace(sources, record)
+            add_agent_trace(sources, record, origin=f.name)
     return sources
 
 
 def _added_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
-    diff = _git(repo, "diff", "--no-renames", "-U0", "--no-color", base, head)
+    diff = gitdiff.patch(repo, "--no-renames", "-U0", base, head)
     path = ""
+    header = False  # between a file's "diff --git" line and its first hunk
     for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else ""
-        elif line.startswith("@@") and path:
-            new = line.split()[2].lstrip("+")
-            start, _, count = new.partition(",")
-            n = int(count) if count else 1
-            out.setdefault(path, []).extend(range(int(start), int(start) + n))
+        if line.startswith("diff --git "):
+            path, header = "", True
+        elif header and line.startswith("+++ "):
+            name = _git_path(line[4:].removesuffix("\t"))  # git adds a tab after a space
+            path = name[2:] if name.startswith("b/") else ""
+        elif line.startswith("@@"):  # a hunk; an added line here starts with "+", never "@@"
+            header = False
+            if path:
+                new = line.split()[2].lstrip("+")
+                start, _, count = new.partition(",")
+                n = int(count) if count else 1
+                out.setdefault(path, []).extend(range(int(start), int(start) + n))
     return out
+
+
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _git_path(text: str) -> str:
+    """A file name as git prints it in a diff or blame: as is, or C-quoted when it has
+    special or (with ``core.quotePath``) non-ASCII characters, as in ``"caf\\303\\251.py"``."""
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    raw = bytearray()
+    body, i = text[1:-1], 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\" or i + 1 == len(body):
+            raw += ch.encode("utf-8", "surrogateescape")
+            i += 1
+        elif body[i + 1] in _C_ESCAPES:
+            raw.append(_C_ESCAPES[body[i + 1]])
+            i += 2
+        else:  # three octal digits: one byte of the UTF-8 name
+            raw.append(int(body[i + 1 : i + 4], 8) & 0xFF)
+            i += 4
+    return raw.decode("utf-8", "surrogateescape")
 
 
 def _blame(repo: Path, head: str, path: str, lines: list[int]) -> dict[int, tuple[str, str, int]]:
@@ -250,7 +330,7 @@ def _parse_blame(porcelain: str, path: str) -> dict[int, tuple[str, str, int]]:
         if header:
             current = (header.group(1), int(header.group(2)), int(header.group(3)))
         elif row.startswith("filename "):
-            names[current[0]] = row[len("filename ") :]
+            names[current[0]] = _git_path(row[len("filename ") :])
         elif row.startswith("\t"):
             out[current[2]] = (current[0], names.get(current[0], path), current[1])
     return out
@@ -279,7 +359,7 @@ def _span_at(sources: Sources, path: str, line: int, origin: tuple[str, str, int
 def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
     """Attribute every line the PR adds (base → head)."""
     summary = Summary(problems=list(sources.problems))
-    for path, lines in sorted(_added_lines(repo, base, head).items()):
+    for path, lines in sorted(_file_lines(repo, base, head).items()):
         spans = [_span_at(sources, path, line, origin)
                  for line, origin in sorted(_blame(repo, head, path, lines).items())]  # fmt: skip
         counts = Counter(span.kind if span else "unknown" for span in spans)
@@ -290,6 +370,22 @@ def attribute(repo: Path, base: str, head: str, sources: Sources) -> Summary:
     return summary
 
 
+def _file_lines(repo: Path, base: str, head: str) -> dict[str, list[int]]:
+    """The lines the change adds, per file, without submodules.
+
+    A submodule's diff is one ``+Subproject commit`` line, but nobody wrote it in this repo
+    and ``git blame`` has no file to read at a gitlink (mode 160000), so it is left out.
+    """
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", head], capture_output=True, check=True
+    ).stdout
+    entries = (entry.partition(b"\t") for entry in listing.split(b"\0"))
+    submodules = {path.decode("utf-8", "replace") for meta, _, path in entries
+                  if meta.startswith(b"160000 ")}  # fmt: skip
+    added = _added_lines(repo, base, head)
+    return {path: lines for path, lines in added.items() if path not in submodules}
+
+
 def commits(repo: Path, base: str, head: str) -> list[str]:
     return _git(repo, "rev-list", f"{base}..{head}").split()
 
@@ -298,6 +394,8 @@ def markdown(summary: Summary) -> str:
     """The scorecard section: who wrote the added lines. Not scored."""
     if not summary.lines:
         return ""
+    from forge.mdtable import code  # here, not at the top: keeps clear of open import edits
+
     pct = {k: 100 * v / summary.lines for k, v in summary.by_kind.items()}
     parts = ", ".join(f"{k} {pct[k]:.0f}%" for k in ("ai", "mixed", "human", "unknown")
                       if k in pct)  # fmt: skip
@@ -305,8 +403,8 @@ def markdown(summary: Summary) -> str:
              f"{parts}</summary>", "", "| File | AI | Mixed | Human | Unknown |",
              "|---|---|---|---|---|"]  # fmt: skip
     for path, c in sorted(summary.files.items()):
-        lines.append(f"| `{path}` | {c.get('ai', 0)} | {c.get('mixed', 0)} | {c.get('human', 0)} "
-                     f"| {c.get('unknown', 0)} |")  # fmt: skip
+        lines.append(f"| {code(path)} | {c.get('ai', 0)} | {c.get('mixed', 0)} "
+                     f"| {c.get('human', 0)} | {c.get('unknown', 0)} |")  # fmt: skip
     if summary.by_agent:
         agents = ", ".join(f"{a} ({n} lines)" for a, n in summary.by_agent.most_common())
         lines += ["", f"Agents: {agents}"]

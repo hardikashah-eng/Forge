@@ -1,0 +1,146 @@
+# Forge policy pack: a partial mapping of MISRA C++:2023 guidelines to checks Forge runs.
+#
+# Turn it on in .forge/standards/cpp.yaml with `packs: [misra-cpp-2023]`. Every rule
+# ships as `proposed`, so turning the pack on changes no verdict until a reviewer makes
+# rules active (all at once with `status: active`, or one by one under `rules:`).
+#
+# MISRA C++:2023 is copyrighted by The MISRA Consortium. This file holds no guideline
+# text: titles and descriptions are Forge's own words, and `refs` give guideline numbers
+# only. The numbers are Forge's mapping, not MISRA's; check them against your licensed
+# copy before you cite this pack as compliance evidence. Most guidelines are not covered
+# here at all, and a rule mapped to a linter check is only as strict as that check.
+pack: misra-cpp-2023
+version: 0.1.0
+language: cpp
+title: MISRA C++:2023 (partial, Forge mapping)
+standard: MISRA C++:2023
+
+rules:
+  - id: misra-cpp-2023.no-dynamic-memory
+    title: No dynamic memory
+    description: No heap allocation through new, delete, malloc and friends outside reviewed allocators.
+    rationale: Heap use makes memory and timing hard to bound on a target with fixed resources.
+    refs: ["MISRA C++:2023 Rule 21.6.1"]
+    severity: error
+    check:
+      clang_tidy: [cppcoreguidelines-owning-memory]
+      banned_calls: [malloc, calloc, realloc, free]
+    supersedes: [cpp.no-raw-new-delete, cpp.no-raw-malloc]
+
+  - id: misra-cpp-2023.no-c-style-casts
+    title: No C-style casts
+    description: Use a named cast so the kind of conversion is visible. The check finds C-style casts; functional-notation casts are left to review.
+    rationale: A C-style cast silently picks the most permissive conversion.
+    refs: ["MISRA C++:2023 Rule 8.2.2"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-pro-type-cstyle-cast] }
+    supersedes: [cpp.no-c-style-casts]
+
+  - id: misra-cpp-2023.no-cast-away-const
+    title: Don't cast away const or volatile
+    description: No const_cast that removes const or volatile from what a pointer or reference reaches.
+    rationale: Writing through a pointer to a const object is undefined behaviour.
+    refs: ["MISRA C++:2023 Rule 8.2.3"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-pro-type-const-cast] }
+
+  - id: misra-cpp-2023.no-reinterpret-cast
+    title: No reinterpret_cast
+    description: Don't reinterpret the bits of one type as another.
+    rationale: The result depends on the implementation and breaks type-based reasoning.
+    refs: ["MISRA C++:2023 Rule 8.2.5"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-pro-type-reinterpret-cast] }
+
+  - id: misra-cpp-2023.no-recursion
+    title: No recursion
+    description: No function calls itself, directly or through other functions.
+    rationale: Stack use must be bounded and analyzable.
+    refs: ["MISRA C++:2023 Rule 8.2.10"]
+    severity: error
+    check: { clang_tidy: [misc-no-recursion] }
+
+  - id: misra-cpp-2023.nullptr-only
+    title: nullptr is the only null pointer constant
+    description: Write nullptr, never NULL or 0, for a null pointer.
+    rationale: Integer null constants take part in overload resolution as integers.
+    refs: ["MISRA C++:2023 Rule 7.11.1"]
+    severity: error
+    check: { clang_tidy: [modernize-use-nullptr] }
+    supersedes: [cpp.use-nullptr]
+
+  - id: misra-cpp-2023.braces-around-bodies
+    title: Braces around every body
+    description: The body of every if, else, for, while and do is a braced block.
+    rationale: An unbraced body invites a later edit that looks guarded but isn't.
+    refs: ["MISRA C++:2023 Rule 9.3.1"]
+    severity: error
+    check: { clang_tidy: [readability-braces-around-statements] }
+
+  - id: misra-cpp-2023.no-goto
+    title: No goto
+    description: Use structured control flow instead of goto.
+    rationale: Jumps make control flow hard to follow and to cover with tests.
+    # MISRA rates this advisory. It ships at error so it agrees with iso26262-cpp, which
+    # maps the same clang-tidy check; lower it per repo under `rules:`.
+    refs: ["MISRA C++:2023 Rule 9.6.1"]
+    severity: error
+    check: { clang_tidy: [cppcoreguidelines-avoid-goto] }
+
+  - id: misra-cpp-2023.explicit-conversions
+    title: Single-argument constructors are explicit
+    description: Mark constructors callable with one argument, and conversion operators, explicit.
+    rationale: Implicit user-defined conversions hide calls and change overload resolution.
+    refs: ["MISRA C++:2023 Rule 15.1.3"]
+    severity: error
+    check: { clang_tidy: [google-explicit-constructor] }
+
+  - id: misra-cpp-2023.no-setjmp
+    title: No setjmp or longjmp
+    description: Don't include <csetjmp> or call setjmp and longjmp.
+    rationale: Non-local jumps skip destructors and hide control flow.
+    refs: ["MISRA C++:2023 Rule 21.10.2"]
+    severity: error
+    check:
+      banned_includes: ["<csetjmp>", "<setjmp.h>"]
+      banned_calls: [setjmp, longjmp]
+
+  - id: misra-cpp-2023.no-signal-handling
+    title: No <csignal>
+    description: Don't use the signal-handling facilities of the C library.
+    rationale: Signal handlers run with almost no guarantees about program state.
+    refs: ["MISRA C++:2023 Rule 21.10.3"]
+    severity: error
+    check: { banned_includes: ["<csignal>", "<signal.h>"] }
+
+  - id: misra-cpp-2023.no-ato-conversions
+    title: No atof, atoi, atol, atoll
+    description: Convert strings with functions that report errors, such as std::from_chars.
+    rationale: These functions have undefined behaviour on input they can't convert.
+    refs: ["MISRA C++:2023 Rule 21.2.1"]
+    severity: error
+    check: { banned_calls: [atof, atoi, atol, atoll] }
+
+  - id: misra-cpp-2023.no-system
+    title: No system()
+    description: Don't run commands through the C library's system function.
+    rationale: Its behaviour depends on the host environment and it is a command-injection path.
+    refs: ["MISRA C++:2023 Rule 21.2.3"]
+    severity: error
+    check: { banned_calls: [system] }
+
+  - id: misra-cpp-2023.no-c-io
+    title: No C stdio
+    description: Don't use <cstdio> input and output functions.
+    rationale: printf-style calls aren't type-checked and their error handling is easy to skip.
+    refs: ["MISRA C++:2023 Rule 30.0.1"]
+    severity: error
+    check: { banned_includes: ["<cstdio>", "<stdio.h>"] }
+
+  - id: misra-cpp-2023.no-undefined-behaviour
+    title: No undefined or critical unspecified behaviour
+    description: A reviewer confirms the change relies on no undefined or critical unspecified behaviour.
+    rationale: No static check finds all of it; this rule keeps the question on every PR.
+    refs: ["MISRA C++:2023 Rule 4.1.3"]
+    severity: error
+    check: { manual: "reviewer confirms; listed on the PR as not enforced" }

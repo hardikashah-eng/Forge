@@ -8,6 +8,7 @@ Compiler flags come from the standards file (`toolchain.std`, `checks.typecheck.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 from forge.findings import Finding
@@ -67,8 +68,7 @@ class CppRunner:
         result.checks_run.append("format")
         style = "file" if (root / ".clang-format").is_file() else "LLVM"
         proc = run([tool, f"-style={style}", "--dry-run", "--Werror", *files], root, work)
-        bad = {rel(root, m["path"]) for line in proc.stderr.splitlines()
-               if (m := _DIAG.match(line)) and "clang-format" in (m["code"] or "")}  # fmt: skip
+        bad = _format_verdict(proc, root, result)
         for path in sorted(bad):
             result.findings.append(
                 Finding(kind="format", tool="clang-format", code="format", path=path, line=0,
@@ -86,20 +86,11 @@ class CppRunner:
         result.checks_run.append("typecheck")
         for path in files:
             lang = ["-x", "c++-header"] if path.endswith(_HEADERS) else []
-            proc = run([clang, "-fsyntax-only", "-fno-color-diagnostics", *lang, *flags, path],
-                       root, work)  # fmt: skip
-            for line in proc.stderr.splitlines():
-                match = _DIAG.match(line)
-                if not match or match["level"] == "warning":
-                    continue
-                found = rel(root, match["path"])
-                line_no = int(match["line"])
-                missing = "file not found" in match["msg"]
-                result.findings.append(
-                    Finding(kind="type", tool="clang", code="dependency-missing" if missing
-                            else "compile-error", path=found, line=line_no, message=match["msg"],
-                            snippet=read_line(root, found, line_no))
-                )  # fmt: skip
+            # -fdiagnostics-color=never, not -fno-color-diagnostics: g++ (the fallback) takes
+            # only the former, and rejecting a flag would leave every file unchecked.
+            proc = run([clang, "-fsyntax-only", "-fdiagnostics-color=never", *lang, *flags,
+                        path], root, work)  # fmt: skip
+            _compile_verdict(proc, root, path, result)
 
     def _tidy(
         self, root: Path, files: list[str], flags: list[str], standards: Standards,
@@ -122,17 +113,137 @@ class CppRunner:
                 lang = ["-x", "c++-header"] if path.endswith(_HEADERS) else []
                 args += ["--", *lang, *flags]
             proc = run(args, root, work)
-            for line in proc.stdout.splitlines():
-                match = _DIAG.match(line)
-                if not match or match["code"] in (None, "clang-diagnostic-error"):
-                    continue
-                found = rel(root, match["path"])
-                if found.startswith("/"):
-                    continue  # system headers
-                line_no = int(match["line"])
-                for code in (match["code"] or "").split(","):
-                    result.findings.append(
-                        Finding(kind="lint", tool="clang-tidy", code=code, path=found,
-                                line=line_no, message=match["msg"],
-                                snippet=read_line(root, found, line_no))
-                    )  # fmt: skip
+            _tidy_verdict(proc, root, path, result)
+
+
+# An error at no place in a file: the tool or the compiler command line failed, e.g.
+# "error: invalid value 'c++99x' in '-std=c++99x'" or "g++: error: unrecognized
+# command-line option". The file wasn't checked as the standards asked.
+_UNLOCATED_ERROR = re.compile(r"^(?:[\w.+-]+: )?(?:fatal )?error: ", re.IGNORECASE)
+_CARET = re.compile(r"^\s*[\^~]")
+
+
+def _note_failure(result: RunResult, check: str, why: str) -> None:
+    """Record that ``check`` gave no verdict, keeping reasons from earlier files."""
+    earlier = result.checks_failed_to_run.get(check)
+    if earlier is not None and why in earlier.split("\n"):
+        return
+    result.checks_failed_to_run[check] = (f"{earlier}\n{why}" if earlier else why)[:500]
+
+
+def _why(errors: list[str], proc: subprocess.CompletedProcess[str], tool: str) -> str:
+    """The reason a run gave no verdict: its errors, else its last line, else its exit code."""
+    if errors:
+        return "; ".join(dict.fromkeys(errors))
+    lines = [x.strip() for x in (proc.stderr + proc.stdout).splitlines() if x.strip()]
+    return lines[-1] if lines else f"{tool} exited {proc.returncode}"
+
+
+def _scan(lines: list[str]) -> tuple[list[re.Match[str]], list[str]]:
+    """Split a tool's output into diagnostics at a place in a file and errors at no place."""
+    located: list[re.Match[str]] = []
+    unlocated: list[str] = []
+    for line in lines:
+        match = _DIAG.match(line)
+        if match is not None:
+            located.append(match)
+        elif _UNLOCATED_ERROR.match(line):
+            unlocated.append(line.strip())
+    return located, unlocated
+
+
+def _compile_verdict(
+    proc: subprocess.CompletedProcess[str], root: Path, path: str, result: RunResult
+) -> None:
+    """Read one ``-fsyntax-only`` run of clang++ or g++.
+
+    Both exit non-zero when they report an error. An error at a place in a file is a verdict
+    on the code. An error at no place (a ``-std`` or flag the compiler rejects, a missing
+    input) means the file wasn't compiled, so the type check failed to run for it.
+    """
+    located, unlocated = _scan(proc.stderr.splitlines())
+    errors = [m for m in located if m["level"] != "warning"]
+    for match in errors:
+        found = rel(root, match["path"])
+        line_no = int(match["line"])
+        missing = "file not found" in match["msg"]
+        result.findings.append(
+            Finding(kind="type", tool="clang", code="dependency-missing" if missing
+                    else "compile-error", path=found, line=line_no, message=match["msg"],
+                    snippet=read_line(root, found, line_no))
+        )  # fmt: skip
+    if unlocated or (proc.returncode != 0 and not errors):
+        _note_failure(result, "typecheck", f"{path}: {_why(unlocated, proc, 'the compiler')}")
+
+
+def _format_lines(stderr: str) -> tuple[list[re.Match[str]], list[str]]:
+    """clang-format's diagnostics, and any other line it printed.
+
+    Under each diagnostic it echoes the source line and a caret line; those are skipped,
+    and so is the "Error reading <config>" that follows the config's own diagnostic.
+    """
+    lines = stderr.splitlines()
+    echoed = {i + 1 for i, line in enumerate(lines) if _DIAG.match(line)}
+    diags: list[re.Match[str]] = []
+    other: list[str] = []
+    for i, line in enumerate(lines):
+        match = _DIAG.match(line)
+        if match is not None:
+            diags.append(match)
+        elif i not in echoed and not _CARET.match(line) and line.strip():
+            other.append(line.strip())
+    return diags, [x for x in other if not x.startswith("Error reading ")]
+
+
+def _format_verdict(
+    proc: subprocess.CompletedProcess[str], root: Path, result: RunResult
+) -> set[str]:
+    """Read one ``clang-format --dry-run --Werror`` run; return the files it would change.
+
+    With ``--Werror`` each needed change is an error tagged ``[-Wclang-format-violations]``
+    and the exit is non-zero. Any other error (a bad ``.clang-format``, a file it can't
+    read) means some or all files weren't checked, so the format check failed to run.
+    """
+    diags, errors = _format_lines(proc.stderr)
+    violations = [m for m in diags if "clang-format" in (m["code"] or "")]
+    bad = {rel(root, m["path"]) for m in violations}
+    errors[:0] = [f"{rel(root, m['path'])}:{m['line']}: {m['msg']}" for m in diags
+                  if m["level"] != "warning" and m not in violations]  # fmt: skip
+    if errors or (proc.returncode != 0 and not bad):
+        _note_failure(result, "format", _why(errors, proc, "clang-format"))
+    return bad
+
+
+def _tidy_findings(located: list[re.Match[str]], root: Path, result: RunResult) -> None:
+    for match in located:
+        if match["code"] in (None, "clang-diagnostic-error"):
+            continue  # compiler errors are the type check's findings
+        found = rel(root, match["path"])
+        if found.startswith("/"):
+            continue  # system headers
+        line_no = int(match["line"])
+        for code in (match["code"] or "").split(","):
+            result.findings.append(
+                Finding(kind="lint", tool="clang-tidy", code=code, path=found,
+                        line=line_no, message=match["msg"],
+                        snippet=read_line(root, found, line_no))
+            )  # fmt: skip
+
+
+def _tidy_verdict(
+    proc: subprocess.CompletedProcess[str], root: Path, path: str, result: RunResult
+) -> None:
+    """Read one clang-tidy run: its findings, and whether it gave a verdict at all.
+
+    Compiler errors come back as ``clang-diagnostic-error``. One at a place in a file is
+    the type check's finding, not a lint one. One at no place (a flag the compiler rejects,
+    a missing file) means the file wasn't analysed as the standards asked, and so does a
+    non-zero exit with no error anywhere ("no checks enabled", a crash).
+    """
+    located, unlocated = _scan(proc.stdout.splitlines())
+    _tidy_findings(located, root, result)
+    errors = any(m["level"] != "warning" for m in located)
+    if unlocated or (proc.returncode != 0 and not errors):
+        stderr = [x.strip() for x in proc.stderr.splitlines() if x.lower().startswith("error")]
+        why = _why(unlocated or stderr[:1], proc, "clang-tidy")
+        _note_failure(result, "lint", f"{path}: {why}")
