@@ -1,6 +1,6 @@
 # Forge default standards for Python. Repos override this in .forge/standards/python.yaml.
 language: python
-version: 0.1.0
+version: 0.1.1
 files: ["**/*.py"]
 
 toolchain:                      # pinned; Forge records these in every verdict's fingerprint
@@ -72,4 +72,5 @@ rules:
     severity: warning
     check: { ruff: [T201] }
     paths: ["src/**"]
+    exclude: ["tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"]  # tests may print
     status: active
