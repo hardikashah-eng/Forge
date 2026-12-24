@@ -144,14 +144,33 @@ def names_used(tree: ast.Module) -> set[str]:
 _NESTING = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match)
 
 
+def elif_branch(node: ast.AST) -> ast.If | None:
+    """The ``elif`` that continues ``node`` if it is an ``if``; None otherwise.
+
+    The syntax tree is the same for ``elif`` and for an ``else:`` block whose only statement
+    is an ``if`` (``orelse`` holds one ``If``). An ``elif`` starts in the same column as the
+    ``if`` it continues; an ``if`` inside ``else:`` is indented further.
+    """
+    if not isinstance(node, ast.If) or len(node.orelse) != 1:
+        return None
+    branch = node.orelse[0]
+    return branch if isinstance(branch, ast.If) and branch.col_offset == node.col_offset else None
+
+
 def max_nesting(fn: FunctionNode) -> int:
+    """The deepest nesting of ``if``, loops, ``try``, ``with`` and ``match`` in ``fn``.
+
+    An ``elif`` is a branch of the ``if`` it continues, not a level inside it.
+    """
+
     def depth(node: ast.AST, level: int) -> int:
         best = level
+        elif_node = elif_branch(node)
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
-            nxt = level + 1 if isinstance(child, _NESTING) else level
-            best = max(best, depth(child, nxt))
+            nested = isinstance(child, _NESTING) and child is not elif_node
+            best = max(best, depth(child, level + int(nested)))
         return best
 
     return depth(fn, 0)
@@ -207,15 +226,15 @@ def cognitive_complexity(fn: FunctionNode) -> int:
         visit(ast.Expr(value=node.test), nesting)
         for stmt in node.body:
             visit_stmt(stmt, nesting + 1)
-        orelse = node.orelse
+        current, orelse = node, node.orelse
         while orelse:
-            if len(orelse) == 1 and isinstance(orelse[0], ast.If):  # elif
+            if (branch := elif_branch(current)) is not None:  # `else: if` nests its `if`
                 total += 1
-                elif_node = orelse[0]
-                visit(ast.Expr(value=elif_node.test), nesting)
-                for stmt in elif_node.body:
+                current = branch
+                visit(ast.Expr(value=branch.test), nesting)
+                for stmt in branch.body:
                     visit_stmt(stmt, nesting + 1)
-                orelse = elif_node.orelse
+                orelse = branch.orelse
             else:  # else
                 total += 1
                 for stmt in orelse:
