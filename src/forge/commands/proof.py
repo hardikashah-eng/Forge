@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from forge import proof
+from forge import calibrate, proof
 
 
 def add_parsers(sub: Any) -> None:
@@ -15,7 +15,8 @@ def add_parsers(sub: Any) -> None:
     help_text = "Pool `forge replay` results: per-dimension AUC vs size, and verdicts"
     p = sub.add_parser("proof-report", help=help_text)
     p.add_argument("rows", nargs="+", type=Path, help="backtest.jsonl files from forge replay")
-    p.add_argument("--budget", type=float, default=0.2, help="review budget for calibration")
+    p.add_argument("--budget", type=calibrate.budget_arg, default=0.2,
+                   help="review budget for calibration, e.g. 0.2")  # fmt: skip
     p.add_argument("--out", type=Path, default=Path("proof"))
     cov = sub.add_parser("proof-coverage", help="Planned vs scored PRs per repo, as markdown")
     cov.add_argument("root", type=Path, help="directory holding one folder per replay shard")

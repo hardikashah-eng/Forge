@@ -13,6 +13,7 @@ positive labels the fit is refused and only diagnostics are reported.
 
 from __future__ import annotations
 
+import argparse
 import math
 import random
 from collections.abc import Sequence
@@ -220,9 +221,36 @@ def _go(dims: list[DimensionFit]) -> dict[str, bool | None]:
     }
 
 
+def check_budget(budget: float) -> float:
+    """``budget`` if it is a share of PRs (more than 0, at most 1); ValueError otherwise.
+
+    A percentage (``20`` for 20%) would put the threshold at the lowest score and send
+    every PR to review, and 0, a negative or NaN at the highest, so it is refused.
+    """
+    if not 0 < budget <= 1:
+        raise ValueError(
+            "review budget must be a share of PRs above 0 and at most 1 (0.2 for 20%), "
+            f"got {budget:g}"
+        )
+    return budget
+
+
+def budget_arg(text: str) -> float:
+    """``--budget`` for argparse: a float that ``check_budget`` accepts."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    try:
+        return check_budget(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def run(rows: list[Row], review_budget: float = 0.2, label: str = "headline",
         min_positives: int = MIN_POSITIVES) -> Calibration:  # fmt: skip
     """Split by merge time, fit each dimension, and evaluate once on the newest 20%."""
+    check_budget(review_budget)
     ordered = sorted(rows, key=lambda r: (r.merged_at, r.sha))
     n = len(ordered)
     a, b = int(n * 0.6), int(n * 0.8)
