@@ -34,9 +34,14 @@ def with_marker(markdown: str, marker: str = MARKER) -> str:
 
 
 def find_comment(comments: list[dict[str, Any]], marker: str = MARKER) -> int | None:
-    """Return the id of Forge's existing comment with this marker, if there is one."""
+    """Return the id of Forge's existing comment with this marker, if there is one.
+
+    Forge writes the marker as the comment's first line, so only a body that starts with
+    it is Forge's: a reply that quotes or pastes the scorecard further down is someone
+    else's comment, and editing it would overwrite their words.
+    """
     for comment in comments:
-        if marker in str(comment.get("body", "")):
+        if str(comment.get("body") or "").lstrip().startswith(marker):
             return int(comment["id"])
     return None
 

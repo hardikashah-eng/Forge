@@ -66,12 +66,22 @@ def to_bitbucket_markdown(markdown: str) -> str:
     return re.sub(r"<!--.*?-->\n?", "", text, flags=re.S)
 
 
+def is_forge_comment(comment: dict[str, Any]) -> bool:
+    """Forge's own scorecard comment: top level (not a reply or an inline comment), not
+    deleted, and starting with the marker, which Forge always writes first. A reply that
+    quotes the scorecard keeps the marker further down, and is someone else's comment."""
+    if comment.get("parent") or comment.get("inline") or comment.get("deleted"):
+        return False
+    raw = str((comment.get("content") or {}).get("raw") or "")
+    return raw.lstrip().startswith(MARKER)
+
+
 def upsert_pr_comment(auth: str, repository: str, pr: int, markdown: str) -> str:
     """Create or update Forge's comment on ``workspace/repo`` PR ``pr``; returns its URL."""
     base = f"{API}/repositories/{repository}/pullrequests/{pr}/comments"
     body = {"content": {"raw": f"{MARKER}\n{to_bitbucket_markdown(markdown)}"}}
     for comment in _paged(auth, f"{base}?pagelen=100"):
-        if MARKER in str((comment.get("content") or {}).get("raw", "")):
+        if is_forge_comment(comment):
             updated = _request(auth, "PUT", f"{base}/{comment['id']}", body)
             return str(((updated or {}).get("links") or {}).get("html", {}).get("href", ""))
     created = _request(auth, "POST", base, body)
