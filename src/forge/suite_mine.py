@@ -108,8 +108,18 @@ def _results(runner: Runner, command: str, tree: Path, runs: int) -> set[bool]:
     return {runner(command, tree) == 0 for _ in range(runs)}
 
 
+def _require_runs(runs: int) -> None:
+    """Refuse fewer than one run per tree: with none, nothing is run, no result can say
+    "fail" or "flaky", and every candidate would be kept as if its tests proved it."""
+    if runs < 1:
+        raise ValueError(f"runs must be at least 1, got {runs}: a case needs its tests run")
+
+
 def check(repo: Path, c: Candidate, command: str, runner: Runner, runs: int = 2) -> str | None:
-    """None when the PR's tests fail before it and pass after it, every time; else why not."""
+    """None when the PR's tests fail before it and pass after it, every time; else why not.
+
+    Raises ValueError when ``runs`` is below 1."""
+    _require_runs(runs)
     with tempfile.TemporaryDirectory(prefix="forge-mine-") as tmp:
         before = gitutil.export_tree(repo, c.parent, Path(tmp) / "before")
         after = gitutil.export_tree(repo, c.sha, Path(tmp) / "after")
@@ -130,7 +140,10 @@ def check(repo: Path, c: Candidate, command: str, runner: Runner, runs: int = 2)
 def mine(repo: Path, head: str = "HEAD", *, command: str = DEFAULT_COMMAND,
          runner: Runner, test_globs: list[str] | None = None, reviewed: set[str] | None = None,
          limit: int = 20, runs: int = 2, max_tests: int = 20) -> Mined:  # fmt: skip
-    """Scan merged PRs newest first until ``limit`` cases are found."""
+    """Scan merged PRs newest first until ``limit`` cases are found.
+
+    Raises ValueError when ``runs`` is below 1, before any PR is read."""
+    _require_runs(runs)
     result = Mined()
     for c in candidates(repo, gitutil.resolve(repo, head), test_globs or DEFAULT_TESTS):
         if len(result.cases) >= limit:
