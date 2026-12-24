@@ -104,6 +104,12 @@ def _parser() -> argparse.ArgumentParser:
     ex.add_argument("--policy-ref")
     ex.add_argument("--no-merge-base", action="store_true")
     ex.add_argument("--formula", action="store_true", help="also print the locked spec")
+    # The evidence `forge score` was given, so the explanation shows the score it posted.
+    ex.add_argument("--allow-exec", action="store_true",
+                    help="as `forge score --allow-exec`: may run the PR's code")  # fmt: skip
+    ex.add_argument("--test-evidence", type=Path, help="JSON from `forge tests run`")
+    ex.add_argument("--sarif", type=Path, nargs="+",
+                    help="trusted scanner reports for the Security dimension")  # fmt: skip
 
     sv = sub.add_parser("spec", help="Locked scoring specs")
     sv_sub = sv.add_subparsers(dest="spec_command", required=True)
@@ -294,6 +300,8 @@ def _explain(args: argparse.Namespace) -> int:
         print(f"forge: unknown dimension {args.dimension!r}; have {scorecard.available()}",
               file=sys.stderr)  # fmt: skip
         return 2
+    if args.sarif:  # as `forge score --sarif` (commands/evidence.py): one process per run
+        os.environ["FORGE_SARIF"] = os.pathsep.join(str(p) for p in args.sarif)
     card = scorecard.score(
         args.repo,
         args.base,
@@ -301,6 +309,8 @@ def _explain(args: argparse.Namespace) -> int:
         policy_ref=args.policy_ref,
         only=[args.dimension],
         use_merge_base=not args.no_merge_base,
+        allow_exec=args.allow_exec,
+        test_evidence=_evidence(args),
     )
     result = card.dimension(args.dimension)
     if result is None:

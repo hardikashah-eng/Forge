@@ -214,6 +214,7 @@ def explain_score(
     policy_ref: str | None = None,
     include_formula: bool = False,
     allow_exec: bool = False,
+    test_evidence_path: str | None = None,  # as given to score_pr, for the same Compliance
 ) -> dict[str, Any]:
     """Explain one dimension's score: each signal's measured value, its good and bad
     anchors, weight, normalized value and the points it moved, plus the items behind it
@@ -225,6 +226,7 @@ def explain_score(
         policy_ref=policy_ref,
         only=[dimension],
         allow_exec=allow_exec,
+        test_evidence=_load_evidence(test_evidence_path),
     )
     result = card.dimension(dimension)
     if result is None:
