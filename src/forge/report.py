@@ -108,9 +108,20 @@ _BETTER = {"higher_is_better": "higher", "lower_is_better": "lower"}
 
 
 def _fmt(value: float | None) -> str:
+    """A number for a table cell: three significant figures, never scientific notation
+    (``:.3g`` alone turns a size ratio of 1234.5 into ``1.23e+03``)."""
     if value is None:
         return "—"
-    return str(int(value)) if float(value).is_integer() else f"{value:.3g}"
+    if float(value).is_integer():
+        return str(int(value))
+    short = f"{value:.3g}"
+    if "e" not in short:
+        return short
+    mantissa, exponent = short.split("e")
+    if int(exponent) > 0:  # 1000 or more: keep every whole digit, drop the fraction
+        return f"{value:.0f}"
+    decimals = len(mantissa.partition(".")[2]) - int(exponent)
+    return f"{value:.{decimals}f}"
 
 
 def explain_markdown(d: DimensionResult, heading: str = "###") -> str:
