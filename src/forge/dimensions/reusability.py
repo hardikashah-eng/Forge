@@ -62,6 +62,39 @@ def _merge_ratio(
     return part / whole, f"{part} of {whole} {unit}"
 
 
+def _gone_python(ctx: Context) -> set[tuple[str, str]]:
+    """(path, qualname) of base Python functions the PR deletes, moves or renames away.
+
+    Such a function isn't code the PR could reuse: the head no longer has it, so a new
+    function that matches it is the same code moved, not a re-implementation.
+    """
+    gone: set[tuple[str, str]] = set()
+    for path in dict.fromkeys(ctx.changed + ctx.deleted):
+        if not path.endswith(".py"):
+            continue
+        base = pyast.parse(ctx.read("base", path))
+        head_text = ctx.read("head", path)
+        head = pyast.parse(head_text)
+        if base is None or (head is None and head_text is not None):
+            continue  # unparseable head: keep comparing against every base function
+        kept = {f.qualname for f in pyast.functions(head)} if head else set()
+        gone |= {(path, f.qualname) for f in pyast.functions(base) if f.qualname not in kept}
+    return gone
+
+
+def _gone_other(ctx: Context) -> set[tuple[str, str]]:
+    """The same for Go, Rust, TypeScript and C++ functions."""
+    gone: set[tuple[str, str]] = set()
+    for path in _langs.changed(ctx, include_deleted=True):
+        base = _langs.module(ctx, "base", path)
+        head = _langs.module(ctx, "head", path)
+        if base is None or (head is None and ctx.read("head", path) is not None):
+            continue
+        kept = {f.qualname for f in head.functions} if head else set()
+        gone |= {(path, f.qualname) for f in base.functions if f.qualname not in kept}
+    return gone
+
+
 class Reusability(Dimension):
     id = "reusability"
     title = "Reusability"
@@ -161,6 +194,8 @@ class Reusability(Dimension):
                 toks = [t for t, _ in codemodel.function_tokens(rel, source, func, True)]
                 if len(toks) >= min_tokens:
                     existing.append((mod.language, rel, func.qualname, toks))
+        gone = _gone_other(ctx)
+        existing = [e for e in existing if (e[1], e[2]) not in gone]
         count = new = 0
         for path in changed:
             head = _langs.module(ctx, "head", path)
@@ -278,6 +313,8 @@ class Reusability(Dimension):
                 toks = [t for t, _ in _tokens(_segment(source, fn), True)]
                 if len(toks) >= min_tokens:
                     existing.append((rel, fn.qualname, toks))
+        gone = _gone_python(ctx)
+        existing = [e for e in existing if (e[0], e[1]) not in gone]
         count = new = 0
         for path in changed:
             head_source = ctx.read("head", path)
