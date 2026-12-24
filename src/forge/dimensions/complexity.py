@@ -19,9 +19,9 @@ class Complexity(Dimension):
         result = self.new_result(spec, score=None)
         before_total = after_total = 0
         modified = 0
-        peak: int | None = None
+        peak, unmeasured, unparsed = _unparsed_bases(ctx, result)
         for path in ctx.changed_in("python"):
-            if ctx.is_test(path):
+            if ctx.is_test(path) or path in unparsed:  # unparsed: measured above
                 continue
             head_tree = pyast.parse(ctx.read("head", path))
             if head_tree is None:
@@ -63,7 +63,7 @@ class Complexity(Dimension):
             for func in _langs.production_functions(head_mod):
                 if not func.touches(added):
                     continue
-                peak = func.complexity if peak is None else max(peak, func.complexity)
+                peak = _higher(peak, func.complexity)
                 prior = base_funcs.get(func.qualname)
                 if prior is None:
                     result.items.append(
@@ -87,7 +87,46 @@ class Complexity(Dimension):
         ]
         result.signals = signals
         result.score, partial = combine(signals, result.direction)
-        if partial and result.score is not None:
+        if partial and result.score is not None and not unmeasured:
             result.incomplete.append("only new functions touched; growth not measured")
         result.items.sort(key=lambda i: (i.path, i.line))
         return result
+
+
+def _higher(peak: int | None, value: int) -> int:
+    return value if peak is None else max(peak, value)
+
+
+def _unparsed_bases(ctx: Context, result: DimensionResult) -> tuple[int | None, int, set[str]]:
+    """Python files whose base version exists but can't be parsed.
+
+    Whether their touched functions are new or modified can't be told, so none is called
+    new and none counts towards growth; each still counts towards peak, and the file gets
+    an incomplete note. Returns (peak, touched functions, paths handled).
+    """
+    peak: int | None = None
+    touched = 0
+    paths: set[str] = set()
+    for path in ctx.changed_in("python"):
+        base = ctx.read("base", path)
+        if ctx.is_test(path) or base is None or pyast.parse(base) is not None:
+            continue
+        head_tree = pyast.parse(ctx.read("head", path))
+        if head_tree is None:
+            continue  # Complexity.score notes a head that can't be parsed
+        paths.add(path)
+        added, _ = ctx.line_changes(path)
+        found = [fn for fn in pyast.functions(head_tree) if fn.touches(added)]
+        for fn in found:
+            after = pyast.cognitive_complexity(fn.node)
+            peak = _higher(peak, after)
+            result.items.append(
+                Item(signal="peak", path=path, line=fn.start,
+                     message=f"{fn.qualname}: complexity {after} (base version unparseable)")
+            )  # fmt: skip
+        if found:
+            result.incomplete.append(
+                f"{path}: base version could not be parsed; growth not measured"
+            )
+        touched += len(found)
+    return peak, touched, paths
