@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from forge import compliance, policy
+from forge.configerror import ConfigError
 from forge.policy import Policy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -102,5 +103,5 @@ def test_negative_caps_stop_scoring_instead_of_lifting_the_score(tmp_path: Path)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "head")
 
-    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+    with pytest.raises(ConfigError, match="greater than or equal to 0"):
         compliance.check(repo, base, "HEAD")
