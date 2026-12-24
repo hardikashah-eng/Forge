@@ -15,11 +15,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from forge import github, github_history
 
 MIN_ROUNDS = 2  # reviewed at two or more head commits: a reviewer looked again after a push
+
+
+class ReviewHistoryError(ValueError):
+    """A review-history file that can't be read, naming the file and, for a bad row, its line."""
 
 
 class Review(BaseModel):
@@ -73,13 +77,33 @@ def save(records: list[Review], path: Path) -> None:
 
 
 def load(path: Path) -> dict[str, Review]:
-    """The records ``save`` wrote, by merge commit."""
+    """The records ``save`` wrote, by merge commit. Raises ``ReviewHistoryError`` naming the
+    file (and the line, for a row that isn't valid JSON or isn't a ``Review``)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReviewHistoryError(f"{path}: cannot read the review history: {exc}") from exc
     out: dict[str, Review] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
             record = Review.model_validate(json.loads(line))
-            out[record.sha] = record
+        except ValueError as exc:  # json.JSONDecodeError and pydantic's ValidationError
+            raise ReviewHistoryError(
+                f"{path}:{number}: not a review-history row ({_reason(exc)})"
+            ) from exc
+        out[record.sha] = record
     return out
+
+
+def _reason(exc: ValueError) -> str:
+    """One line for a bad row: pydantic's first error (field and message), or the JSON error."""
+    if isinstance(exc, ValidationError):
+        first = exc.errors()[0]
+        field = ".".join(str(part) for part in first["loc"])
+        return f"{field}: {first['msg']}" if field else first["msg"]
+    return str(exc)
 
 
 def load_optional(path: Path | None) -> dict[str, Review] | None:

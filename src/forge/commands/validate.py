@@ -55,7 +55,11 @@ def run(args: argparse.Namespace) -> int | None:
         repo = _checkout(args.repo, Path(tmp))
         if args.command == "outcomes":
             ci = ci_history.load(args.ci_history) if args.ci_history else None
-            reviews = review_history.load_optional(args.review_history)
+            try:
+                reviews = review_history.load_optional(args.review_history)
+            except review_history.ReviewHistoryError as err:
+                print(f"forge: {err}", file=sys.stderr)
+                return 2
             ledger = outcomes.label(repo, args.head, args.window_days, szz=not args.no_szz,
                                     fixed_forward_days=args.fixed_forward_days, ci=ci,
                                     reviews=reviews)  # fmt: skip
