@@ -115,9 +115,26 @@ def load(directory: Path) -> Suite:
         if case.set != "noop" and not case.check:
             raise SuiteError(f"{case.id}: a {case.set} case needs a hidden check")
         for hidden in case.hidden:
+            if not _inside(directory, hidden.source):
+                raise SuiteError(
+                    f"{case.id}: hidden file {hidden.source} is not inside {directory.name}/"
+                )
             if not (directory / hidden.source).is_file():
                 raise SuiteError(f"{case.id}: hidden file {hidden.source} is missing")
     return suite.model_copy(update={"fingerprint": fingerprint(directory)})
+
+
+def _inside(directory: Path, relative: str) -> bool:
+    """Whether ``relative`` names a path inside ``directory`` once links and ``..`` resolve.
+
+    The suite's fingerprint covers only the files under its directory (and ``rglob`` does
+    not descend into linked folders), so a hidden check anywhere else could change without
+    changing the fingerprint that reports and the registry pin. A link loop is not inside.
+    """
+    try:
+        return (directory / relative).resolve().is_relative_to(directory)
+    except (OSError, RuntimeError):  # a link loop: OSError from 3.13, RuntimeError before
+        return False
 
 
 def verify_locked(repo: Path, base: str, head: str, root: str = "suites") -> list[str]:
