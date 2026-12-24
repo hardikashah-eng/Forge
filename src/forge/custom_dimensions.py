@@ -21,7 +21,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from forge import globs
+from forge import gitutil, globs
 from forge.context import Context
 from forge.dimensions import (
     DimensionResult,
@@ -170,8 +170,9 @@ def _history(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured
     metric = str(params.get("metric", "bugfix"))
     days = int(params.get("days", 365))
     when = int(ctx.git("show", "-s", "--format=%ct", ctx.compare_sha).strip() or 0)
+    specs = [gitutil.literal_pathspec(unit) for unit in units]  # these files, not patterns
     subjects = ctx.git("log", "--format=%s", f"--since={when - days * 86_400}", ctx.compare_sha,
-                       "--", *units).splitlines() if units else []  # fmt: skip
+                       "--", *specs).splitlines() if units else []  # fmt: skip
     if metric == "reverts":
         return Measured(value=float(sum(s.lower().startswith("revert") for s in subjects)))
     if metric == "bugfix":

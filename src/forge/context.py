@@ -66,6 +66,7 @@ class Context:
 
     def line_changes(self, path: str) -> tuple[set[int], set[int]]:
         """(lines added or modified in head, lines removed or modified in base) for a file."""
+        path = gitutil.literal_pathspec(path)  # this file only, never a pattern; also the key
         if path not in self._hunks:
             out = gitdiff.patch(
                 self.repo, "--no-renames", "-U0", self.compare_sha, self.head_sha, "--", path

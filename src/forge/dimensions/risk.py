@@ -8,7 +8,7 @@ from fractions import Fraction
 
 import yaml
 
-from forge import globs, pyast
+from forge import gitutil, globs, pyast
 from forge.context import Context
 from forge.dimensions import (
     Dimension,
@@ -304,7 +304,8 @@ class _History:
 
     def _subjects(self, path: str, days: int) -> list[str]:
         since = self.now - days * _DAY
-        out = self._git("log", "--format=%ct%x09%s", self.ctx.compare_sha, "--", path)
+        out = self._git("log", "--format=%ct%x09%s", self.ctx.compare_sha, "--",
+                        gitutil.literal_pathspec(path))  # fmt: skip
         subjects = []
         for line in out.splitlines():
             stamp, _, subject = line.partition("\t")

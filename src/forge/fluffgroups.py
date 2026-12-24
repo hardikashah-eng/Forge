@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, globs, pyast, testrun
+from forge import __version__, gitutil, globs, pyast, testrun
 
 if TYPE_CHECKING:
     from forge.context import Context
@@ -665,7 +665,8 @@ def changes_of(ctx: Context) -> tuple[list[FileChange], list[NotGrouped]]:
             reason = "tests: the removal test's oracle, never fluff"
             skipped.append(NotGrouped(path=path, language=language, reason=reason))
             continue
-        diff = ctx.git("diff", "--no-renames", "-U0", ctx.compare_sha, ctx.head_sha, "--", path)
+        diff = ctx.git("diff", "--no-renames", "-U0", ctx.compare_sha, ctx.head_sha, "--",
+                        gitutil.literal_pathspec(path))  # fmt: skip
         out.append(FileChange(path, ctx.read("base", path), ctx.read("head", path),
                               tuple(parse_diff(diff)), language))  # fmt: skip
     return out, skipped
