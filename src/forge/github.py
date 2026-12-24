@@ -41,6 +41,99 @@ def find_comment(comments: list[dict[str, Any]], marker: str = MARKER) -> int | 
     return None
 
 
+# GitHub refuses an issue comment whose body is over 65,536 characters (422), which would
+# leave the previous, stale scorecard up. Stay well under it: lengths are counted in UTF-16
+# code units, never fewer than the characters GitHub counts, and the margin covers the rest.
+GITHUB_COMMENT_LIMIT = 65_536
+COMMENT_BUDGET = 60_000
+
+
+def _length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _cut_note(count: int, unit: str) -> str:
+    return (
+        f"> **{count} more {unit}{'' if count == 1 else 's'} not shown:** GitHub limits a "
+        f"comment to {GITHUB_COMMENT_LIMIT:,} characters. The full report is in the "
+        "workflow run's log and job summary."
+    )
+
+
+def _is_separator_row(line: str) -> bool:
+    """A Markdown table's ``|---|:--|`` row, which follows the header row."""
+    stripped = line.strip()
+    return "-" in stripped and "|" in stripped and not stripped.strip("|-: ")
+
+
+def _item_lines(lines: list[str]) -> list[int]:
+    """Indexes of table rows and list items outside code fences: the parts of a report
+    that can go first without losing the verdict, headings or footer."""
+    items: list[int] = []
+    fenced = False
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif fenced or _is_separator_row(line):
+            continue
+        elif stripped.startswith("|"):
+            if not (i + 1 < len(lines) and _is_separator_row(lines[i + 1])):  # header row
+                items.append(i)
+        elif stripped.startswith(("- ", "* ")):
+            items.append(i)
+    return items
+
+
+def _cut_at_line(lines: list[str], budget: int) -> str:
+    """Keep whole lines from the top while they fit in ``budget``; close an open code
+    fence and any open ``<details>``, so the note shows."""
+    room = budget - _length(_cut_note(len(lines), "line")) - len("\n```\n\n</details>\n") * 4
+    kept: list[str] = []
+    for line in lines:
+        room -= _length(line) + 1
+        if room < 0:
+            break
+        kept.append(line)
+    fences = sum(1 for line in kept if line.lstrip().startswith(("```", "~~~")))
+    tail = ["```"] if fences % 2 else []
+    opened = sum(line.count("<details") - line.count("</details>") for line in kept)
+    tail += ["", "</details>"] * min(max(opened, 0), 3)
+    return "\n".join([*kept, *tail, "", _cut_note(len(lines) - len(kept), "line")])
+
+
+def fit_comment(markdown: str, marker: str = MARKER, budget: int = COMMENT_BUDGET) -> str:
+    """The comment body for ``markdown``: marker first, and no longer than ``budget``.
+
+    A report that is too long loses table rows and list items from the bottom up (the
+    verdict, headings and footer stay), with a note where the first one was cut. If that
+    isn't enough, it is cut at a line, keeping the top. The marker line always stays, so
+    the next update finds this comment.
+    """
+    body = with_marker(markdown, marker)
+    if _length(body) <= budget:
+        return body
+    lines = body.split("\n")
+    items = _item_lines(lines)
+    over = _length(body) - budget + _length(_cut_note(len(items), "item")) + 3
+    dropped: set[int] = set()
+    for i in reversed(items):
+        if over <= 0:
+            break
+        dropped.add(i)
+        over -= _length(lines[i]) + 1
+    if over > 0:
+        return _cut_at_line(lines, budget)
+    first = min(dropped)
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if i == first:
+            out += ["", _cut_note(len(dropped), "item"), ""]
+        if i not in dropped:
+            out.append(line)
+    return "\n".join(out)
+
+
 def upsert_pr_comment(
     token: str, repository: str, pr_number: int, markdown: str, marker: str = MARKER
 ) -> str:
@@ -57,7 +150,7 @@ def upsert_pr_comment(
         if len(batch) < 100:
             break
         page += 1
-    body = {"body": with_marker(markdown, marker)}
+    body = {"body": fit_comment(markdown, marker)}
     existing = find_comment(comments, marker)
     if existing is None:
         created = _request(token, "POST", f"{base}/{pr_number}/comments", body)
