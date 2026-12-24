@@ -191,8 +191,10 @@ def name_of(node_id: str) -> str:
         node_id = f"{path}{sep}{rest.partition('[')[0]}"
     parts = node_id.split("::")
     name = parts[-1]
-    if len(parts) >= 3 and parts[-2][:1].isupper() and parts[-2].startswith("Test"):
-        name = f"{parts[-2]}.{name}"
+    for part in reversed(parts[1:-1]):  # enclosing Test classes, innermost first
+        if not part.startswith("Test"):
+            break
+        name = f"{part}.{name}"
     return testrun.normalize(name)
 
 
