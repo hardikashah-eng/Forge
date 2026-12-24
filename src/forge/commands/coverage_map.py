@@ -41,6 +41,9 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge coverage-map``; None for other commands. Exits 0 on a result."""
     if args.command != "coverage-map":
         return None
+    if args.timeout < 1:  # below 1 s every run times out at once: "setup failed (124)"
+        print("forge: --timeout must be at least 1 second", file=sys.stderr)
+        return 2
     if not args.allow_exec:
         print("forge: the coverage map runs the PR's tests; pass --allow-exec (in a sandbox job)",
               file=sys.stderr)  # fmt: skip
