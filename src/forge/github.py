@@ -203,6 +203,12 @@ def reviews(token: str, repository: str, pr: int) -> list[dict[str, Any]]:
     return _paged(token, f"{_API}/repos/{repository}/pulls/{pr}/reviews")
 
 
+def dismiss_review(token: str, repository: str, pr: int, review_id: int, message: str) -> None:
+    """Dismiss one review, so it no longer counts toward the PR's required approvals."""
+    _request(token, "PUT", f"{_API}/repos/{repository}/pulls/{pr}/reviews/{review_id}/dismissals",
+             {"message": message, "event": "DISMISS"})  # fmt: skip
+
+
 def pr_author(token: str, repository: str, pr: int) -> str:
     data = _request(token, "GET", f"{_API}/repos/{repository}/pulls/{pr}")
     return str(data["user"]["login"])
