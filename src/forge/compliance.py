@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, bypass, crosscheck, globs, lintignore, rulecheck, testrun
+from forge import __version__, bypass, crosscheck, globs, linemap, lintignore, rulecheck, testrun
 from forge.context import Context, open_context
 from forge.findings import Finding, Tier, split_new
 from forge.integrity import check_tests
@@ -302,7 +302,7 @@ def _score_language(
 
     head_findings = [_classify(f, standards) for f in head_run.findings]
     base_findings = [_classify(f, standards) for f in base_run.findings]
-    new, existing = split_new(base_findings, head_findings)
+    new, existing = split_new(base_findings, head_findings, linemap.build(base_tree, head_tree))
 
     # Rust keeps unit tests inline in source files; elsewhere only test files count.
     def is_test(path: str) -> bool:
