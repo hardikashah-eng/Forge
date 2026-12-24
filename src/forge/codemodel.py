@@ -78,6 +78,9 @@ class Module:
     language: str
     path: str
     functions: list[Function] = field(default_factory=list)
+    # C++ only: public function declarations (prototypes) in a header, which are public
+    # API but carry no code, so no other dimension reads them; Breaks compares them.
+    declarations: list[Function] = field(default_factory=list)
     tests: list[TestCase] = field(default_factory=list)
     imports: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
@@ -765,45 +768,11 @@ class _TreeSitter:
             decl = node.parent
             is_public = bool(decl and decl.parent and decl.parent.type == "export_statement")
         elif lang == "cpp" and t in ("function_definition", "declaration", "field_declaration"):
-            declarator = node.child_by_field_name("declarator")
-            while declarator is not None and declarator.type in (
-                "pointer_declarator",
-                "reference_declarator",
-                "init_declarator",
-            ):
-                declarator = declarator.child_by_field_name("declarator")
-            if declarator is None or declarator.type != "function_declarator":
-                return False
-            body = node.child_by_field_name("body")
-            if t != "function_definition":
-                return False  # declarations only describe API; definitions carry code
-            inner = declarator.child_by_field_name("declarator")
-            full = self.text(inner)
-            parts = [p for p in re.split(r"::", full) if p]
-            name = parts[-1] if parts else full
-            if name in _GTEST or name in _CATCH:
-                return True  # a test macro, not a function (see _tests)
-            qual_scope = [*scope, *parts[:-1]]
-            params_node = declarator.child_by_field_name("parameters")
-            storage = {self.text(c) for c in node.children if c.type == "storage_class_specifier"}
-            header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
-            is_public = (
-                public
-                and "static" not in storage
-                and (header or in_class)
-                and "anonymous" not in qual_scope
-            )
+            return self._cpp_function(node, scope, module, public, in_class)
         else:
             return False
         if not name:
             return False
-        params, required = self._params(params_node)
-        qualname = (
-            "::".join(qual_scope + [name])
-            if lang in ("rust", "cpp")
-            else ".".join(qual_scope + [name])
-        )
-        complexity, nesting = self._complexity(body, name) if body is not None else (0, 0)
         target = node.parent if lang == "typescript" and t == "variable_declarator" else node
         if (
             target is not None
@@ -811,9 +780,68 @@ class _TreeSitter:
             and target.parent.type == "export_statement"
         ):
             target = target.parent
-        module.functions.append(
+        self._add(module.functions, node, target, name, qual_scope, params_node, body, is_public)
+        return True
+
+    def _cpp_function(
+        self, node: ts.Node, scope: list[str], module: Module, public: bool, in_class: bool
+    ) -> bool:
+        """A C++ function definition, or a function declaration (a prototype).
+
+        Definitions go to ``Module.functions``. A prototype is API without code: a public
+        one in a header goes to ``Module.declarations`` (Breaks compares them), and other
+        prototypes are left out, as are function pointers and test macros."""
+        declarator = node.child_by_field_name("declarator")
+        while declarator is not None and declarator.type in (
+            "pointer_declarator",
+            "reference_declarator",
+            "init_declarator",
+        ):
+            declarator = declarator.child_by_field_name("declarator")
+        if declarator is None or declarator.type != "function_declarator":
+            return False
+        prototype = node.type != "function_definition"
+        inner = declarator.child_by_field_name("declarator")
+        if prototype and inner is not None and inner.type == "parenthesized_declarator":
+            return False  # e.g. ``void (*handler)(int);``, a variable
+        full = self.text(inner)
+        parts = [p for p in re.split(r"::", full) if p]
+        name = parts[-1] if parts else full
+        if name in _GTEST or name in _CATCH:
+            return True  # a test macro, not a function (see _tests)
+        if not name:
+            return False
+        qual_scope = [*scope, *parts[:-1]]
+        storage = {self.text(c) for c in node.children if c.type == "storage_class_specifier"}
+        header = self.path.endswith((".h", ".hh", ".hpp", ".hxx"))
+        is_public = (
+            public
+            and "static" not in storage
+            and (header or in_class)
+            and "anonymous" not in qual_scope
+        )
+        if not prototype:
+            found = module.functions
+        elif is_public and header:
+            found = module.declarations
+        else:
+            return False
+        params_node = declarator.child_by_field_name("parameters")
+        body = node.child_by_field_name("body")
+        self._add(found, node, node, name, qual_scope, params_node, body, is_public)
+        return True
+
+    def _add(
+        self, found: list[Function], node: ts.Node, target: ts.Node | None, name: str,
+        qual_scope: list[str], params_node: ts.Node | None, body: ts.Node | None, is_public: bool,
+    ) -> None:  # fmt: skip
+        """Append one function, described by its syntax tree parts, to ``found``."""
+        params, required = self._params(params_node)
+        sep = "::" if self.lang.name in ("rust", "cpp") else "."
+        complexity, nesting = self._complexity(body, name) if body is not None else (0, 0)
+        found.append(
             Function(
-                qualname=qualname,
+                qualname=sep.join(qual_scope + [name]),
                 name=name,
                 start=node.start_point[0] + 1,
                 end=node.end_point[0] + 1,
@@ -826,7 +854,6 @@ class _TreeSitter:
                 decorated=self._decorated(node),
             )
         )
-        return True
 
     def _decorated(self, node: ts.Node) -> bool:
         prev = node.prev_named_sibling
