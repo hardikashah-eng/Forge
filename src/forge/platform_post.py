@@ -88,15 +88,33 @@ def add_common_options(p: argparse.ArgumentParser) -> None:
 
 
 def read_card(path: Path | None) -> tuple[str | None, dict[str, Any]]:
-    """The gate and the scorecard JSON; a missing or malformed card is no verdict."""
+    """The gate and the scorecard JSON; a missing or malformed card is no verdict.
+
+    Malformed includes JSON that isn't an object (``[]``, a string, ``null``), dimensions
+    that aren't a list of objects, and a Risk score that isn't a whole number: each would
+    otherwise crash the post before any status is set.
+    """
     if not path or not path.is_file():
         return None, {}
     try:
         card = json.loads(path.read_text(encoding="utf-8"))
-        gate = str(card["gate"])
-    except (ValueError, KeyError):
+    except (OSError, ValueError):
         return None, {}
+    if not _well_formed(card):
+        return None, {}
+    gate = str(card["gate"])
     return (gate if gate in ("pass", "review", "block") else None), card
+
+
+def _well_formed(card: Any) -> bool:
+    """A JSON object with a gate, a list of dimension objects, and a numeric (or no) Risk."""
+    if not isinstance(card, dict) or "gate" not in card:
+        return False
+    dimensions = card.get("dimensions", [])
+    if not isinstance(dimensions, list) or not all(isinstance(d, dict) for d in dimensions):
+        return False
+    risk = next((d.get("score") for d in dimensions if d.get("id") == "risk"), None)
+    return risk is None or (isinstance(risk, int) and not isinstance(risk, bool))
 
 
 def risk_of(card: dict[str, Any]) -> int | None:
