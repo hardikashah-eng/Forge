@@ -247,12 +247,19 @@ def _show(args: argparse.Namespace) -> int:
         print(f"| {e.seq} | {e.date} | {e.kind} | {e.by} | {e.decision.status} | {evidence} | "
               f"{e.decision.reason} |")  # fmt: skip
     if track:
-        gates = {
-            g: sum(1 for t in track if t.get("gate") == g) for g in ("pass", "review", "block")
-        }
-        print(f"\nTrack record: {len(track)} merged PR(s): " + ", ".join(
-            f"{v} {k}" for k, v in gates.items()))  # fmt: skip
+        print(f"\nTrack record: {len(track)} merged PR(s): {_gate_counts(track)}")
     return 0
+
+
+def _gate_counts(track: list[Any]) -> str:
+    """Gate counts like "1 pass, 0 review, 1 block", plus the lines that recorded none of
+    them (written from a file that wasn't a scorecard), so they add up to the merged PRs."""
+    gates = [t.get("gate") if isinstance(t, dict) else None for t in track]
+    counts = {g: gates.count(g) for g in ("pass", "review", "block")}
+    parts = [f"{v} {k}" for k, v in counts.items()]
+    if other := len(gates) - sum(counts.values()):
+        parts.append(f"{other} with no gate recorded")
+    return ", ".join(parts)
 
 
 def compare_markdown(root: Path, names: list[str]) -> str:
