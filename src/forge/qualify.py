@@ -275,11 +275,42 @@ def _judge_check(case: Case, suite: Suite, repo: Path, head: str, judge: Path,
     judge.mkdir(parents=True)
     _write_tree(repo, head, judge)
     for hidden in case.hidden:
-        target = judge / hidden.target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(suite.resolve(hidden.source), target)
+        _place_hidden(judge, hidden.target, suite.resolve(hidden.source))
     sandbox.own(judge)
     return sandbox.run(case.check or "false", judge, home, log=log)
+
+
+def _place_hidden(judge: Path, relative: str, source: Path) -> None:
+    """Copy one hidden file to ``relative`` inside ``judge``, never writing outside it.
+
+    The judged tree is the agent's commit, so the file's path, or a folder on the way,
+    may be a symlink the agent committed. Following one sent Forge's own write (not the
+    sandboxed agent's) wherever it pointed, and left the hidden file there to be read.
+    A folder link that stays inside the tree is followed, as a checkout would; any other
+    link or a file in the way becomes a real folder. Whatever the agent left at the
+    file's own path is replaced, so the hidden file always wins there.
+    """
+    parts = [p for p in relative.split("/") if p not in ("", ".")]
+    if relative.startswith("/") or ".." in parts or not parts:
+        raise RuntimeError(f"hidden file target {relative!r} is not a path inside the tree")
+    root = judge.resolve()
+    here = root
+    for part in parts[:-1]:
+        step = here / part
+        real = Path(os.path.realpath(step))
+        if step.is_symlink() and real.is_relative_to(root) and real.is_dir():
+            here = real
+            continue
+        if step.is_symlink() or (step.exists() and not step.is_dir()):
+            step.unlink()
+        step.mkdir(exist_ok=True)
+        here = step
+    target = here / parts[-1]
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    elif target.is_symlink() or target.exists():
+        target.unlink()
+    shutil.copy2(source, target)
 
 
 def run_case(
