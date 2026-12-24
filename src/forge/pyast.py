@@ -53,12 +53,34 @@ def _params(node: FunctionNode, is_method: bool) -> tuple[tuple[str, ...], tuple
     return tuple(positional + kwonly), tuple(required)
 
 
+def _blocks(node: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement blocks of a compound statement that isn't a ``def`` or ``class``.
+
+    ``if``, ``try``, ``with``, loops and ``match`` don't open a scope, so a function defined
+    in one at module or class level (``try: import x`` / ``except ImportError: def f``,
+    ``if TYPE_CHECKING:``, ``if sys.version_info >= ...:``) belongs to that module or class.
+    """
+    if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [node.body]
+    if isinstance(node, (ast.Try, ast.TryStar)):
+        return [node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody]
+    if isinstance(node, ast.Match):
+        return [case.body for case in node.cases]
+    return []
+
+
 def functions(tree: ast.Module) -> list[FunctionInfo]:
-    """Module-level functions and methods of module-level classes (nested ones included)."""
+    """Module-level functions and methods of module-level classes (nested ones included),
+    also those defined inside a module- or class-level ``if``, ``try``, ``with``, loop or
+    ``match``, in source order."""
     found: list[FunctionInfo] = []
 
     def visit(body: list[ast.stmt], prefix: str, in_class: bool) -> None:
         for node in body:
+            for block in _blocks(node):
+                visit(block, prefix, in_class)
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}.", True)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
