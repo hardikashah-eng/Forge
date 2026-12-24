@@ -20,23 +20,23 @@ their PRs no L4 ("broke main") label, and validation counted them as clean.
 
 ## Fix
 
-After ten full pages, `fetch_github` continues in windows: it asks for runs with
-`created=<=T`, where `T` is the oldest `created_at` read so far, and pages that window the same
-way. `<=` keeps runs created in the same second as `T`. Runs seen twice are dropped by run `id`.
-A full window that doesn't move `T` (more than 1,000 runs in one second) ends the read instead
-of looping.
+When the first listing stops at exactly 1,000 runs, a new private helper, `_older_runs`, goes
+on in windows: it asks for runs with `created=<=T`, where `T` is the oldest `created_at` read
+so far, and pages that window up to ten pages. `<=` keeps runs created in the same second as
+`T`. Runs seen twice are dropped by run `id`. A full window that doesn't move `T` (more than
+1,000 runs in one second) ends the read instead of looping.
 
-`--pages` still caps the number of requests. Up to ten pages, the requests are the same as
-before.
+`--pages` still caps the number of requests, counting the empty 11th page. A history of under
+1,000 runs sends exactly the same requests as before.
 
-The loop in `fetch_github` that builds the first ten URLs is unchanged; the windows are a new
-private helper, `_older_runs`. That keeps this change clear of open PR #147, which rewrites those
-URL lines to use `urlencode`.
+The paging loop in `fetch_github` is unchanged except for its `return` line. That keeps this
+change clear of open PR #147, which rewrites the loop's URL lines to use `urlencode`.
 
 ## Trade-offs
 
-- A page of the next window repeats the run(s) at `T`, so a window can return fewer than 100
-  new runs per page. `--pages 30` reads up to 3,000 runs less a few repeats.
+- Each capped read spends one request on the empty 11th page, and each window's first page
+  repeats the run(s) at `T`. `--pages 30` reads up to 2,900 runs, less a few repeats. Skipping
+  the empty page would mean editing the loop that PR #147 edits.
 - The cap's size (10 pages of 100) is a constant. If GitHub changes it, reads past the old cap
   still work, only with more windows than needed.
 - When `--pages` runs out while more history exists, the read still stops without saying so.

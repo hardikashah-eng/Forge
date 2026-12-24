@@ -85,7 +85,7 @@ def test_page_budget_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install(monkeypatch, _runs(5000))
     got = ci_history.fetch_github("t", "o/r", pages=12)
     assert len(fake.urls) == 12
-    assert len(got) == 1199  # the 11th page starts on the 1,000th run again
+    assert len(got) == 1099  # page 11 is the empty one; page 12 repeats the 1,000th run
 
 
 def test_short_history_sends_the_same_requests(monkeypatch: pytest.MonkeyPatch) -> None:
