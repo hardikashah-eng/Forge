@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -58,7 +59,7 @@ def run(args: argparse.Namespace) -> int | None:
     """Run ``forge replay``; None for other commands."""
     if args.command != "replay":
         return None
-    name = args.name or args.repo.rstrip("/").removesuffix(".git").split("/")[-1]
+    name = args.name or repo_name(args.repo)
     per = args.controls_per_positive or None
     with tempfile.TemporaryDirectory(prefix="forge-replay-") as tmp:
         repo = _checkout(args.repo, Path(tmp))
@@ -84,3 +85,15 @@ def run(args: argparse.Namespace) -> int | None:
           f"rate {backtest._pct(m.catch_rate)} at review load {backtest._pct(m.review_load)}; "
           f"report at {path}")  # fmt: skip
     return 0
+
+
+def repo_name(repo: str) -> str:
+    """The name ``forge replay`` records when there's no ``--name``: a local clone's own
+    directory name (so ``.``, ``..`` and ``<clone>/.git`` name the clone, not the path), else
+    the URL's last path part; either without a ``.git`` suffix."""
+    if Path(repo).is_dir():
+        path = Path(os.path.abspath(repo))  # not resolve(): a symlinked clone keeps its name
+        if path.name == ".git":
+            path = path.parent
+        return path.name.removesuffix(".git") or str(path)
+    return repo.rstrip("/").removesuffix(".git").split("/")[-1]
