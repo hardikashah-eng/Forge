@@ -43,7 +43,7 @@ Adopted settings land in the standards fields Forge already uses: `checks.lint.l
 
 ## How the ignores apply
 
-- **Python:** ruff codes are prefixes, as ruff reads them (`E5` covers `E501`). Per-file ignores are passed to ruff with ruff's own glob meaning.
+- **Python:** ruff codes are prefixes, as ruff reads them (`E5` covers `E501`). A prefix stops at the linter's name: `E` doesn't cover eradicate's `ERA001`, `A` doesn't cover `ASYNC230`, and `PL` covers pylint's `PLR0913`. Ruff's syntax errors are never dropped, `ALL` included. Per-file ignores are passed to ruff with ruff's own glob meaning.
 - **Every language:** after the linter runs, Compliance drops `lint` findings whose code `checks.lint.ignore` (or, outside Python, `per_file_ignores` with Forge's globs) lists. Other tools' codes are exact names or globs (`modernize-*`).
 - **Never dropped:** type errors, formatting, test-integrity findings, and any code an active standards rule names.
 
