@@ -101,7 +101,8 @@ def test_review_waits_for_an_approval_after_the_push(
     api = _Api([])
     assert _run(tmp_path, monkeypatch, "review", api) == 0
     assert _status(api)["state"] == "INPROGRESS"
-    approved = {"author": {"account_id": "dev"}, "participants": [
+    approved = {"author": {"account_id": "dev"}, "source": {"commit": {"hash": "abc1234"}},
+                "participants": [
         {"user": {"account_id": "a", "nickname": "ann"}, "approved": True,
          "participated_on": "2026-12-18T10:00:00+00:00"}]}  # fmt: skip
     api = _Api([], approved)
