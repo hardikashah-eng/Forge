@@ -1,6 +1,6 @@
 # Read-only candidate smoke (PR or manual). Not the PR enforcement workflow and not a release job.
 name: Marketplace consumer smoke
-on:
+"on":
   workflow_dispatch:
   pull_request:
     paths:
@@ -61,34 +61,17 @@ jobs:
               (source / "standards/python.yaml").read_bytes()
           ).hexdigest()
           PY
-      - uses: ./forge-source
-        id: blocked
-        continue-on-error: true
-        with:
-          base: fixture-base
-          head: fixture-static-fail
-          comment: "false"
-          fail-on: review
-      - uses: ./forge-source
-        id: invalid
-        continue-on-error: true
-        with:
-          base: fixture-base
-          head: unknown-consumer-revision
-          comment: "false"
-      - name: Assert original outcomes
+      - name: Verify accepted action and real negative-case subprocesses
         env:
           PASS_GATE: ${{ steps.accepted.outputs.gate }}
-          BLOCK_OUTCOME: ${{ steps.blocked.outcome }}
-          BLOCK_GATE: ${{ steps.blocked.outputs.gate }}
-          INVALID_OUTCOME: ${{ steps.invalid.outcome }}
-          INVALID_GATE: ${{ steps.invalid.outputs.gate }}
         run: |
           test "$PASS_GATE" = pass
-          test "$BLOCK_OUTCOME" = failure
-          test "$BLOCK_GATE" = block || test "$BLOCK_GATE" = review
-          test "$INVALID_OUTCOME" = failure
-          test -z "$INVALID_GATE"
+          command -v bash forge
+          python -m pip install pytest
+          cd forge-source
+          # These tests execute the actual action script, asserting its failure codes,
+          # useful summary and gate outputs. The enclosing test must itself pass.
+          python -m pytest -q tests/test_marketplace_consumer.py
   trusted-test-fixture:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
