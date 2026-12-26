@@ -12,7 +12,9 @@ status. The composite does not independently perform that deployment.
 1. Choose an immutable candidate commit; build a wheel from that checkout and
    install it in a clean environment. Verify the package version and included
    standards/spec files. Pin the consumer action to that same commit.
-2. Run the read-only consumer smoke workflow on the candidate. The consumer is a
+2. The read-only consumer smoke runs on same-repo pull requests changing its
+   inputs, checking out the exact PR head, and can also run manually after the
+   workflow reaches main. Run it on the candidate. The consumer is a
    standalone toy Python repository, not the Forge source checkout. Inspect both
    outcomes and retained summaries: a clean change, a known blocked change,
    and a missing-revision error that produces no verdict and fails nonzero.

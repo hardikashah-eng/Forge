@@ -1,18 +1,30 @@
-# Explicit, read-only smoke. Not the PR enforcement workflow and not a release job.
+# Read-only candidate smoke (PR or manual). Not the PR enforcement workflow and not a release job.
 name: Marketplace consumer smoke
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/marketplace-consumer.yml"
+      - "action.yml"
+      - "examples/marketplace-consumer/**"
+      - "pyproject.toml"
+      - "src/forge/**"
+      - "standards/**"
+      - "spec/**"
 permissions:
   contents: read
+env:
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
   consumer:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           path: forge-source
           persist-credentials: false
-          ref: ${{ github.sha }
+          ref: ${{ env.CANDIDATE_SHA }}
       - name: Create standalone consumer
         run: |
           bash forge-source/examples/marketplace-consumer/make-fixture.sh
@@ -36,7 +48,7 @@ jobs:
           source = Path("forge-source")
           assert subprocess.check_output(
               ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-          ).strip() == os.environ["GITHUB_SHA"]
+          ).strip() == os.environ["CANDIDATE_SHA"]
           metadata = tomllib.loads((source / "pyproject.toml").read_text())
           card = json.loads(Path("forge-verdict.json").read_text())
           assert card["forge_version"] == __version__ == version("forge-pr") == metadata["project"]["version"]
@@ -66,11 +78,11 @@ jobs:
           comment: "false"
       - name: Assert original outcomes
         env:
-          PASS_GATE: ${{ steps.accepted.outputs.gate }
-          BLOCK_OUTCOME: ${{ steps.blocked.outcome }
-          BLOCK_GATE: ${{ steps.blocked.outputs.gate }
-          INVALID_OUTCOME: ${{ steps.invalid.outcome }
-          INVALID_GATE: ${{ steps.invalid.outputs.gate }
+          PASS_GATE: ${{ steps.accepted.outputs.gate }}
+          BLOCK_OUTCOME: ${{ steps.blocked.outcome }}
+          BLOCK_GATE: ${{ steps.blocked.outputs.gate }}
+          INVALID_OUTCOME: ${{ steps.invalid.outcome }}
+          INVALID_GATE: ${{ steps.invalid.outputs.gate }}
         run: |
           test "$PASS_GATE" = pass
           test "$BLOCK_OUTCOME" = failure
@@ -78,17 +90,20 @@ jobs:
           test "$INVALID_OUTCOME" = failure
           test -z "$INVALID_GATE"
   trusted-test-fixture:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.sha }
+          ref: ${{ env.CANDIDATE_SHA }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install pinned candidate and pytest
-        run: python -m pip install . pytest
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          python -m pip install . pytest
       - name: Real isolated test evidence
         run: |
           sudo useradd --create-home --shell /bin/bash forge-sandbox

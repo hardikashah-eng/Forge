@@ -77,3 +77,20 @@ def test_real_composite_passes_clean_change_and_blocks_defect(tmp_path: Path) ->
     code, _, summary, outputs = _run(repo, base, bad)
     assert code != 0 and "gate=block" in outputs
     assert "without a verdict" not in summary
+
+
+def test_workflow_can_prove_candidate_before_merge() -> None:
+    import yaml
+
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/marketplace-consumer.yml"
+    # BaseLoader preserves GitHub's unquoted 'on' instead of treating it as YAML 1.1 boolean.
+    config = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)  # noqa: S506
+    assert "pull_request" in config["on"] and "workflow_dispatch" in config["on"]
+    assert config["permissions"] == {"contents": "read"}
+    assert config["env"]["CANDIDATE_SHA"] == (
+        "${{ github.event.pull_request.head.sha || github.sha }}"
+    )
+    for job in config["jobs"].values():
+        checkout = job["steps"][0]
+        assert checkout["with"]["ref"] == "${{ env.CANDIDATE_SHA }}"
+        assert checkout["with"]["persist-credentials"] == "false"
