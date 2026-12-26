@@ -1,0 +1,121 @@
+# Explicit, read-only smoke. Not the PR enforcement workflow and not a release job.
+name: Marketplace consumer smoke
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  consumer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: forge-source
+          persist-credentials: false
+          ref: ${{ github.sha }
+      - name: Create standalone consumer
+        run: |
+          bash forge-source/examples/marketplace-consumer/make-fixture.sh
+          git rev-parse fixture-base
+          git rev-parse fixture-pass
+      - uses: ./forge-source
+        id: accepted
+        with:
+          base: fixture-base
+          head: fixture-pass
+          comment: "false"
+      - name: Verify installed version and standards against action revision
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, subprocess, tomllib
+          from importlib.metadata import version
+          from importlib.resources import files
+          from pathlib import Path
+          from forge import __version__
+
+          source = Path("forge-source")
+          assert subprocess.check_output(
+              ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+          ).strip() == os.environ["GITHUB_SHA"]
+          metadata = tomllib.loads((source / "pyproject.toml").read_text())
+          card = json.loads(Path("forge-verdict.json").read_text())
+          assert card["forge_version"] == __version__ == version("forge-pr") == metadata["project"]["version"]
+          for directory, packaged in (("standards", "_standards"), ("spec", "_spec")):
+              for path in (source / directory).rglob("*"):
+                  if path.is_file():
+                      rel = path.relative_to(source / directory)
+                      assert files("forge").joinpath(packaged, *rel.parts).read_bytes() == path.read_bytes(), rel
+          assert card["standards_sources"]["forge:python"] == hashlib.sha256(
+              (source / "standards/python.yaml").read_bytes()
+          ).hexdigest()
+          PY
+      - uses: ./forge-source
+        id: blocked
+        continue-on-error: true
+        with:
+          base: fixture-base
+          head: fixture-static-fail
+          comment: "false"
+          fail-on: review
+      - uses: ./forge-source
+        id: invalid
+        continue-on-error: true
+        with:
+          base: fixture-base
+          head: unknown-consumer-revision
+          comment: "false"
+      - name: Assert original outcomes
+        env:
+          PASS_GATE: ${{ steps.accepted.outputs.gate }
+          BLOCK_OUTCOME: ${{ steps.blocked.outcome }
+          BLOCK_GATE: ${{ steps.blocked.outputs.gate }
+          INVALID_OUTCOME: ${{ steps.invalid.outcome }
+          INVALID_GATE: ${{ steps.invalid.outputs.gate }
+        run: |
+          test "$PASS_GATE" = pass
+          test "$BLOCK_OUTCOME" = failure
+          test "$BLOCK_GATE" = block || test "$BLOCK_GATE" = review
+          test "$INVALID_OUTCOME" = failure
+          test -z "$INVALID_GATE"
+  trusted-test-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned candidate and pytest
+        run: python -m pip install . pytest
+      - name: Real isolated test evidence
+        run: |
+          sudo useradd --create-home --shell /bin/bash forge-sandbox
+          chmod o+x "$HOME"
+          toy=$(mktemp -d)
+          cd "$toy"
+          bash "$GITHUB_WORKSPACE/examples/marketplace-consumer/make-fixture.sh"
+          # Policy is independent of the judged heads; require real isolation and evidence.
+          git checkout -q fixture-base
+          mkdir -p .forge/standards
+          printf 'version: 1\ngate:\n  require_test_evidence: true\n  on_missing_test_evidence: block\n  on_untrusted_test_evidence: block\n' > .forge/policy.yaml
+          printf 'tests:\n  setup: []\n  run: "python -m pytest -p no:cacheprovider -q --junitxml={report}/junit.xml"\n' > .forge/standards/python.yaml
+          git add .forge
+          git commit -qm trusted-policy
+          git tag fixture-policy
+          for head in fixture-pass fixture-test-fail; do
+            forge tests run --repo "$toy" --base fixture-base --head "$head" \
+              --policy-ref fixture-policy --allow-exec --sandbox-user forge-sandbox \
+              --network isolated --setup-network none --network-fallback refuse \
+              --out "$toy/$head.json" --timeout 120
+            forge check --repo "$toy" --base fixture-base --head "$head" \
+              --policy-ref fixture-policy --test-evidence "$toy/$head.json" \
+              --fail-on never --json > "$toy/$head-verdict.json"
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          assert json.loads(Path("fixture-pass-verdict.json").read_text())["gate"] == "pass"
+          assert json.loads(Path("fixture-test-fail-verdict.json").read_text())["gate"] == "block"
+          PY
