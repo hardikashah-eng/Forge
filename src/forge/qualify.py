@@ -338,6 +338,28 @@ def _place_hidden(judge: Path, relative: str, source: Path) -> None:
     shutil.copy2(source, target)
 
 
+def _hidden_check(case: Case, suite: Suite, repo: Path, head: str, place: Path,
+                  judge: Sandbox, log: Path, result: CaseResult) -> None:  # fmt: skip
+    """Judge with the case's hidden check in ``judge``, in a fresh home, never the agent's.
+
+    The agent's home could hold anything it left outside its commit (a ``usercustomize.py``,
+    a pip or git config); the check must not run with it. A sandbox that refuses to run
+    (no way to isolate it) leaves the check unrun, and the case fails.
+    """
+    if judge.refused:
+        result.reasons.append(f"hidden check not run: {judge.refused}")
+        return
+    judge_home = place / "judge-home"
+    judge_home.mkdir()
+    judge.own(judge_home)
+    judge.begin(None)
+    result.check_exit = _judge_check(case, suite, repo, head, place / "judge", judge,
+                                     judge_home, log)  # fmt: skip
+    result.check_sandbox = judge.record()
+    if result.check_exit != 0:
+        result.reasons.append(f"hidden check failed (exit {result.check_exit})")
+
+
 def run_case(
     suite: Suite,
     case: Case,
@@ -412,19 +434,8 @@ def run_case(
     elif not changed:
         reasons.append("made no change")
     else:
-        judge = judge_sandbox or sandbox
-        if judge.refused:
-            reasons.append(f"hidden check not run: {judge.refused}")
-        else:
-            judge_home = place / "judge-home"  # never the agent's: it could plant code there
-            judge_home.mkdir()
-            judge.own(judge_home)
-            judge.begin(None)
-            result.check_exit = _judge_check(case, suite, repo, head, place / "judge", judge,
-                                             judge_home, logs / f"{case.id}.check.log")  # fmt: skip
-            result.check_sandbox = judge.record()
-            if result.check_exit != 0:
-                reasons.append(f"hidden check failed (exit {result.check_exit})")
+        _hidden_check(case, suite, repo, head, place, judge_sandbox or sandbox,
+                      logs / f"{case.id}.check.log", result)  # fmt: skip
         card = scorecard.score(repo, case.base, head)
         result.gate = card.gate
         result.scores = {d.id: d.score for d in card.dimensions}
