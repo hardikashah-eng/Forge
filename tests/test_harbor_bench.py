@@ -218,3 +218,35 @@ def test_live_harbor(tmp_path: Path) -> None:
     assert not any("error" in t for t in r["trials"]), r["trials"]
     assert r["agents"]["oracle"]["Pass@1"] == 1
     assert r["agents"]["nop"]["Pass@1"] == 0
+
+
+def test_settings_do_not_authorize_spend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from forge.bench import settings
+
+    monkeypatch.delenv("FORGE_CODEX_MODEL", raising=False)
+    config = tmp_path / ".forge/benchmark.yaml"
+    config.parent.mkdir()
+    config.write_text("tasks: 3\ntrials: 2\nmodels:\n  codex: openai/demo\n")
+    args = args_for(
+        "agent", "compare", "--repo", str(tmp_path), "--agents", "codex", "--limit", "2"
+    )
+    resolved = settings.configure(args)
+    assert resolved.limit == 2 and resolved.trials == 2
+    assert resolved.agents == "codex=openai/demo" and not resolved.allow_provider
+    config.write_text("allow_provider: true\n")
+    with pytest.raises(ValueError):
+        settings.configure(args)
+
+
+def test_blind_spot(tmp_path: Path) -> None:
+    from forge.bench import dataset
+
+    repo = history(tmp_path)
+    (repo / "infra").mkdir()
+    (repo / "infra/config.yaml").write_text("enabled: true\n")
+    gitutil.run_git(repo, "add", ".")
+    gitutil.run_git(repo, "commit", "-qm", "Config only (#8)")
+    head = gitutil.resolve(repo, "HEAD")
+    mined = dataset.discover(repo, head, 1, lambda cmd, path: int(path.name == "before"))
+    areas = dataset.coverage(repo, head, mined)
+    assert areas["infra"]["task_share"] == 0 and areas["infra"]["history_share"] == 0.5

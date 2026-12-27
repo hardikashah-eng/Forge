@@ -63,3 +63,23 @@ def discover(
     if requested:
         raise ValueError(f"tasks absent from local first-parent history: {sorted(requested)}")
     return result
+
+
+def coverage(repo: Path, head: str, mined: mine.Mined) -> dict[str, dict[str, float]]:
+    """Compare subsystem presence in the requested history with retained cases."""
+    accepted = {case.sha for case in mined.cases}
+    scope = accepted | {item.sha for item in mined.rejected}
+    counts: dict[str, dict[str, float]] = {}
+    for case in mine.candidates(repo, head, mine.DEFAULT_TESTS):
+        if case.sha not in scope:
+            continue
+        paths = case.code + case.tests + gitutil.deleted_files(repo, case.parent, case.sha)
+        areas = {p.split("/")[0] if "/" in p else "(root)" for p in paths}
+        for area in areas or {"(other)"}:
+            entry = counts.setdefault(area, {"history": 0, "tasks": 0})
+            entry["history"] += 1
+            entry["tasks"] += int(case.sha in accepted)
+    for entry in counts.values():
+        entry["history_share"] = entry["history"] / max(1, mined.scanned)
+        entry["task_share"] = entry["tasks"] / max(1, len(accepted))
+    return counts

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -181,3 +182,11 @@ def collect(trial: Path) -> tuple[Path, dict[str, Any]]:
         ):
             raise ValueError("workspace contains a link, special file or Git metadata")
     return workspace, row
+
+
+def duration(row: dict[str, Any]) -> float | None:
+    timing = row.get("agent_execution") or {}
+    if timing.get("started_at") and timing.get("finished_at"):
+        end = datetime.fromisoformat(timing["finished_at"])
+        return (end - datetime.fromisoformat(timing["started_at"])).total_seconds()
+    return None

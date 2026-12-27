@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from forge import gitutil, suite, suite_mine
-from forge.bench import dataset, trials
+from forge.bench import dataset, settings, trials
 from forge.execution import harbor
 
 ERRORS = (ValueError, OSError, subprocess.SubprocessError, KeyError, gitutil.GitError)
@@ -23,8 +24,8 @@ def options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--repo", type=Path)
     p.add_argument("--dataset", type=Path, help="Repo2Bench tasks matching this repository")
     p.add_argument("--out", type=Path, help="New directory, or previous run with --resume")
-    p.add_argument("--limit", type=int, default=20)
-    p.add_argument("--trials", type=int, default=1)
+    p.add_argument("--limit", type=int)
+    p.add_argument("--trials", type=int)
     p.add_argument("--budget", type=float, default=0.0)
     p.add_argument("--provider-cap", type=float, help="Externally enforced USD limit per trial")
     p.add_argument("--allow-provider", action="store_true", help="Permit provider API traffic")
@@ -36,7 +37,7 @@ def add_parsers(sub: Any) -> None:
     verbs = sub.add_parser("bench", help="Prepare and run repository benchmarks").add_subparsers(
         dest="operation", required=True
     )
-    for op in ("plan", "prepare", "import", "run", "rejudge"):
+    for op in ("coverage", "plan", "prepare", "import", "run", "rejudge"):
         p = verbs.add_parser(op)
         options(p)
         if op == "import":
@@ -45,6 +46,8 @@ def add_parsers(sub: Any) -> None:
 
 
 def plan(args: argparse.Namespace, count: int) -> trials.Row:
+    if args.limit is None or args.trials is None:
+        args = settings.configure(args)
     if args.limit < 1 or args.trials < 1 or count < 0:
         raise ValueError("limit and trials must be positive")
     agents = (args.agents or "nop").split(",")
@@ -55,7 +58,9 @@ def plan(args: argparse.Namespace, count: int) -> trials.Row:
         name, _, model = label.partition("=")
         if label in ("oracle", "nop"):
             continue
-        if name not in harbor.PROVIDERS or not model or model.startswith("-"):
+        if name not in harbor.PROVIDERS or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/+-]*", model
+        ):
             raise ValueError("use nop, oracle or codex=MODEL,claude-code=MODEL,gemini-cli=MODEL")
         paid += 1
     cap = args.provider_cap or 0.0
@@ -80,6 +85,7 @@ def save(path: Path, row: trials.Row) -> None:
 
 
 def compare(args: argparse.Namespace) -> trials.Row:
+    args = settings.configure(args)
     repo = (args.repo or Path.cwd()).resolve()
     head = gitutil.resolve(repo, "HEAD")
     op = getattr(args, "operation", "run")
@@ -114,6 +120,10 @@ def compare(args: argparse.Namespace) -> trials.Row:
         save(index, dict(head=head, image=image_id, history=mined.model_dump()))
     result = plan(args, len(mined.cases))
     result.update(out=str(out), scanned=mined.scanned, excluded=len(mined.rejected))
+    result["coverage"] = dataset.coverage(repo, head, mined)
+    save(out / "coverage.json", result["coverage"])
+    if not mined.cases and op == "coverage":
+        return result
     if not mined.cases:
         raise ValueError(f"no eligible tasks, see {index}")
     if not args.resume:
@@ -170,13 +180,24 @@ def compare(args: argparse.Namespace) -> trials.Row:
                         (folder / "started").touch(exist_ok=False)
                         trial = harbor.execute(task, agent, model)
                     workspace, raw = harbor.collect(trial)
+                    if raw.get("agent_info", {}).get("name", agent) != agent:
+                        raise ValueError("Harbor agent mismatch")
                     usage = raw.get("agent_result") or {}
                     row.update(
                         harbor_id=raw["id"],
-                        reported=usage,
-                        seconds=raw.get("duration_sec"),
+                        reported={
+                            k: usage.get(k)
+                            for k in (
+                                "n_input_tokens",
+                                "n_output_tokens",
+                                "n_cache_tokens",
+                                "cost_usd",
+                            )
+                        },
+                        seconds=harbor.duration(raw),
+                        agent_info=raw.get("agent_info"),
                         cost_usd=usage.get("cost_usd") if agent in harbor.PROVIDERS else 0,
-                        isolation="docker/provider-allowlist"
+                        requested_isolation="docker/provider-allowlist"
                         if agent in harbor.PROVIDERS
                         else "docker/no-network",
                     )
@@ -187,6 +208,7 @@ def compare(args: argparse.Namespace) -> trials.Row:
                 rows.append(row)
     result.update(trials.report(rows, result["agents"], [c.sha for c in mined.cases]))
     save(out / "report.json", result)
+    (out / "report.md").write_text(trials.markdown(result))
     return result
 
 

@@ -123,3 +123,31 @@ def report(rows: list[Row], agents: list[str], tasks: list[str]) -> Row:
             means[974],
         ]
     return {"agents": summaries, "trials": rows, "advisory": True}
+
+
+def markdown(result: Row) -> str:
+    lines = [
+        "# Repository benchmark",
+        "",
+        f"{result['available']} eligible tasks of {result['requested']} requested. "
+        f"{result['attempts']} planned attempts. Advisory only.",
+        "",
+        "| Agent | Pass@1 | Mergeable@1 | USD / approved task | Reviews | Incomplete |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for name, m in result["agents"].items():
+        value = m["cost_per_approved"]
+        cost = f"{value:.4f}" if value is not None else "—"
+        lines.append(
+            f"| {name} | {m['Pass@1']:.1%} | {m['Mergeable@1']:.1%} | "
+            f"{cost} | {m['reviews']} | {m['incomplete']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "The oracle receives the reference fix. Nop makes no change. "
+            "Exclude both controls from agent selection.",
+            "See report.json for paired bootstrap intervals, unstable tasks and trial IDs.",
+        ]
+    )
+    return "\n".join(lines) + "\n"
