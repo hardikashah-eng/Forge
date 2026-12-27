@@ -1,0 +1,204 @@
+"""Repository benchmarks. Existing registry comparisons retain their original syntax."""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from forge import gitutil, suite, suite_mine
+from forge.bench import dataset, trials
+from forge.execution import harbor
+
+ERRORS = (ValueError, OSError, subprocess.SubprocessError, KeyError, gitutil.GitError)
+
+
+def options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--agents", help="Comma-separated Harbor agents, optionally agent=model")
+    p.add_argument("--repo", type=Path)
+    p.add_argument("--dataset", type=Path, help="Repo2Bench tasks matching this repository")
+    p.add_argument("--out", type=Path, help="New directory, or previous run with --resume")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--trials", type=int, default=1)
+    p.add_argument("--budget", type=float, default=0.0)
+    p.add_argument("--provider-cap", type=float, help="Externally enforced USD limit per trial")
+    p.add_argument("--allow-provider", action="store_true", help="Permit provider API traffic")
+    p.add_argument("--image", default=harbor.IMAGE, help="Local pytest image with worker UID 10001")
+    p.add_argument("--resume", action="store_true")
+
+
+def add_parsers(sub: Any) -> None:
+    verbs = sub.add_parser("bench", help="Prepare and run repository benchmarks").add_subparsers(
+        dest="operation", required=True
+    )
+    for op in ("plan", "prepare", "import", "run", "rejudge"):
+        p = verbs.add_parser(op)
+        options(p)
+        if op == "import":
+            p.add_argument("--format", choices=["repo2bench"], default="repo2bench")
+            p.add_argument("source", type=Path)
+
+
+def plan(args: argparse.Namespace, count: int) -> trials.Row:
+    if args.limit < 1 or args.trials < 1 or count < 0:
+        raise ValueError("limit and trials must be positive")
+    agents = (args.agents or "nop").split(",")
+    if len(set(agents)) != len(agents):
+        raise ValueError("duplicate agent")
+    paid = 0
+    for label in agents:
+        name, _, model = label.partition("=")
+        if label in ("oracle", "nop"):
+            continue
+        if name not in harbor.PROVIDERS or not model or model.startswith("-"):
+            raise ValueError("use nop, oracle or codex=MODEL,claude-code=MODEL,gemini-cli=MODEL")
+        paid += 1
+    cap = args.provider_cap or 0.0
+    if not all(math.isfinite(v) and v >= 0 for v in (cap, args.budget)) or (paid and not cap):
+        raise ValueError("paid agents need a positive externally enforced --provider-cap")
+    cost = count * args.trials * paid * cap
+    return dict(
+        requested=args.limit,
+        available=count,
+        agents=agents,
+        attempts=count * len(agents) * args.trials,
+        max_usd=cost,
+        budget=args.budget,
+        within_budget=cost <= args.budget,
+    )
+
+
+def save(path: Path, row: trials.Row) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(row, indent=2, allow_nan=False))
+    tmp.replace(path)
+
+
+def compare(args: argparse.Namespace) -> trials.Row:
+    repo = (args.repo or Path.cwd()).resolve()
+    head = gitutil.resolve(repo, "HEAD")
+    op = getattr(args, "operation", "run")
+    source = getattr(args, "source", None) or args.dataset
+    running = op in ("run", "rejudge")
+    if args.resume and not args.out:
+        raise ValueError("resume requires --out")
+    if op == "rejudge" and not args.resume:
+        raise ValueError("rejudge requires --resume and the original options")
+    if op == "run" and not args.agents:
+        raise ValueError("specify --agents (try nop,oracle)")
+    proposal = plan(args, args.limit)
+    for label in proposal["agents"]:
+        agent = label.partition("=")[0]
+        if op == "run" and agent in harbor.PROVIDERS:
+            key = harbor.PROVIDERS[agent][0]
+            if not args.allow_provider or not os.environ.get(key):
+                raise ValueError(f"provider execution requires --allow-provider and {key}")
+    image_id = harbor.preflight(args.image, op == "run")
+    check = partial(harbor.test_tree, image_id)
+    out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="forge-bench-"))
+    if args.out and not args.resume:
+        out.mkdir(mode=0o700, parents=True)
+    index = out / "dataset.json"
+    if args.resume:
+        saved = json.loads(index.read_text())
+        mined = suite_mine.Mined.model_validate(saved["history"])
+        if saved["head"] != head or saved["image"] != image_id:
+            raise ValueError("repository or image changed, start a fresh benchmark")
+    else:
+        mined = dataset.discover(repo, head, args.limit, check, source)
+        save(index, dict(head=head, image=image_id, history=mined.model_dump()))
+    result = plan(args, len(mined.cases))
+    result.update(out=str(out), scanned=mined.scanned, excluded=len(mined.rejected))
+    if not mined.cases:
+        raise ValueError(f"no eligible tasks, see {index}")
+    if not args.resume:
+        directory = suite_mine.write(
+            repo, head, mined, out, "benchmark", 1, suite_mine.DEFAULT_COMMAND
+        )
+        save(
+            out / "lock.json",
+            {
+                "fingerprint": suite.load(directory).fingerprint,
+                "dataset": trials.digest(json.loads(index.read_text())),
+            },
+        )
+    lock = json.loads((out / "lock.json").read_text())
+    if lock["fingerprint"] != suite.load(out / "benchmark.v1").fingerprint or (
+        lock["dataset"] != trials.digest(json.loads(index.read_text()))
+    ):
+        raise ValueError("suite or dataset changed")
+    if not running:
+        return result
+    if not result["within_budget"]:
+        raise ValueError(f"planned cost exceeds budget: {result}")
+    identity = trials.digest([lock, image_id, proposal, args.trials, args.provider_cap])
+    config = out / "run.json"
+    if config.exists() and json.loads(config.read_text())["id"] != identity:
+        raise ValueError("configuration changed, requalification requires a new output")
+    save(config, {"id": identity, "plan": result})
+    rows = []
+    for case in mined.cases:
+        for label in result["agents"]:
+            for repeat in range(1, args.trials + 1):
+                tid = trials.digest([identity, case.sha, label, repeat])
+                folder = out / tid
+                record = folder / "trial.json"
+                if record.exists() and op != "rejudge":
+                    row = json.loads(record.read_text())
+                    if row["trial_id"] != tid:
+                        raise ValueError("trial ID mismatch")
+                    if "error" not in row:
+                        rows.append(row)
+                        continue
+                folder.mkdir(exist_ok=True)
+                row = dict(trial_id=tid, agent=label, task=case.sha, attempt=repeat)
+                agent, _, model = label.partition("=")
+                try:
+                    existing = list((folder / "job").glob("*/result.json"))
+                    if len(existing) == 1:
+                        trial = existing[0].parent
+                    elif op == "rejudge" or (folder / "started").exists():
+                        raise ValueError("unresolved trial, refusing automatic rebilling")
+                    else:
+                        task = folder / "task"
+                        harbor.task(repo, case, task, agent, args.image)
+                        (folder / "started").touch(exist_ok=False)
+                        trial = harbor.execute(task, agent, model)
+                    workspace, raw = harbor.collect(trial)
+                    usage = raw.get("agent_result") or {}
+                    row.update(
+                        harbor_id=raw["id"],
+                        reported=usage,
+                        seconds=raw.get("duration_sec"),
+                        cost_usd=usage.get("cost_usd") if agent in harbor.PROVIDERS else 0,
+                        isolation="docker/provider-allowlist"
+                        if agent in harbor.PROVIDERS
+                        else "docker/no-network",
+                    )
+                    row.update(trials.judge(repo, case, workspace, folder, check))
+                except ERRORS as exc:
+                    row["error"] = str(exc)
+                save(record, row)
+                rows.append(row)
+    result.update(trials.report(rows, result["agents"], [c.sha for c in mined.cases]))
+    save(out / "report.json", result)
+    return result
+
+
+def launch(args: argparse.Namespace) -> int:
+    try:
+        result = compare(args)
+        print(json.dumps(result, indent=2))
+        return int(any("error" in r for r in result.get("trials", [])))
+    except ERRORS as exc:
+        print(f"forge bench: {exc}", file=sys.stderr)
+        return 2
+
+
+def run(args: argparse.Namespace) -> int | None:
+    return launch(args) if args.command == "bench" else None
