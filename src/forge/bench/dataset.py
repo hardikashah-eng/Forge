@@ -1,5 +1,7 @@
 """Rebuild selected Repo2Bench tasks from local history, never from dataset scripts."""
 
+import hashlib
+import json
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +22,48 @@ def selections(dataset: Path) -> dict[str, tuple[str, str]]:
     if not selected:
         raise ValueError("expected a Repo2Bench directory containing */task.toml")
     return selected
+
+
+def prompt_audit(repo: Path, case: mine.Candidate) -> dict[str, str]:
+    """Screen prompt for literal changed code/test lines without retaining those lines."""
+    prompt = " ".join(case.message.split())
+    diff = gitutil.run_git(
+        repo,
+        "diff",
+        "--no-ext-diff",
+        "--unified=0",
+        case.parent,
+        case.sha,
+        "--",
+        *[gitutil.literal_pathspec(path) for path in case.code + case.tests],
+    )
+    for line in diff.splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        snippet = " ".join(line[1:].split())
+        # Exact meaningful fragments only: heuristic, not a proof of no leakage.
+        if len(snippet) >= 8 and len(snippet.split()) >= 2 and snippet in prompt:
+            return {
+                "prompt_sha256": hashlib.sha256(case.message.encode()).hexdigest(),
+                "status": "requires-review",
+            }
+    return {
+        "prompt_sha256": hashlib.sha256(case.message.encode()).hexdigest(),
+        "status": "screened-no-literal-match",
+    }
+
+
+def require_reviewed_prompts(path: Path | None, audits: dict[str, dict[str, str]]) -> None:
+    """Require an explicit reviewed hash for every task before paid execution."""
+    expected = {sha: audit["prompt_sha256"] for sha, audit in audits.items()}
+    if path is None:
+        raise ValueError("provider execution requires --reviewed-prompts with exact prompt hashes")
+    try:
+        supplied = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid reviewed prompt hash file") from exc
+    if supplied != expected:
+        raise ValueError("reviewed prompt hashes do not match the prepared suite")
 
 
 def discover(
@@ -53,6 +97,8 @@ def discover(
             for line in gitutil.run_git(repo, "ls-tree", "-r", ref).splitlines()
         ):
             reason = "links and submodules require a custom suite"
+        elif prompt_audit(repo, case)["status"] == "requires-review":
+            reason = "prompt may reveal reference or hidden test; revise before preparing suite"
         else:
             command = mine.command_for(mine.DEFAULT_COMMAND, case.tests)
             reason = mine.check(repo, case, command, check)

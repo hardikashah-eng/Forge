@@ -250,3 +250,47 @@ def test_blind_spot(tmp_path: Path) -> None:
     mined = dataset.discover(repo, head, 1, lambda cmd, path: int(path.name == "before"))
     areas = dataset.coverage(repo, head, mined)
     assert areas["infra"]["task_share"] == 0 and areas["infra"]["history_share"] == 0.5
+
+
+def test_prompt_audit_rejects_literal_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = history(tmp_path)
+    from forge import suite_mine
+    from forge.bench import dataset
+
+    case = next(suite_mine.candidates(repo, "HEAD", suite_mine.DEFAULT_TESTS))
+    clear = dataset.prompt_audit(repo, case)
+    assert clear["status"] == "screened-no-literal-match"
+    assert len(clear["prompt_sha256"]) == 64
+    case.message = "Implement value = 2 in the example"
+    flagged = dataset.prompt_audit(repo, case)
+    assert flagged["status"] == "requires-review"
+    assert flagged["prompt_sha256"] != clear["prompt_sha256"]
+    assert "value = 2" not in json.dumps(flagged)
+    gitutil.run_git(repo, "commit", "--amend", "-qm", case.message)
+    monkeypatch.setattr(harbor, "preflight", lambda *a: "fixture")
+    monkeypatch.setattr(harbor, "test_tree", check)
+    out = tmp_path / "blocked"
+    args = args_for("bench", "prepare", "--repo", str(repo), "--out", str(out))
+    with pytest.raises(ValueError, match="no eligible tasks"):
+        bench.compare(args)
+    assert not (out / "benchmark.v1").exists()
+    assert "prompt may reveal" in (out / "dataset.json").read_text()
+
+
+def test_review_receipt_binds_exact_prompt_set(tmp_path: Path) -> None:
+    from forge.bench import dataset
+
+    audits = {"task-a": {"prompt_sha256": "a"}, "task-b": {"prompt_sha256": "b"}}
+    review = tmp_path / "reviewed.json"
+    with pytest.raises(ValueError, match="requires --reviewed-prompts"):
+        dataset.require_reviewed_prompts(None, audits)
+    review.write_text(json.dumps({"task-a": "a"}))
+    with pytest.raises(ValueError, match="do not match"):
+        dataset.require_reviewed_prompts(review, audits)
+    review.write_text(json.dumps({"task-a": "a", "task-b": "b"}))
+    dataset.require_reviewed_prompts(review, audits)
+    audits["task-b"]["prompt_sha256"] = "c"
+    with pytest.raises(ValueError, match="do not match"):
+        dataset.require_reviewed_prompts(review, audits)

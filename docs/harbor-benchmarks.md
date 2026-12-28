@@ -70,8 +70,11 @@ models:
 ```
 
 ```sh
+forge bench prepare --repo ../my-project --limit 5 --out /tmp/compare
+# Review the prompts and write /tmp/reviewed-prompts.json before running.
 forge agent compare --repo ../my-project --agents codex,claude-code,gemini-cli \
-  --limit 5 --trials 2 --provider-cap 2 --budget 60 --allow-provider --out /tmp/compare
+  --limit 5 --trials 2 --provider-cap 2 --budget 60 --allow-provider \
+  --reviewed-prompts /tmp/reviewed-prompts.json --resume --out /tmp/compare
 ```
 
 The example reserves 5 × 2 × 3 × $2. The declared per-attempt ceiling must be enforced
@@ -112,3 +115,17 @@ prepare_benchmark, estimate_benchmark_cost, run_benchmark, get_qualification_rep
 and requalify_agent expose discovery, planning and credential-free controls. Paid
 execution remains explicit in the CLI. To run the live CI smoke test locally use
 FORGE_HARBOR_LIVE=1 python -m pytest -q tests/test_harbor_bench.py.
+
+Prompt screening checks literal changed reference-code and test fragments before
+preparation. Rejected candidates are listed without the matching hidden text;
+accepted candidates have a prompt hash and screening status in
+`prompt-audit.json`. This is a heuristic, not human review or proof of no
+leakage. Review prompts against the reference before trusting a comparison;
+rewrite suspected prompts and prepare a fresh suite rather than overriding the
+screen.
+
+Paid provider execution requires an explicitly supplied JSON object mapping every
+retained task commit SHA to its reviewed prompt SHA256, as recorded by prepare.
+Review the exact prompts, then save that mapping separately. The receipt binds the
+reviewed text but does not prove the review quality or authorize provider spending.
+Credential-free nop/oracle controls do not require a review receipt.
