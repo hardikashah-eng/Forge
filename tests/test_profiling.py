@@ -105,3 +105,27 @@ def test_codeowners_globs() -> None:
     owned = [p for p in ["src/auth/x.py", "db/a.sql", "docs/api/a.md", "src/ui/b.py"]
              if globs.match_any(p, patterns)]  # fmt: skip
     assert owned == ["src/auth/x.py", "db/a.sql", "docs/api/a.md"]
+
+
+def test_js_module_suffixes_and_coverage(repo: Path) -> None:
+    names = ["src/sample/alpha.js", "src/sample/beta.mjs", "src/sample/gamma.cjs"]
+    _commit(repo, 301, "add modules", dict.fromkeys(names, "export const value = 1;\n"))
+    _commit(repo, 302, "fix bug", dict.fromkeys(names, "export const value = 2;\n"))
+    _commit(
+        repo,
+        303,
+        "add fixtures",
+        {
+            "src/sample/alpha.test.mjs": "alpha",
+            "src/sample/gamma.spec.cjs": "gamma",
+            "src/generated/copy.mjs": "copy",
+        },
+    )
+    scan = profiling.scan(repo)
+    selected = {f.path: f for f in scan.files}
+    assert all(selected[n].commits == 2 and selected[n].bugfix == 1 for n in names)
+    assert all(n in selected for n in names)
+    assert not any("generated" in n or ".test." in n or ".spec." in n for n in selected)
+    assert scan.eligible_files == len(scan.files) == 7
+    limited = profiling.scan(repo, max_files=1)
+    assert limited.eligible_files == 7 and len(limited.files) == 1

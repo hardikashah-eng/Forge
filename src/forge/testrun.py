@@ -147,6 +147,26 @@ class Evidence(BaseModel):
     policy_revision: str
     runs: list[Run]
     fingerprint: str = ""
+    planned_shards: list[str] | None = None  # legacy receipts omit the plan
+
+    def shard_errors(self) -> list[str]:
+        """Validate paired runner shards before the scorer consumes any results."""
+        if self.planned_shards is None:
+            return []
+        planned = self.planned_shards
+        if not planned or sorted(set(planned)) != planned:
+            return ["invalid trusted shard plan"]
+        expected = {(language, tree) for language in planned for tree in ("base", "head")}
+        actual = [(run.language, run.tree) for run in self.runs]
+        errors = []
+        if len(set(actual)) != len(actual) or set(actual) - expected:
+            errors.append("duplicate or unexpected trusted shard")
+        for language, tree in sorted(expected - set(actual)):
+            errors.append(f"missing trusted shard: {language}/{tree}")
+        for run in self.runs:
+            if not run.ran or run.exit_code == 124:
+                errors.append(f"incomplete trusted shard: {run.language}/{run.tree}")
+        return errors
 
     def seal(self) -> Evidence:
         """Return a copy with the fingerprint of its contents (timings excluded).
@@ -154,6 +174,8 @@ class Evidence(BaseModel):
         The raw report holds timings too, so its hash is recorded but not sealed.
         """
         payload = self.model_dump(mode="json", exclude={"fingerprint"})
+        if self.planned_shards is None:
+            payload.pop("planned_shards", None)  # preserve legacy fingerprints
         for run in payload["runs"]:
             for varies in ("seconds", "report_sha256"):  # not part of the evidence's identity
                 run.pop(varies, None)
@@ -846,7 +868,8 @@ def collect(
             runs.append(head_run)
         if sandbox_user:  # give the scratch space back so it can be removed
             subprocess.run(["sudo", "-n", "chown", "-R", f"{os.getuid()}", tmp], check=False)
-    evidence = Evidence(base=base_sha, head=head_sha, policy_revision=policy_sha, runs=runs)
+    evidence = Evidence(base=base_sha, head=head_sha, policy_revision=policy_sha, runs=runs,
+                        planned_shards=sorted(languages))  # fmt: skip
     return evidence.seal()
 
 

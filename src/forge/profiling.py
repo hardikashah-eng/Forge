@@ -17,13 +17,15 @@ from typing import Any
 
 import yaml
 
-from forge import codeowners, gitpaths, globs
+from forge import codemodel, codeowners, gitpaths, globs
 
 DAY = 86_400
-CODE = (".py", ".go", ".rs", ".ts", ".tsx", ".js", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp",
-        ".java", ".kt", ".swift")  # fmt: skip
+# History profiling also supports languages without a syntax model.
+PROFILE_ONLY = (".java", ".kt", ".swift")
 TEST_PATHS = ["tests/**", "test/**", "**/tests/**", "**/test/**", "**/*_test.go",
               "**/*_test.py", "**/test_*.py", "**/*.test.ts", "**/*.spec.ts", "**/*.test.js",
+              "**/*.test.mjs", "**/*.test.cjs",
+              "**/*.spec.js", "**/*.spec.mjs", "**/*.spec.cjs",
               "**/__tests__/**"]  # fmt: skip
 SKIP_PATHS = ["**/vendor/**", "**/node_modules/**", "**/third_party/**", "**/generated/**",
               "docs/**", "examples/**"]  # fmt: skip
@@ -71,6 +73,7 @@ class Scan:
     window_days: int
     files: list[FileStats]
     areas: list[AreaStats]
+    eligible_files: int = 0
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -155,8 +158,10 @@ def scan(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2,
     now = int(_git(repo, "show", "-s", "--format=%ct", sha).strip())
     listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", sha)
     tree = sorted(p for p in gitpaths.split_paths(listing)
-                  if p.endswith(CODE) and not globs.match_any(p, SKIP_PATHS))  # fmt: skip
-    code = [p for p in tree if not globs.match_any(p, TEST_PATHS)][:max_files]
+                  if (codemodel.language_of(p) is not None or p.endswith(PROFILE_ONLY))
+                  and not globs.match_any(p, SKIP_PATHS))  # fmt: skip
+    eligible = [p for p in tree if not globs.match_any(p, TEST_PATHS)]
+    code = eligible[:max_files]
     tests = [p for p in tree if globs.match_any(p, TEST_PATHS)]
     history = _history(repo, sha, now - window_days * DAY, now - 90 * DAY)
     texts = _texts(repo, sha, code + tests[:max_files])
@@ -172,7 +177,7 @@ def scan(repo: Path, rev: str = "HEAD", window_days: int = 365, depth: int = 2,
     areas: dict[str, AreaStats] = {}
     for f in files:
         areas.setdefault(area_of(f.path, depth), AreaStats(area_of(f.path, depth))).files.append(f)
-    return Scan(sha, window_days, files, [areas[k] for k in sorted(areas)])
+    return Scan(sha, window_days, files, [areas[k] for k in sorted(areas)], len(eligible))
 
 
 # Anchors: the value at which a signal counts in full (a file, over the scan window).
