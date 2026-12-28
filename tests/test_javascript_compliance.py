@@ -14,9 +14,8 @@ import pytest
 from forge import compliance, rulecheck, testrun
 from forge import standards as std_mod
 from forge.compliance import LanguageResult, Verdict
-from forge.findings import Finding
 from forge.runners import RunResult, get_runner
-from forge.runners import javascript as js_runner
+from forge.runners import typescript as js_runner
 from tests.test_compliance import _commit as _commit_msg
 from tests.test_compliance import _repo
 
@@ -121,7 +120,7 @@ def test_javascript_trivial_and_assertion_free_tests(tmp_path: Path) -> None:
 
 
 def test_eslint_config_names_the_standards_rules_and_test_globals() -> None:
-    config = js_runner.eslint_config(_js())
+    config = js_runner.js_eslint_config(_js())
     for code in ("no-eval", "no-implied-eval", "no-new-func", "eqeqeq", "no-var"):
         assert f'"{code}": "error"' in config
     assert "globals.jest" in config and '"**/*.test.js"' in config
@@ -139,11 +138,11 @@ def test_nearest_tsconfig_or_jsconfig_is_the_project(tmp_path: Path) -> None:
     (tmp_path / "web" / "src").mkdir(parents=True)
     (tmp_path / "web" / "jsconfig.json").write_text("{}\n")
     (tmp_path / "tsconfig.json").write_text("{}\n")
-    found = js_runner.project_config(tmp_path, "web/src/a.js")
+    found = js_runner.js_project_config(tmp_path, "web/src/a.js")
     assert found == tmp_path / "web" / "jsconfig.json"
-    assert js_runner.project_config(tmp_path, "b.js") == tmp_path / "tsconfig.json"
+    assert js_runner.js_project_config(tmp_path, "b.js") == tmp_path / "tsconfig.json"
     (tmp_path / "tsconfig.json").unlink()
-    assert js_runner.project_config(tmp_path, "lib/b.js") is None
+    assert js_runner.js_project_config(tmp_path, "lib/b.js") is None
 
 
 def _fake_tsc(monkeypatch: pytest.MonkeyPatch, stdout: str, code: int) -> list[list[str]]:
@@ -164,7 +163,7 @@ def test_checkjs_without_a_config_checks_the_files_themselves(
 ) -> None:
     calls = _fake_tsc(monkeypatch, "", 0)
     result = RunResult()
-    js_runner.JavaScriptRunner()._check_js(  # noqa: SLF001
+    js_runner.JavaScriptRunner().typecheck(
         tmp_path / "bin", None, tmp_path, tmp_path, ["src/a.js"], result, tmp_path
     )
     (args,) = calls
@@ -177,7 +176,7 @@ def test_checkjs_with_a_config_uses_the_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _fake_tsc(monkeypatch, "", 0)
-    js_runner.JavaScriptRunner()._check_js(  # noqa: SLF001
+    js_runner.JavaScriptRunner().typecheck(
         tmp_path / "bin", tmp_path / "jsconfig.json", tmp_path, tmp_path, ["a.js"], RunResult(),
         tmp_path,
     )  # fmt: skip
@@ -194,7 +193,7 @@ def test_type_errors_in_typescript_files_are_left_to_the_typescript_runner(
     )
     _fake_tsc(monkeypatch, out, 2)
     result = RunResult()
-    js_runner.JavaScriptRunner()._check_js(  # noqa: SLF001
+    js_runner.JavaScriptRunner().typecheck(
         tmp_path / "bin", tmp_path / "tsconfig.json", tmp_path, tmp_path, ["src/a.js"], result,
         tmp_path,
     )  # fmt: skip
@@ -206,7 +205,7 @@ def test_checkjs_that_did_not_type_check_could_not_run(
 ) -> None:
     _fake_tsc(monkeypatch, "error TS5023: Unknown compiler option 'x'.\n", 1)
     result = RunResult()
-    js_runner.JavaScriptRunner()._check_js(  # noqa: SLF001
+    js_runner.JavaScriptRunner().typecheck(
         tmp_path / "bin", None, tmp_path, tmp_path, ["a.js"], result, tmp_path
     )
     assert "typecheck" in result.checks_failed_to_run
@@ -222,14 +221,29 @@ def test_type_errors_are_hygiene_and_eslint_proofs_are_defects() -> None:
     assert tiers.classify("dependency-missing", "hygiene") == "evidence"
 
 
-def test_a_finding_is_typescript_only_by_its_suffix() -> None:
-    def finding(path: str) -> Finding:
-        return Finding(
-            kind="type", tool="tsc", code="TS1", path=path, line=1, message="m", snippet=""
-        )
+def test_mts_diagnostics_are_dropped_and_mjs_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = (
+        "a.mts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+        "a.mjs(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+    )
+    _fake_tsc(monkeypatch, out, 2)
+    result = RunResult()
+    js_runner.JavaScriptRunner().typecheck(
+        tmp_path / "bin", None, tmp_path, tmp_path, ["a.mjs"], result, tmp_path
+    )
+    assert [f.path for f in result.findings] == ["a.mjs"]
 
-    assert js_runner._is_typescript(finding("a.mts"))  # noqa: SLF001
-    assert not js_runner._is_typescript(finding("a.mjs"))  # noqa: SLF001
+
+def test_typescript_keeps_its_own_toolchain_and_config() -> None:
+    """JavaScript's pins live in a separate toolchain directory; TypeScript's are unchanged."""
+    ts, js = js_runner.TypeScriptRunner(), js_runner.JavaScriptRunner()
+    assert "globals" not in {name for name, _, _ in js_runner._TS_PACKAGES}  # noqa: SLF001
+    assert js.reported == ("typescript", "eslint", "globals", "prettier")
+    assert ts.reported == ("typescript", "eslint", "prettier")
+    ts_config = ts.eslint_config(std_mod.load("typescript").standards)
+    assert "recommendedTypeChecked" in ts_config and "globals" not in ts_config
 
 
 # ── end to end, with the pinned Node tools ────────────────────────────────────────
