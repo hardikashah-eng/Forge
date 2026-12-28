@@ -320,7 +320,7 @@ def detect_tool(tree: Path, language: str, standards: Standards) -> str | None:
     """The test runner for a language: from the standards, else from the tree."""
     if standards.tests.tool:
         return standards.tests.tool
-    if language == "typescript":
+    if language in ("typescript", "javascript"):
         package = tree / "package.json"
         text = package.read_text(errors="replace") if package.is_file() else ""
         return "vitest" if '"vitest"' in text else "jest" if '"jest"' in text else None

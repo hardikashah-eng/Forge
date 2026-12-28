@@ -1,0 +1,64 @@
+# Forge default standards for JavaScript. Repos override this in .forge/standards/javascript.yaml.
+language: javascript
+version: 0.1.0
+files: ["**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"]
+
+toolchain:                      # Forge installs exactly these, outside the repo, with --ignore-scripts
+  node: "22"
+  typescript: "5.9.3"
+  eslint: "9.39.1"
+  globals: "17.15.1"
+  prettier: "3.10.3"
+
+checks:
+  typecheck: { tool: tsc }        # tsc --noEmit --allowJs --checkJs (the project's tsconfig or jsconfig)
+  lint:      { tool: eslint }     # Forge's config: @eslint/js recommended + rules below, Node and browser globals
+  format:    { tool: prettier }   # the repo's JSON/YAML Prettier config, else defaults
+  tests:     { cmd: "npm test", required: true }   # needs the test sandbox
+
+tests:                          # where Jest and Vitest look for tests by default
+  paths: ["**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx",
+          "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs",
+          "**/__tests__/**", "test/**", "tests/**"]
+
+# JavaScript declares no types, so tsc --checkJs infers them: a type error is a likely
+# defect, not a proven one, and counts as hygiene. What ESLint proves wrong is a defect.
+tiers:
+  evidence: [dependency-missing]
+  defect: [parse, no-undef, no-const-assign, no-dupe-keys, no-dupe-args, no-dupe-class-members,
+           no-func-assign, no-import-assign, no-unsafe-finally, no-unsafe-negation,
+           no-unsafe-optional-chaining, no-unreachable, use-isnan, valid-typeof]
+  hygiene: [TS, no-, eqeqeq, prefer-]
+
+rules:
+  - id: js.no-eval
+    title: No eval
+    description: Never call eval or new Function.
+    rationale: Runs strings as code; a classic injection path.
+    severity: block
+    check: { banned_calls: [eval], eslint: [no-eval, no-implied-eval, no-new-func] }
+    status: active
+
+  - id: js.eqeqeq
+    title: Strict equality
+    description: "Use === and !== instead of == and !=."
+    rationale: "== converts types first, so '0' == 0 and null == undefined are true."
+    severity: warning
+    check: { eslint: [eqeqeq] }
+    status: active
+
+  - id: js.no-var
+    title: No var
+    description: Declare with const or let.
+    rationale: var is function-scoped and hoisted, so a name can be used before it's set.
+    severity: warning
+    check: { eslint: [no-var] }
+    status: active
+
+  - id: js.no-unused-vars
+    title: No unused variables
+    description: Remove variables, parameters and imports that are never read.
+    rationale: Dead names hide typos and mislead the next reader.
+    severity: warning
+    check: { eslint: [no-unused-vars] }
+    status: active

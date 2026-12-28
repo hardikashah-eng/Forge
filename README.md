@@ -50,7 +50,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 2a. JavaScript
 
-🟡 The code model reads `.js`, `.mjs`, `.cjs` and `.jsx` as TypeScript's untyped subset (JSX parses in any of them), so every quality dimension scores a JavaScript change as it scores TypeScript, by the same specs; JavaScript and TypeScript share names and one import graph; Jest and Vitest test files count as tests, and minified and bundled files are never scored ([docs/javascript.md](docs/javascript.md)). ⬜ Compliance for JavaScript (pinned ESLint, Prettier and `tsc --checkJs`), CommonJS exports as public API, and JavaScript in outcome labels.
+🟡 The code model reads `.js`, `.mjs`, `.cjs` and `.jsx` as TypeScript's untyped subset (JSX parses in any of them), so every quality dimension scores a JavaScript change as it scores TypeScript, by the same specs; JavaScript and TypeScript share names and one import graph; Jest and Vitest test files count as tests, and minified and bundled files are never scored ([docs/javascript.md](docs/javascript.md)). Compliance checks JavaScript with pinned `tsc --checkJs`, ESLint and Prettier under reviewed `standards/javascript.yaml`: `eval` blocks, inferred type errors are hygiene, what ESLint proves wrong is a defect, and test integrity covers JavaScript tests ([docs/javascript-compliance.md](docs/javascript-compliance.md)). ⬜ CommonJS exports as public API, and JavaScript in outcome labels.
 
 #### 3. Risk profiling
 

@@ -23,6 +23,7 @@ RUNNER_KEYS: dict[str, set[str]] = {
     "go": {"go_vet"},
     "rust": {"clippy", "rustc"},
     "typescript": {"eslint", "tsc"},
+    "javascript": {"eslint", "tsc"},
     "cpp": {"clang_tidy", "compiler_flags"},
 }
 
