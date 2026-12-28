@@ -59,7 +59,7 @@ aggregate: min                   # across a multi-repo change set: min | max | s
 
 - **`weighted`**: signals are normalized between `good` and `bad` anchors and weighted, exactly as in [scoring.md](scoring.md).
 - **`penalty`**: start at 100 and subtract points for each finding, as Compliance does in [compliance.md](compliance.md). This suits rule-based regulations: one finding is one violation.
-  A signal costs its `points` (default 10) per violation. For `pattern` a violation is a matching line, for `file_present` a required file the PR didn't change, and for `requirement_ids` a changed unit with no requirement ID; a count (`diff_stats`, `history`, `profile_criticality`) costs `points` per unit counted. Each signal shows the points it cost.
+  A signal costs its `points` (default 10) per violation. For `pattern` a violation is a matching line, for `file_present` a required file the PR didn't change, and for `requirement_ids` a changed unit with no requirement ID; a count (`call_graph`, `diff_stats`, `history`, `profile_criticality`) costs `points` per unit counted. Each signal shows the points it cost.
 
 Both are deterministic, and both use the same fixed-point arithmetic and single rounding step as the built-ins.
 
@@ -77,7 +77,7 @@ A signal names a **collector**, a deterministic function that measures one thing
 | `requirement_ids` | Share of changed units linked to requirement IDs matching `pattern`, in commit messages (`commits`) or the unit's added lines (`code_comments`) | ✅ (not `pr_description`) |
 | `file_present` | 1 when the PR also changes a file matching `require_changed` (or nothing required it) | ✅ |
 | `pattern` | One finding per added line matching `pattern` (`points` each, for `penalty` scoring) | ✅ |
-| `call_graph` | Callers, dependents and new module edges | ⬜ |
+| `call_graph` | From the resolved Python call graph: the most direct caller files (`metric: callers`), the widest reach through any chain of calls (`reach`, the default), the most units called (`calls`), or new module dependencies (`new_edges`, one finding each) ([call-graph.md](call-graph.md)) | ✅ (Python) |
 | `coverage` | Coverage of changed lines, from the recorded CI report | ⬜ |
 | `test_results` | New failures, flaky tests and tests touched, from recorded CI results | ⬜ |
 | `rule_pack` | Findings from a standards rule pack (clang-tidy, ruff, ast-grep, …) | ⬜ |

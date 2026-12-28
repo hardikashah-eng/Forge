@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from forge import gitdiff, gitutil, globs
 from forge import policy as policy_mod
@@ -45,6 +46,8 @@ class Context:
     allow_exec: bool = False  # may run code from the trees (sandbox jobs only)
     test_evidence: Evidence | None = None  # from `forge tests run`, if the gate supplied it
     _hunks: dict[str, tuple[set[int], set[int]]] = field(default_factory=dict)
+    # per-run caches for helpers that measure a whole tree once (forge.callgraph)
+    cache: dict[str, Any] = field(default_factory=dict)
 
     def language_of(self, path: str) -> str | None:
         for language in sorted(self.standards):

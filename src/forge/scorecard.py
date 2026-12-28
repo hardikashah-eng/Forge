@@ -11,7 +11,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from forge import __version__, codemodel, custom_dimensions, demotion
+from forge import __version__, callgraph, codemodel, custom_dimensions, demotion
 from forge import spec as spec_mod
 from forge.context import Context, open_context
 from forge.dimensions import DimensionResult, registry, worst
@@ -27,6 +27,8 @@ class Scorecard(BaseModel):
     gate: GateLevel
     dimensions: list[DimensionResult]
     fingerprint: str
+    # Shown for reviewers; not scored, not gating, not in the fingerprint (docs/call-graph.md)
+    blast_radius: callgraph.BlastRadius | None = None
 
     def dimension(self, dimension_id: str) -> DimensionResult | None:
         return next((d for d in self.dimensions if d.id == dimension_id), None)
@@ -106,7 +108,17 @@ def score_in(ctx: Context, only: list[str] | None = None) -> Scorecard:
         gate=gate,
         dimensions=results,
         fingerprint=fingerprint,
+        blast_radius=_blast_radius(ctx),
     )
+
+
+def _blast_radius(ctx: Context) -> callgraph.BlastRadius:
+    """Measured after the fingerprint and the gate, so it can't change either. A tree it
+    can't read is reported in the note, never as a failed check."""
+    try:
+        return callgraph.blast_radius(ctx)
+    except (OSError, RecursionError, MemoryError) as exc:
+        return callgraph.BlastRadius(note=f"not measured: {type(exc).__name__}")
 
 
 def _unknown_only(ctx: Context, only: list[str] | None) -> list[DimensionResult]:

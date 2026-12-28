@@ -21,7 +21,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from forge import gitutil, globs
+from forge import gitutil, globs, pyast
 from forge.context import Context
 from forge.dimensions import (
     DimensionResult,
@@ -245,7 +245,36 @@ def _pattern(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured
     return Measured(value=float(len(findings)), findings=findings, violations=len(findings))
 
 
+def _call_graph(ctx: Context, units: list[str], params: dict[str, Any]) -> Measured:
+    """From the resolved Python call graph (forge.callgraph), over the units' touched
+    functions: the most ``callers`` (other files using one directly), the widest ``reach``
+    (other files reaching one through any chain), the most ``calls`` (fan-out), or the
+    number of ``new_edges`` (module dependencies the change adds)."""
+    from forge import callgraph
+
+    metric = str(params.get("metric", "reach"))
+    changes = callgraph.python_changes(ctx, units)
+    skipped = len([p for p in units if p not in changes and ctx.language_of(p)])
+    note = f"{skipped} non-Python code file(s) not graphed" if skipped else ""
+    if not changes:
+        return Measured(value=None if skipped else 0.0, note=note)
+    try:
+        head, base = callgraph._graphs(ctx)
+    except callgraph.TooLarge as exc:
+        return Measured(value=None, note=f"not measured: {exc}")
+    if metric == "new_edges":
+        mine = {pyast.module_name(p) for p in changes}
+        edges = [e for e in callgraph.new_module_edges(head, base) if e.split(" -> ")[0] in mine]
+        found = [Item(signal="call_graph", path=sorted(changes)[0], message=f"new dependency {e}")
+                 for e in edges]  # fmt: skip
+        return Measured(value=float(len(edges)), findings=found, note=note)
+    touched = callgraph.touched(head, base, changes)
+    value = max((float(getattr(t, metric)) for t in touched), default=0.0)
+    return Measured(value=value, note=note)
+
+
 COLLECTORS: dict[str, Collector] = {
+    "call_graph": _call_graph,
     "diff_stats": _diff_stats,
     "file_present": _file_present,
     "history": _history,
@@ -257,7 +286,11 @@ COLLECTORS: dict[str, Collector] = {
 
 # --- collector params ------------------------------------------------------------------
 
-METRICS = {"diff_stats": ("lines", "files"), "history": ("churn", "bugfix", "reverts")}
+METRICS = {
+    "call_graph": ("callers", "reach", "calls", "new_edges"),
+    "diff_stats": ("lines", "files"),
+    "history": ("churn", "bugfix", "reverts"),
+}
 SOURCES = ("commits", "code_comments", "pr_description")
 ParamCheck = Callable[[dict[str, Any]], list[str]]
 
@@ -333,6 +366,7 @@ def _points(params: dict[str, Any]) -> list[str]:
 
 
 PARAM_CHECKS: dict[str, list[ParamCheck]] = {
+    "call_graph": [_one_of("metric", METRICS["call_graph"])],
     "diff_stats": [_one_of("metric", METRICS["diff_stats"])],
     "file_present": [_when_changed, _names("require_changed")],
     "history": [_one_of("metric", METRICS["history"]), _number("days", int)],

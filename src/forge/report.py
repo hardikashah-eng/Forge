@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from forge import sarif
+from forge.callgraph import BlastRadius
 from forge.compliance import LanguageResult, ScoredFinding, Verdict
 from forge.dimensions import DimensionResult
 from forge.scorecard import Scorecard, is_custom
@@ -203,6 +204,8 @@ def scorecard_markdown(card: Scorecard) -> str:
             explain_markdown(d, heading="####"),
             "</details>",
         ]
+    if card.blast_radius is not None:
+        lines += blast_radius_markdown(card.blast_radius)
     lines += [
         "",
         "<sub>Scores depend only on the two revisions, the target branch's policy and the "
@@ -214,6 +217,42 @@ def scorecard_markdown(card: Scorecard) -> str:
         f"fingerprint `{card.fingerprint[:16]}`</sub>",
     ]
     return "\n".join(lines) + "\n"
+
+
+def blast_radius_markdown(b: BlastRadius, limit: int = 15) -> list[str]:
+    """The call-graph context of the change: shown for a reviewer, never scored."""
+    if not b.units and not b.new_edges:
+        return ["", f"<sub>Blast radius (not scored): {_cell(b.note)}.</sub>"] if b.note else []
+    widest = b.widest
+    head = f"{len(b.units)} unit(s) touched"
+    if widest is not None:
+        head += f"; widest reach {widest.reach} file(s), from `{_cell(widest.unit)}`"
+    if b.new_edges:
+        head += (
+            f"; {len(b.new_edges)} new module dependenc{'y' if len(b.new_edges) == 1 else 'ies'}"
+        )
+    lines = ["", f"<details><summary>Blast radius (not scored, not in the fingerprint): {head}"
+             "</summary>", "",
+             "| Unit | Lines | Callers (files) | Reach (files) | Calls | Tests reaching |",
+             "|---|---|---|---|---|---|"]  # fmt: skip
+    ranked = sorted(b.units, key=lambda u: (-u.reach, -u.callers, -u.calls, u.path, u.unit))
+    for u in ranked[:limit]:
+        gone = " (removed)" if u.removed else ""
+        lines.append(f"| `{_cell(u.path)}` `{_cell(u.unit)}`{gone} | {u.lines} | {u.callers} "
+                     f"| {u.reach} | {u.calls} | {u.tests} |")  # fmt: skip
+    if len(ranked) > limit:
+        lines.append(f"| …and {len(ranked) - limit} more | | | | | |")
+    if b.new_edges:
+        lines += ["", "New module dependencies: " + ", ".join(f"`{e}`" for e in b.new_edges)]
+    notes = [b.note] if b.note else []
+    if b.ambiguous_calls:
+        notes.append(f"{b.ambiguous_calls} method call(s) more than one class could answer "
+                     "were left out")  # fmt: skip
+    lines += ["", "<sub>Callers: other files using the unit directly. Reach: other files "
+              "that reach it through any chain of calls or references. Calls: units it uses. "
+              "Python only, resolved statically" + (f"; {'; '.join(notes)}" if notes else "")
+              + ".</sub>", "", "</details>"]  # fmt: skip
+    return lines
 
 
 def advisory_markdown(reports: list[Path], limit: int = 30) -> str:
