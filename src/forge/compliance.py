@@ -378,6 +378,10 @@ def _test_findings(
     language: str, evidence: Evidence, out: LanguageResult, weakened: set[str]
 ) -> list[Finding]:
     """New test failures, and trusted tests that stopped running, from test evidence."""
+    shard_errors = evidence.shard_errors()
+    if shard_errors:
+        out.check_errors.extend(f"tests: {error}" for error in shard_errors)
+        return []
     base, head = evidence.runs_for(language)
     if head is None:
         out.test_evidence_problems.append("the test evidence has no run for this language")

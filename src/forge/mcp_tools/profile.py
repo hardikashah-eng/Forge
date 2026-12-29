@@ -34,6 +34,7 @@ def register(server: MCPServer) -> None:
             return problem
         scan = profiling.scan(Path(repo_path), commit, window_days)
         return {"revision": scan.revision, "files": len(scan.files),
+                "eligible_files": scan.eligible_files,
                 "areas": [a.area for a in scan.areas],
                 "riskiest": profiling.summary(scan, top)}  # fmt: skip
 

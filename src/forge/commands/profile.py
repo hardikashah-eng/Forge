@@ -67,10 +67,12 @@ def run(args: argparse.Namespace) -> int | None:
         print(f"forge: {exc}", file=sys.stderr)
         return 2
     if args.command == "scan-repo":
-        top = profiling.summary(_scan(args, commit), args.top)
+        scan = _scan(args, commit)
+        top = profiling.summary(scan, args.top)
         if args.json:
             print(json.dumps(top, indent=2))
             return 0
+        print(f"Measured {len(scan.files)}/{scan.eligible_files} eligible source files.")
         print("| File | Bug fixes | Commits (90 d) | Commits | Used by | Tested | Owned |")
         print("|---|---|---|---|---|---|---|")
         for r in top:

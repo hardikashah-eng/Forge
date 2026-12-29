@@ -205,18 +205,52 @@ def _evidence_with(scope: str | None) -> testrun.Evidence:
     return testrun.Evidence(base="b" * 40, head="h" * 40, policy_revision="p" * 40, runs=[run])
 
 
-def test_evidence_without_scopes_seals_as_it_did_before_scopes() -> None:
-    evidence = _evidence_with(None)
-    payload = evidence.model_dump(mode="json", exclude={"fingerprint"})
-    for run in payload["runs"]:
-        for key in ("seconds", "report_sha256", "sandbox"):
-            run.pop(key, None)
-        for result in run["results"]:
-            del result["scope"]  # what a result looked like before it had one
+def test_evidence_without_scopes_seals_as_it_did_before_scopes(tmp_path: Path) -> None:
+    # A literal historical sealed payload, before scopes and the runner-shard plan.
+    # Do not derive its shape from the current model: new optional fields would then
+    # silently become part of what was claimed to be the historical fingerprint.
+    payload = {
+        "forge_version": "0.1.0",
+        "base": "b" * 40,
+        "head": "h" * 40,
+        "policy_revision": "p" * 40,
+        "runs": [
+            {
+                "language": "python",
+                "tree": "head",
+                "tool": "pytest",
+                "commands": [],
+                "isolation": "user",
+                "ran": True,
+                "exit_code": None,
+                "error": None,
+                "results": [{"name": "test_parse", "outcome": "passed"}],
+                "trusted_tests": [],
+                "edited_tests": [],
+                "restored": [],
+                "ignored": [],
+                "problems": [],
+                "new_tests_not_run": [],
+            }
+        ],
+    }
     before = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+    assert before == "b49830fe2b2c108852db03185e4f6e7dbbdd17aaa74519908c454d0a0768d05d"
+    evidence = _evidence_with(None).model_copy(update={"forge_version": "0.1.0"})
     assert evidence.seal().fingerprint == before
+    receipt = tmp_path / "legacy-evidence.json"
+    receipt.write_text(json.dumps({**payload, "fingerprint": before}))
+    loaded = testrun.load(receipt)
+    assert loaded.planned_shards is None
+    assert loaded.seal().fingerprint == before
+
+    # The plan must participate in new fingerprints, including on the wire.
+    planned = loaded.model_copy(update={"planned_shards": ["python"]}).seal()
+    assert planned.fingerprint != before
+    receipt.write_text(planned.model_dump_json())
+    assert testrun.load(receipt) == planned
 
 
 def test_a_results_scope_is_sealed() -> None:
