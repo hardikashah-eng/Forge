@@ -47,8 +47,9 @@ These are listed under *Not graded* with a count per reason, never counted as ag
 
 Anyone can write a comment that looks like a scorecard. Only a comment that starts with
 Forge's scorecard marker **and** was posted by a bot account (`github-actions[bot]` or a
-GitHub App) counts, and only a tag at the start of a line above the scorecard, outside code
-blocks; a quoted or pasted tag doesn't. If your gate posts with a person's token, name that
+GitHub App) counts, and only a tag at the start of a line among the notes `forge post` writes
+above the scorecard's first heading. Nothing below that heading counts (findings, file paths
+and anything else the PR can put there), nor does a quoted or mid-line tag. If your gate posts with a person's token, name that
 account with `--poster LOGIN`; then only that account's comments count.
 
 ## Reproducing a report
