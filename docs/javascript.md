@@ -31,7 +31,8 @@ Third-party and built code: anything under `node_modules/`, `dist/`, `build/`, `
 
 ## Not yet
 
-- **Compliance.** JavaScript files aren't in the TypeScript standards' `files`, so Compliance still doesn't check them: no ESLint, Prettier or `tsc --checkJs` yet, and Compliance's test integrity doesn't cover JavaScript tests. That needs a reviewed `standards/javascript.yaml` and a runner (backlog FRG-29).
+Compliance (tsc `--checkJs`, ESLint, Prettier, rules and test integrity) is in [javascript-compliance.md](javascript-compliance.md).
+
 - **CommonJS exports.** Public API is what's `export`ed. `module.exports = …` and `exports.name = …` aren't read yet, so in a CommonJS file Breaks, the docs signal and shared API see no public functions.
 - **Imports written with the `.js` extension.** `./lib.js` resolves to `lib.js` once Structure strips JavaScript extensions from imports (open PR #83); extensionless imports resolve now.
 - **Risk for `.mjs`, `.cjs` and `.jsx`.** Risk already counts `.js` as code; the other three suffixes are left to a small follow-up so this change stays clear of an open Risk PR.

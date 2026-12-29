@@ -52,6 +52,10 @@ def get_runner(language: str) -> Runner | None:
         from forge.runners.typescript import TypeScriptRunner
 
         return TypeScriptRunner()
+    if language == "javascript":
+        from forge.runners.typescript import JavaScriptRunner
+
+        return JavaScriptRunner()
     if language == "cpp":
         from forge.runners.cpp import CppRunner
 
