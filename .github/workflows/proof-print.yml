@@ -1,0 +1,27 @@
+name: Print proof report (temporary)
+
+# Temporary: prints the proof report of run 50662124890 into the job log, so it can be read
+# without the artifact download. Removed again before this PR is ready.
+
+on:
+  pull_request:
+    paths: [".github/workflows/proof-print.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  print:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: proof
+          path: proof
+          run-id: 50662124890
+          github-token: ${{ github.token }}
+      - name: Print
+        run: |
+          ls -la proof
+          for f in proof/*; do echo "===== BEGIN $f"; cat "$f"; echo; echo "===== END $f"; done
