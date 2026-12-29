@@ -28,6 +28,7 @@ def options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--trials", type=int)
     p.add_argument("--budget", type=float, default=0.0)
     p.add_argument("--provider-cap", type=float, help="Externally enforced USD limit per trial")
+    p.add_argument("--reviewed-prompts", type=Path, help="Reviewed task SHA to prompt SHA256 map")
     p.add_argument("--allow-provider", action="store_true", help="Permit provider API traffic")
     p.add_argument("--image", default=harbor.IMAGE, help="Local pytest image with worker UID 10001")
     p.add_argument("--resume", action="store_true")
@@ -118,6 +119,10 @@ def compare(args: argparse.Namespace) -> trials.Row:
     else:
         mined = dataset.discover(repo, head, args.limit, check, source)
         save(index, dict(head=head, image=image_id, history=mined.model_dump()))
+    prompt_audits = {case.sha: dataset.prompt_audit(repo, case) for case in mined.cases}
+    if any(audit["status"] == "requires-review" for audit in prompt_audits.values()):
+        raise ValueError("prompt may reveal reference or hidden test; prepare a fresh suite")
+    save(out / "prompt-audit.json", prompt_audits)
     result = plan(args, len(mined.cases))
     result.update(out=str(out), scanned=mined.scanned, excluded=len(mined.rejected))
     result["coverage"] = dataset.coverage(repo, head, mined)
@@ -144,6 +149,10 @@ def compare(args: argparse.Namespace) -> trials.Row:
         raise ValueError("suite or dataset changed")
     if not running:
         return result
+    if op == "run" and any(
+        label.partition("=")[0] in harbor.PROVIDERS for label in result["agents"]
+    ):
+        dataset.require_reviewed_prompts(getattr(args, "reviewed_prompts", None), prompt_audits)
     if not result["within_budget"]:
         raise ValueError(f"planned cost exceeds budget: {result}")
     identity = trials.digest([lock, image_id, proposal, args.trials, args.provider_cap])
