@@ -21,7 +21,6 @@ same history and the same clone give the same report. See docs/agreement.md.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -32,8 +31,15 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from forge import autoapprove, github, github_errors, github_history, outcomes, outfile
-from forge.review_history import reduce as reduce_reviews
+from forge import (
+    autoapprove,
+    github,
+    github_errors,
+    github_history,
+    outcomes,
+    outfile,
+    review_history,
+)
 
 COMMAND = "agreement"
 TAG = re.compile(r"<!-- forge-auto-approval qualifies=(true|false) mode=([a-z_]+) -->")
@@ -54,11 +60,15 @@ class Recorded(BaseModel):
 
 
 class Skipped(BaseModel):
+    """A merged PR that wasn't graded, and why."""
+
     pr: int
     reason: str
 
 
 class Report(BaseModel):
+    """The graded decisions, their summary, the wrong approvals and what wasn't graded."""
+
     repository: str
     summary: dict[str, Any]
     graded: list[dict[str, Any]]
@@ -67,10 +77,6 @@ class Report(BaseModel):
 
 
 # --- reading the decision -------------------------------------------------------------------
-
-
-def _is_bot(user: dict[str, Any]) -> bool:
-    return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]")
 
 
 def _by_forge(comment: dict[str, Any], poster: str | None) -> bool:
@@ -86,24 +92,21 @@ def _by_forge(comment: dict[str, Any], poster: str | None) -> bool:
     user = comment.get("user") or {}
     if poster is not None:
         return str(user.get("login", "")) == poster
-    return _is_bot(user)
+    return review_history._is_bot(user)
 
 
-def _first_tag(body: str) -> re.Match[str] | None:
-    """The decision tag at the start of a line, outside fenced code blocks.
+def _notes_tag(body: str) -> re.Match[str] | None:
+    """The decision tag among the notes ``forge post`` writes above the scorecard.
 
-    ``post`` puts the module notes, this tag included, above the scorecard, so the first tag
-    is Forge's own; a tag further down (quoted, pasted or in a code block) isn't.
+    Only those notes are searched: they stop at the scorecard's first heading, and
+    everything below it (findings, paths, quoted text) may come from the PR. Each note is
+    Forge's own text, so a tag there starts its line.
     """
-    fence = ""
     for line in body.splitlines():
-        opener = line.lstrip(" ")[:3]
-        if len(line) - len(line.lstrip(" ")) < 4 and opener in ("```", "~~~"):
-            fence = "" if fence == opener else fence or opener
-            continue
-        match = None if fence else TAG.match(line)
-        if match:
-            return match
+        if line.startswith("#"):
+            return None
+        if found := TAG.match(line):
+            return found
     return None
 
 
@@ -115,14 +118,9 @@ def recorded_decision(
     Forge updates one scorecard comment on every push, so this is the decision on the PR's
     last scored commit.
     """
-    found = None
-    for comment in comments:  # oldest first
-        if not _by_forge(comment, poster):
-            continue
-        match = _first_tag(str(comment.get("body") or ""))
-        if match:
-            found = (match.group(1) == "true", match.group(2))
-    return found
+    tags = [_notes_tag(str(c.get("body") or "")) for c in comments if _by_forge(c, poster)]
+    last = next((t for t in reversed(tags) if t is not None), None)
+    return None if last is None else (last.group(1) == "true", last.group(2))
 
 
 def record(
@@ -136,7 +134,7 @@ def record(
     decision = recorded_decision(comments, poster)
     if decision is None:
         return Skipped(pr=number, reason="no recorded auto-approval decision")
-    review = reduce_reviews(pr, reviews)
+    review = review_history.reduce(pr, reviews)
     if review is None:
         return Skipped(pr=number, reason="no merge commit")
     return Recorded(pr=number, sha=review.sha, qualified=decision[0], mode=decision[1],
@@ -171,20 +169,22 @@ def dumps(records: list[Recorded]) -> str:
     return "".join(r.model_dump_json() + "\n" for r in sorted(records, key=lambda r: r.pr))
 
 
+def _row(path: Path, number: int, line: str) -> Recorded:
+    try:
+        return Recorded.model_validate_json(line)
+    except ValidationError as exc:  # bad JSON too
+        raise AgreementError(f"{path}:{number}: not an agreement history row") from exc
+
+
 def load(path: Path) -> list[Recorded]:
+    """The records ``dumps`` wrote. Raises ``AgreementError`` naming the file, and the line
+    for a row that isn't a record."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise AgreementError(f"{path}: cannot read the history: {exc}") from exc
-    out: list[Recorded] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            out.append(Recorded.model_validate(json.loads(line)))
-        except (ValueError, ValidationError) as exc:
-            raise AgreementError(f"{path}:{number}: not an agreement history row") from exc
-    return out
+    lines = enumerate(text.splitlines(), start=1)
+    return [_row(path, number, line) for number, line in lines if line.strip()]
 
 
 # --- grading ----------------------------------------------------------------------------------
@@ -236,6 +236,7 @@ def _pct(value: float | None) -> str:
 
 
 def markdown(report: Report) -> str:
+    """The report as Markdown: totals, the grade table, wrong approvals, what wasn't graded."""
     s = report.summary
     lines = [
         f"# Auto-approval agreement: {report.repository}",
@@ -274,6 +275,7 @@ def markdown(report: Report) -> str:
 
 
 def add_parsers(sub: Any) -> None:
+    """Register ``forge agreement``."""
     p = sub.add_parser(
         COMMAND,
         help="Grade recorded auto-approval decisions of merged PRs against reviewers and reverts",
@@ -321,6 +323,7 @@ def _records(args: argparse.Namespace) -> tuple[list[Recorded], list[Skipped]] |
 
 
 def run(args: argparse.Namespace) -> int | None:
+    """Run ``forge agreement``; None for other commands."""
     if args.command != COMMAND:
         return None
     if args.window_days < 1:

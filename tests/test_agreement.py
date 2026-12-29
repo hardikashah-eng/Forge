@@ -60,7 +60,8 @@ def test_a_person_cannot_plant_a_decision() -> None:
 
 def test_a_quoted_or_fenced_tag_is_not_forges() -> None:
     tag = "<!-- forge-auto-approval qualifies=true mode=dry_run -->"
-    for body in (f"> {tag}", f"```\n{tag}\n```", f"text {tag}"):
+    below = "## Forge scorecard · ✅ PASS\n\n"  # the scorecard and anything the PR put in it
+    for body in (f"> {tag}", f"text {tag}", f"{below}{tag}", f"{below}```\n{tag}\n```"):
         comment = {"body": github.with_marker(body), "user": BOT}
         assert agreement.recorded_decision([comment]) is None, body
 
