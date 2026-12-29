@@ -288,7 +288,9 @@ def _peer_cost(root: Path, suite_fingerprint: str, exclude: str) -> float | None
 def judge(root: Path, report: Report, agent: str) -> tuple[bool, list[str]]:
     """Re-check a report against this registry's thresholds (they may be stricter)."""
     config = load_config(root)
-    ok, reasons = qualify.verdict(report.sets, report.isolation, config.thresholds)
+    ok, reasons = qualify.verdict(
+        report.sets, report.isolation, config.thresholds, report.check_network
+    )
     if config.max_cost_ratio is not None and report.effort.cost_per_solved_case_usd is not None:
         peers = _peer_cost(root, str(report.suite["fingerprint"]), agent)
         cost = report.effort.cost_per_solved_case_usd
@@ -537,7 +539,9 @@ def _verify_qualification(root: Path, rel: str, e: Entry, config: Config) -> lis
     if report.fingerprint != q.fingerprint or report.agent.name != e.agent:
         problems.append(f"{rel}: the report is not the one this entry was made from")
     if e.decision.status == "onboarded":
-        ok, reasons = qualify.verdict(report.sets, report.isolation, config.thresholds)
+        ok, reasons = qualify.verdict(
+            report.sets, report.isolation, config.thresholds, report.check_network
+        )
         if not ok:
             problems.append(f"{rel}: onboarded, but the report doesn't qualify: "
                             + "; ".join(reasons))  # fmt: skip

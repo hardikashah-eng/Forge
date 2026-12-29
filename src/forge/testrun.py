@@ -352,8 +352,8 @@ class Sandbox:
     hardened: it starts in a private network namespace (no network for the tests, package
     indexes only for setup), with an allowlisted environment that can't carry secrets,
     no inherited file descriptors, stdin from ``/dev/null`` and a private ``TMPDIR``.
-    Without one, commands run as before, with the host's network; ``forge.qualify`` and
-    ``forge.mutation`` still do (their agents and test runs aren't hardened yet).
+    Without one, commands run as before, with the host's network; ``forge.qualify`` still
+    runs the agent itself that way (it needs its model provider), but not its hidden checks.
     """
 
     def __init__(

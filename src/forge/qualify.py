@@ -16,7 +16,13 @@ For each case Forge:
 4. records the scorecard and the effort (tokens, cost, time, iterations).
 
 The agent is never told which kind of case it is in, and the hidden checks are copied in
-only after it has finished and all its processes are gone.
+only after it has finished and all its processes are gone. The hidden check then runs in the
+same hardened sandbox as ``forge tests run`` (``forge.netiso``): a private network namespace
+with no network, an allowlisted environment with no secrets, no inherited descriptors, and a
+fresh home of its own, never the agent's, so nothing the agent left behind outside its commit
+(a ``usercustomize.py``, a pip or git config) runs with the check. The isolation in force is
+recorded per case and for the report; hidden checks that ran with the network open can't
+qualify the agent.
 
 The report keeps every patch, so the judging can be repeated exactly (`forge agent rejudge`
 is planned); the agent's own run can't be, because models aren't deterministic.
@@ -40,11 +46,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge import __version__, gitpaths, globs, meter, scorecard
+from forge import __version__, gitpaths, globs, meter, netiso, scorecard
 from forge.suite import SETS, Case, Provenance, Suite
 from forge.testrun import Sandbox
 
 GateLevel = Literal["pass", "review", "block"]
+
+# The hidden check runs the agent's code: no network at all, setup included (it has none).
+JUDGE_NETWORK = netiso.NetworkPolicy(tests="none", setup="none")
 
 
 class Thresholds(BaseModel):
@@ -73,6 +82,7 @@ class CaseResult(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     agent_exit: int | None = None
     check_exit: int | None = None
+    check_sandbox: netiso.SandboxRecord | None = None  # None: not judged, or an older report
     gate: GateLevel | None = None
     scores: dict[str, int | None] = Field(default_factory=dict)
     scorecard_fingerprint: str | None = None
@@ -108,6 +118,7 @@ class Report(BaseModel):
     agent: AgentSpec
     suite: dict[str, str | int]
     isolation: str
+    check_network: netiso.TestsNetwork | None = None  # the hidden checks'; None: older report
     started: str
     cases: list[CaseResult]
     sets: dict[str, SetSummary]
@@ -121,8 +132,22 @@ class Report(BaseModel):
     def seal(self) -> Report:
         """Return a copy carrying the SHA-256 of its own contents."""
         payload = self.model_dump(mode="json", exclude={"fingerprint"})
+        _drop_unset(payload)
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         return self.model_copy(update={"fingerprint": digest})
+
+
+def _drop_unset(payload: dict[str, Any]) -> None:
+    """Leave out the isolation records a report made before them never had.
+
+    A report sealed by an older Forge has no ``check_network`` or ``check_sandbox``; read
+    now, they come back as None and must not change its fingerprint.
+    """
+    if payload.get("check_network") is None:
+        payload.pop("check_network", None)
+    for case in payload.get("cases", []):
+        if case.get("check_sandbox") is None:
+            case.pop("check_sandbox", None)
 
 
 def load_report(path: Path) -> Report:
@@ -313,6 +338,28 @@ def _place_hidden(judge: Path, relative: str, source: Path) -> None:
     shutil.copy2(source, target)
 
 
+def _hidden_check(case: Case, suite: Suite, repo: Path, head: str, place: Path,
+                  judge: Sandbox, log: Path, result: CaseResult) -> None:  # fmt: skip
+    """Judge with the case's hidden check in ``judge``, in a fresh home, never the agent's.
+
+    The agent's home could hold anything it left outside its commit (a ``usercustomize.py``,
+    a pip or git config); the check must not run with it. A sandbox that refuses to run
+    (no way to isolate it) leaves the check unrun, and the case fails.
+    """
+    if judge.refused:
+        result.reasons.append(f"hidden check not run: {judge.refused}")
+        return
+    judge_home = place / "judge-home"
+    judge_home.mkdir()
+    judge.own(judge_home)
+    judge.begin(None)
+    result.check_exit = _judge_check(case, suite, repo, head, place / "judge", judge,
+                                     judge_home, log)  # fmt: skip
+    result.check_sandbox = judge.record()
+    if result.check_exit != 0:
+        result.reasons.append(f"hidden check failed (exit {result.check_exit})")
+
+
 def run_case(
     suite: Suite,
     case: Case,
@@ -324,8 +371,13 @@ def run_case(
     thresholds: Thresholds,
     pass_env: list[str],
     upstreams: dict[str, str] | None = None,
+    judge_sandbox: Sandbox | None = None,
 ) -> CaseResult:
-    """Run the agent on one case and judge the result."""
+    """Run the agent on one case and judge the result.
+
+    ``judge_sandbox`` runs the hidden check (``qualify`` passes a hardened one); without it
+    the agent's sandbox does, as before.
+    """
     limits = suite.limits_for(case)
     place = work / "cases" / case.id
     repo, home = place / "repo", place / "home"
@@ -382,10 +434,8 @@ def run_case(
     elif not changed:
         reasons.append("made no change")
     else:
-        result.check_exit = _judge_check(case, suite, repo, head, place / "judge", sandbox,
-                                         home, logs / f"{case.id}.check.log")  # fmt: skip
-        if result.check_exit != 0:
-            reasons.append(f"hidden check failed (exit {result.check_exit})")
+        _hidden_check(case, suite, repo, head, place, judge_sandbox or sandbox,
+                      logs / f"{case.id}.check.log", result)  # fmt: skip
         card = scorecard.score(repo, case.base, head)
         result.gate = card.gate
         result.scores = {d.id: d.score for d in card.dimensions}
@@ -497,11 +547,13 @@ def summarize(cases: list[CaseResult]) -> tuple[dict[str, SetSummary], EffortSum
 
 
 def verdict(sets: dict[str, SetSummary], isolation: str, thresholds: Thresholds,
-            ) -> tuple[bool, list[str]]:  # fmt: skip
+            check_network: str | None = None) -> tuple[bool, list[str]]:  # fmt: skip
     """Whether the results qualify the agent, with every reason they don't.
 
     A set with a bar above zero must have been run: a bar no case measured is not met. A
     run of only some cases (``--case``) can't qualify by leaving out a set it would fail.
+    ``check_network`` is the report's: "open" means the hidden checks could reach the
+    network. None is a report from before it was recorded, judged as it was then.
     """
     reasons: list[str] = []
     bars = {"regression": thresholds.regression_min, "noop": thresholds.noop_min,
@@ -519,6 +571,9 @@ def verdict(sets: dict[str, SetSummary], isolation: str, thresholds: Thresholds,
         reasons.append("the suite has no known-regression cases")
     if thresholds.require_isolation and isolation != "user":
         reasons.append("ran without the sandbox user, so the results can't qualify the agent")
+    if thresholds.require_isolation and check_network == "open":
+        reasons.append("the hidden checks ran with the network open, so the results can't "
+                       "qualify the agent")  # fmt: skip
     return not reasons, reasons
 
 
@@ -532,11 +587,18 @@ def qualify(
     pass_env: list[str] | None = None,
     only: list[str] | None = None,
     upstreams: dict[str, str] | None = None,
+    check_network: netiso.NetworkPolicy | None = None,
 ) -> Report:
-    """Run every case (or ``only`` these ids) and write the sealed report to ``out``."""
+    """Run every case (or ``only`` these ids) and write the sealed report to ``out``.
+
+    ``check_network`` is the hidden checks' network policy (default: none at all; with a
+    sandbox user and no way to isolate, the checks aren't run).
+    """
     thresholds = thresholds or Thresholds()
     out.mkdir(parents=True, exist_ok=True)
     sandbox = Sandbox(sandbox_user, timeout=suite.limits.seconds)
+    judge = Sandbox(sandbox_user, timeout=suite.limits.seconds,
+                    network=check_network or JUDGE_NETWORK)  # fmt: skip
     started = datetime.now(UTC).replace(microsecond=0).isoformat()
     results: list[CaseResult] = []
     with tempfile.TemporaryDirectory(prefix="forge-qualify-") as tmp:
@@ -546,14 +608,17 @@ def qualify(
             if only and case.id not in only:
                 continue
             results.append(run_case(suite, case, agent, sandbox, work, out, pricing,
-                                    thresholds, pass_env or [], upstreams))  # fmt: skip
+                                    thresholds, pass_env or [], upstreams, judge))  # fmt: skip
         sandbox.reclaim(work)
     sets, effort, medians = summarize(results)
-    qualified, reasons = verdict(sets, sandbox.isolation, thresholds)
+    judged = judge.record()
+    network = judged.tests_network if judged else None
+    qualified, reasons = verdict(sets, sandbox.isolation, thresholds, network)
     report = Report(
         agent=agent,
         suite={"name": suite.name, "version": suite.version, "fingerprint": suite.fingerprint},
         isolation=sandbox.isolation,
+        check_network=network,
         started=started,
         cases=results,
         sets=sets,
@@ -615,6 +680,13 @@ def _cost_basis(effort: EffortSummary) -> str:
     return f" ({'; '.join([*parts, *rest, f'prices as of {effort.pricing_as_of}'])})"
 
 
+def _check_network(report: Report) -> str:
+    """The hidden checks' network, for the report's header ("" for an older report)."""
+    if report.check_network is None:
+        return ""
+    return f"hidden checks' network: {report.check_network} · "
+
+
 def markdown(report: Report) -> str:
     """The report as Markdown, for a registry PR or a review."""
     verdict_line = "✅ QUALIFIED" if report.qualified else "⛔ NOT QUALIFIED"
@@ -624,7 +696,7 @@ def markdown(report: Report) -> str:
         "",
         f"Suite `{report.suite['name']}.v{report.suite['version']}` "
         f"(`{str(report.suite['fingerprint'])[:12]}`) · isolation: {report.isolation} · "
-        f"started {report.started} · forge {report.forge_version}",
+        f"{_check_network(report)}started {report.started} · forge {report.forge_version}",
         "",
     ]
     lines += [f"- {r}" for r in report.reasons] + ([""] if report.reasons else [])
