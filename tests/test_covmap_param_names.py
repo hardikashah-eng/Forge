@@ -39,7 +39,7 @@ def test_parameters_with_separators_keep_the_test_name(
 
 def test_names_without_parameters_are_unchanged() -> None:
     assert covmap.name_of("tests/test_a.py::test_x") == "test_x"
-    assert covmap.name_of("tests/test_a.py::TestA::TestB::test_y[a]") == "TestB.test_y"
+    assert covmap.name_of("tests/test_a.py::TestA::TestB::test_y[a]") == "TestA.TestB.test_y"
     assert covmap.name_of("test_x") == "test_x"
 
 

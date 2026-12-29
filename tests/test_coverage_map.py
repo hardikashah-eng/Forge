@@ -67,7 +67,7 @@ def test_node_ids_are_named_as_test_evidence_names_them() -> None:
     assert covmap.name_of("tests/test_a.py::test_x") == "test_x"
     assert covmap.name_of("tests/test_a.py::test_x[1-2]") == "test_x"
     assert covmap.name_of("tests/test_a.py::TestGrade::test_edges") == "TestGrade.test_edges"
-    assert covmap.name_of("tests/test_a.py::TestA::TestB::test_y[a]") == "TestB.test_y"
+    assert covmap.name_of("tests/test_a.py::TestA::TestB::test_y[a]") == "TestA.TestB.test_y"
 
 
 def test_only_function_bodies_can_use_test_selection() -> None:

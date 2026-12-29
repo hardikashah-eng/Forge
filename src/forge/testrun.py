@@ -188,6 +188,21 @@ def normalize(name: str) -> str:
     return name.split("::")[-1]  # rust module paths
 
 
+def _enclosing_classes(classname: str) -> list[str]:
+    """The Test classes around the innermost one in a JUnit ``classname``, outermost first.
+
+    pytest writes the module's dotted path, then each class, innermost last
+    (``tests.test_a.TestOuter.TestInner``); the code model names that test
+    ``TestOuter.TestInner.test_x``. The first part is the module, never a class.
+    """
+    found: list[str] = []
+    for part in reversed(classname.split(".")[1:-1]):
+        if not part.startswith("Test"):
+            break
+        found.insert(0, part)
+    return found
+
+
 # ── preparing the tree ──────────────────────────────────────────────────────────────
 
 
@@ -672,6 +687,7 @@ def _junit(path: Path, pytest_classes: bool = False) -> list[TestOutcome]:
         last = classname.split(".")[-1] if classname else ""
         if pytest_classes and last.startswith("Test"):
             name = f"{last}.{name}"  # pytest class-based tests, as the code model names them
+            name = ".".join([*_enclosing_classes(classname), name])  # and nested ones
         outcome: Outcome = "passed"
         if case.find("failure") is not None or case.find("error") is not None:
             outcome = "failed"
