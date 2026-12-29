@@ -86,8 +86,11 @@ def add_parsers(sub: Any) -> None:
     sh.add_argument("--registry", type=Path, required=True)
     sh.add_argument("--json", action="store_true")
     cp = a.add_parser("compare", help="Agents side by side: results, cost, time")
-    cp.add_argument("names", nargs="+")
-    cp.add_argument("--registry", type=Path, required=True)
+    from forge.commands import bench
+
+    cp.add_argument("names", nargs="*")
+    cp.add_argument("--registry", type=Path)
+    bench.options(cp)
     ck = a.add_parser("check", help="May this PR author's PRs merge? (used by the gate)")
     ck.add_argument("--registry", type=Path, required=True)
     ck.add_argument("--login", required=True)
@@ -175,6 +178,14 @@ def _agent(args: argparse.Namespace) -> int:
     if cmd == "show":
         return _show(args)
     if cmd == "compare":
+        if args.agents or args.repo:
+            from forge.commands import bench
+
+            if args.registry or args.names:
+                raise ValueError("choose registry comparison or repository benchmarking")
+            return bench.launch(args)
+        if not args.registry or not args.names:
+            raise ValueError("specify --registry and names or --agents")
         print(compare_markdown(args.registry, args.names))
         return 0
     if cmd == "check":

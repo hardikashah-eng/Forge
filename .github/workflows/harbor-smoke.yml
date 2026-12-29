@@ -1,0 +1,28 @@
+name: Harbor benchmark smoke
+on:
+  pull_request:
+    paths:
+      - 'src/forge/bench/**'
+      - 'src/forge/execution/**'
+      - 'src/forge/commands/bench.py'
+      - 'tests/test_harbor_bench.py'
+      - '.github/workflows/harbor-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[bench]' pytest
+      - run: docker compose version
+      - run: python -m pytest -q tests/test_harbor_bench.py
+        env:
+          FORGE_HARBOR_LIVE: '1'

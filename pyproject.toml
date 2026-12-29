@@ -25,6 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+bench = ["harbor==0.31.0"]
 mcp = ["mcp>=2.3,<3"]
 dev = ["pytest>=8", "types-PyYAML", "mcp>=2.3,<3"]
 
