@@ -1,0 +1,11 @@
+{
+ "breaks": "informational",
+ "complexity": "informational",
+ "maintainability": "informational",
+ "readability": "informational",
+ "reusability": "informational",
+ "risk": "informational",
+ "scope": "informational",
+ "structure": "informational"
+}
+
