@@ -20,3 +20,19 @@ caps:                             # most points each tier can cost one language
 repeats:                          # the same finding code repeated is mostly one decision
   full: 3                         # first 3 occurrences cost full points
   then: 1                         # each later one costs 1 point (all are still listed)
+dimensions:                       # from the first proof report (docs/proof/2026-12-20.md)
+  # None of these beat "flag the largest PRs" there, so they are scored and shown but never
+  # gate. Breaks and Structure keep gating: their own rules (undeclared breaks, new import
+  # cycles) weren't measured by the replay. See docs/demotion.md.
+  complexity:
+    informational: true
+  maintainability:                # 25 positives: not proven either way
+    informational: true
+  readability:
+    informational: true
+  reusability:
+    informational: true
+  risk:                           # ranked below chance (AUC 0.453)
+    informational: true
+  scope:
+    informational: true
