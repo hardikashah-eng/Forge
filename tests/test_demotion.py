@@ -87,9 +87,10 @@ def test_proposal_applies_verdicts_and_keeps_other_settings() -> None:
 
     block = yaml.safe_load(demotion.to_yaml(demotion.propose(verdicts, policy)))
 
+    # Risk earned its gate back: it says so explicitly, since Forge demotes it by default.
     assert block == {"dimensions": {
         "readability": {"informational": True},
-        "risk": {"gates": {"review_above": 30}},
+        "risk": {"gates": {"review_above": 30}, "informational": False},
         "scope": {"enabled": False},
     }}  # fmt: skip
     Policy.model_validate(block)
@@ -104,8 +105,9 @@ def test_command_prints_a_block_and_never_writes_the_policy(
     assert cli.main(["propose-demotions", str(verdicts), "--repo", str(tmp_path)]) == 0
 
     out, err = capsys.readouterr()
-    assert yaml.safe_load(out) == {"dimensions": {"scope": {"informational": True}}}
-    assert "scope demoted" in err
+    proposed = {"risk": {"informational": False}, "scope": {"informational": True}}
+    assert yaml.safe_load(out) == {"dimensions": proposed}
+    assert "risk restored" in err  # scope is already informational by default
     assert not (tmp_path / ".forge").exists()
 
 

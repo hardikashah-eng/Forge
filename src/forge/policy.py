@@ -85,6 +85,10 @@ class GatePolicy(BaseModel):
     require_risk_profile: bool = False
     # shadow: score and post every PR, record the verdict, but never hold or fail the status.
     mode: Literal["enforce", "shadow"] = "enforce"
+    # True: dimensions the published proof report found no better than PR size don't gate
+    # unless the policy says so (DEFAULT_INFORMATIONAL, DEFAULT_RULES_ONLY). False: every
+    # dimension gates as its locked spec says, as before.
+    default_demotions: bool = True
 
 
 class Caps(BaseModel):
@@ -155,7 +159,11 @@ class DimensionPolicy(BaseModel):
 
     enabled: bool = True
     # Scored and shown, but never gates: for dimensions that don't beat PR size in the proof.
-    informational: bool = False
+    # None (unset): Forge's default for the dimension (DEFAULT_INFORMATIONAL).
+    informational: bool | None = None
+    # False: the score's thresholds don't gate, the dimension's own rules (an undeclared
+    # break, a new import cycle) still do. None (unset): Forge's default (DEFAULT_RULES_ONLY).
+    gate_on_score: bool | None = None
     gates: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -221,7 +229,50 @@ class Policy(BaseModel):
         for dimension_id in sorted(EVIDENCE_DIMENSIONS & self.dimensions.keys()):
             if self.dimensions[dimension_id].informational:
                 raise ValueError(f"{dimension_id} gates on evidence and can't be informational")
+            if self.dimensions[dimension_id].gate_on_score is False:
+                raise ValueError(f"{dimension_id} gates on evidence; its score always gates")
         return self
+
+
+# Defaults from the first published proof report (docs/proof/2026-12-20.md): no dimension's
+# score beat "flag the largest PRs". These six only predict, so they stop gating. Breaks and
+# Structure also carry deterministic rules (an undeclared break with callers, a new import
+# cycle): Breaks gates only on its rule, and Structure keeps its rule but not its score
+# thresholds. Compliance (with test integrity) and Security gate on evidence and are never
+# demoted. A policy setting for a dimension always wins over these defaults.
+DEFAULTS_REPORT = "docs/proof/2026-12-20.md"
+DEFAULT_INFORMATIONAL = frozenset(
+    {"complexity", "maintainability", "readability", "reusability", "risk", "scope"}
+)
+DEFAULT_RULES_ONLY = frozenset({"structure"})
+
+
+def _explicit(policy: Policy, dimension_id: str, field: str) -> bool | None:
+    settings = policy.dimensions.get(dimension_id)
+    return None if settings is None else getattr(settings, field)
+
+
+def informational(dimension_id: str, policy: Policy) -> tuple[bool, bool]:
+    """Whether the dimension is informational, and whether that came from Forge's defaults.
+
+    The Risk default yields to ``gate.require_risk_profile``: a team that asked Risk to hold
+    PRs without a reviewed profile has opted Risk back in."""
+    explicit = _explicit(policy, dimension_id, "informational")
+    if explicit is not None:
+        return explicit, False
+    if not policy.gate.default_demotions or dimension_id not in DEFAULT_INFORMATIONAL:
+        return False, False
+    if dimension_id == "risk" and policy.gate.require_risk_profile:
+        return False, False
+    return True, True
+
+
+def score_gates(dimension_id: str, policy: Policy) -> bool:
+    """Whether the dimension's score thresholds gate (its own rules always do)."""
+    explicit = _explicit(policy, dimension_id, "gate_on_score")
+    if explicit is not None:
+        return explicit
+    return not (policy.gate.default_demotions and dimension_id in DEFAULT_RULES_ONLY)
 
 
 class LoadedPolicy(BaseModel):

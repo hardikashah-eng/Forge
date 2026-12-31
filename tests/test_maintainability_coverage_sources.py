@@ -74,7 +74,7 @@ def test_a_name_under_two_sources_does_not_lend_the_other_files_hits(
     # main read pkg_b's hits for pkg_a/utils.py: coverage 1.0, score 75, gate pass.
     assert _coverage_raw(d) is None
     assert d.score == 58
-    assert d.gate == "review"
+    assert d.extra.get("undemoted_gate", d.gate) == "review"  # informational by default
 
 
 def test_a_merged_report_does_not_flag_lines_from_the_other_file(

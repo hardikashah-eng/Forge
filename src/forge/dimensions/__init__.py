@@ -17,6 +17,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from forge import policy as policy_mod
 from forge import spec as spec_mod
 from forge.context import Context
 from forge.policy import GateLevel
@@ -153,6 +154,7 @@ def apply_gates(
     spec_gates: dict[str, Any],
     policy_gates: dict[str, Any],
     on_error: GateLevel,
+    on_score: bool = True,
 ) -> None:
     """Gate ``result`` on its spec's thresholds with the policy's overrides on top.
 
@@ -170,6 +172,11 @@ def apply_gates(
         result.incomplete.append(refused)
         result.gate = worst(result.gate, on_error)
     level, why = threshold_gate(result.score, result.direction, {**spec_gates, **policy_gates})
+    if why and not on_score:
+        # rules only: the threshold is reported, its own rules (set before this) still gate
+        result.reasons.append(f"{why}; the score doesn't gate, only this dimension's rules do")
+        result.extra["score_gate_off"] = level
+        return
     if why:
         result.reasons.append(why)
     result.gate = worst(result.gate, level)
@@ -206,7 +213,8 @@ class Dimension(ABC):
         result.spec_sha256 = spec.sha256
         overrides = ctx.policy.dimensions.get(self.id)
         apply_gates(result, spec.params.get("gates", {}), overrides.gates if overrides else {},
-                    ctx.policy.gate.on_check_error)  # fmt: skip
+                    ctx.policy.gate.on_check_error,
+                    policy_mod.score_gates(self.id, ctx.policy))  # fmt: skip
         return result
 
     @abstractmethod
