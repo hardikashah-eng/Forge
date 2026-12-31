@@ -46,26 +46,29 @@ def label(raw: dict[str, Any]) -> str:
     return name
 
 
+def _trial_id(result: Path) -> tuple[str, dict[str, Any]]:
+    if result.is_symlink() or result.parent.is_symlink():
+        raise ValueError(f"linked Harbor trial: {result.parent.name}")
+    raw = json.loads(result.read_text())
+    trial_id = raw.get("id")
+    if not isinstance(trial_id, str) or not trial_id:
+        raise ValueError(f"unidentified Harbor trial: {result.parent.name}")
+    return trial_id, raw
+
+
 def read_job(job: Path) -> list[tuple[Path, dict[str, Any]]]:
     """Every trial in a Harbor job directory, in a fixed order. Duplicates are refused."""
     if job.is_symlink() or not job.is_dir():
         raise ValueError(f"expected a Harbor job directory: {job}")
-    found = []
-    seen: set[str] = set()
+    found: dict[str, tuple[Path, dict[str, Any]]] = {}
     for result in sorted(job.glob("*/result.json")):
-        if result.is_symlink() or result.parent.is_symlink():
-            raise ValueError(f"linked Harbor trial: {result.parent.name}")
-        raw = json.loads(result.read_text())
-        trial_id = raw.get("id")
-        if not isinstance(trial_id, str) or not trial_id:
-            raise ValueError(f"unidentified Harbor trial: {result.parent.name}")
-        if trial_id in seen:
+        trial_id, raw = _trial_id(result)
+        if trial_id in found:
             raise ValueError(f"duplicate Harbor trial ID: {trial_id}")
-        seen.add(trial_id)
-        found.append((result.parent, raw))
+        found[trial_id] = (result.parent, raw)
     if not found:
         raise ValueError(f"no trials (*/result.json) in {job}")
-    return found
+    return list(found.values())
 
 
 def _reported(raw: dict[str, Any]) -> Row:
@@ -78,6 +81,46 @@ def _reported(raw: dict[str, Any]) -> Row:
         "cost_usd": usage.get("cost_usd"),
         "verifier": verifier.get("rewards", verifier.get("reward")),
     }
+
+
+type Recorded = list[tuple[Path, dict[str, Any]]]
+
+
+def _group(
+    recorded: Recorded, names: dict[str, str], mined: suite_mine.Mined
+) -> tuple[dict[tuple[str, str], Recorded], list[Row]]:
+    """Trials by (agent, task), and the trials of tasks that aren't eligible."""
+    eligible = {case.sha for case in mined.cases}
+    rejected = {item.sha: f"task excluded: {item.reason}" for item in mined.rejected}
+    pending: dict[tuple[str, str], Recorded] = {}
+    excluded: list[Row] = []
+    for trial, raw in recorded:
+        task_name = raw.get("task_name") or ""
+        sha = names.get(task_name, "")
+        if sha in eligible:
+            pending.setdefault((label(raw), sha), []).append((trial, raw))
+        else:
+            reason = rejected.get(sha, "task not in dataset")
+            excluded.append(dict(harbor_id=raw["id"], task_name=task_name, reason=reason))
+    return pending, excluded
+
+
+def _agents(pending: dict[tuple[str, str], Recorded], agents: list[str] | None) -> list[str]:
+    seen = sorted({agent for agent, _ in pending})
+    if not seen:
+        raise ValueError("no trial in the job ran an eligible task")
+    if agents is not None and sorted(agents) != seen:
+        raise ValueError(f"--agents must name the job's agents: {','.join(seen)}")
+    return agents or seen
+
+
+def _missing(agent: str, task: str, out: Path) -> Row:
+    tid = trials.digest(["harbor-import", "missing", agent, task])
+    row = dict(trial_id=tid, agent=agent, task=task, attempt=1)
+    row["error"] = "incomplete: the job has no trial of this task for this agent"
+    (out / tid).mkdir()
+    (out / tid / "trial.json").write_text(json.dumps(row, indent=2))
+    return row
 
 
 def import_job(
@@ -94,34 +137,12 @@ def import_job(
     names = task_names(source)
     recorded = read_job(job)
     mined = dataset.discover(repo, head, max(1, len(names)), check, source)
-    cases = {case.sha: case for case in mined.cases}
-    rejected = {item.sha: item.reason for item in mined.rejected}
+    pending, excluded = _group(recorded, names, mined)
+    agents = _agents(pending, agents)
     out.mkdir(mode=0o700, parents=True)
     (out / "dataset.json").write_text(
         json.dumps(dict(head=head, job=job.name, history=mined.model_dump()), indent=2)
     )
-
-    excluded: list[Row] = []
-    pending: dict[tuple[str, str], list[tuple[Path, dict[str, Any]]]] = {}
-    for trial, raw in recorded:
-        task_name = raw.get("task_name") or ""
-        sha = names.get(task_name, "")
-        reason = None
-        if sha not in cases:
-            reason = f"task excluded: {rejected[sha]}" if sha in rejected else "task not in dataset"
-        if reason:
-            excluded.append(dict(harbor_id=raw["id"], task_name=task_name, reason=reason))
-            continue
-        pending.setdefault((label(raw), sha), []).append((trial, raw))
-
-    seen_agents = sorted({agent for agent, _ in pending})
-    if agents is None:
-        agents = seen_agents
-    elif sorted(agents) != seen_agents:
-        raise ValueError(f"--agents must name the job's agents: {','.join(seen_agents)}")
-    if not agents:
-        raise ValueError("no trial in the job ran an eligible task")
-
     rows: list[Row] = []
     for case in mined.cases:
         for agent in agents:
@@ -129,18 +150,12 @@ def import_job(
                 pending.get((agent, case.sha), []),
                 key=lambda item: (str(item[1].get("started_at") or ""), item[1]["id"]),
             )
+            rows.extend(
+                _judge(repo, case, trial, raw, agent, attempt, out, check)
+                for attempt, (trial, raw) in enumerate(attempts, start=1)
+            )
             if not attempts:
-                tid = trials.digest(["harbor-import", "missing", agent, case.sha])
-                row = dict(trial_id=tid, agent=agent, task=case.sha, attempt=1)
-                row["error"] = "incomplete: the job has no trial of this task for this agent"
-                folder = out / tid
-                folder.mkdir()
-                (folder / "trial.json").write_text(json.dumps(row, indent=2))
-                rows.append(row)
-                continue
-            for attempt, (trial, raw) in enumerate(attempts, start=1):
-                rows.append(_judge(repo, cases[case.sha], trial, raw, agent, attempt, out, check))
-
+                rows.append(_missing(agent, case.sha, out))
     result: Row = dict(
         requested=len(names),
         available=len(mined.cases),

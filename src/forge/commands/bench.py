@@ -221,12 +221,12 @@ def compare(args: argparse.Namespace) -> trials.Row:
     return result
 
 
+IMPORTERS = {"harbor": harbor_import.from_args}
+
+
 def launch(args: argparse.Namespace) -> int:
     try:
-        if getattr(args, "format", None) == "harbor":
-            result = harbor_import.from_args(args)
-        else:
-            result = compare(args)
+        result = IMPORTERS.get(getattr(args, "format", ""), compare)(args)
         print(json.dumps(result, indent=2))
         return int(any("error" in r for r in result.get("trials", [])))
     except ERRORS as exc:
