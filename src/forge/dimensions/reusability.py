@@ -280,13 +280,15 @@ class Reusability(Dimension):
                 if not lines:
                     continue
                 key = tuple(t for t, _ in span)
-                others = [
-                    (p, j) for p, j in index.get(key, []) if p != path or abs(j - i) >= window
-                ]
-                if others:
+                # the first other occurrence is enough: listing them all is quadratic on
+                # repetitive code (generated tables), which stalled real repositories
+                where = next(
+                    ((p, j) for p, j in index.get(key, ()) if p != path or abs(j - i) >= window),
+                    None,
+                )
+                if where is not None:
                     cloned |= lines
                     if not any(it.path == path and it.signal == "clones" for it in result.items):
-                        where = others[0]
                         other_line = files[where[0]][where[1]][1]
                         result.items.append(
                             Item(signal="clones", path=path, line=min(lines),
