@@ -18,6 +18,25 @@ PROVIDERS = {
     "gemini-cli": ("GEMINI_API_KEY", "generativelanguage.googleapis.com"),
 }
 IMAGE = "forge-bench-py312:1"
+# A Claude plan sign-in from `claude setup-token`. Claude Code prefers an API key when both
+# are set, so a plan run passes only this token and Harbor's CLAUDE_FORCE_OAUTH switch.
+PLAN_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - variable name, not a secret
+# Claude Code's messages for a plan's usage limits (code.claude.com/docs/en/errors).
+PLAN_LIMIT = re.compile(
+    r"You(?:'|\u2019)ve hit your [\w ]*limit"
+    r"|Usage limit reached|Usage credits (?:ran out|required)",
+    re.IGNORECASE,
+)
+REDACTED = b"[redacted]"
+
+
+def credential(agent: str, auth: str = "api-key") -> str:
+    """The one environment variable that authenticates a provider agent."""
+    if auth == "plan":
+        if agent != "claude-code":
+            raise ValueError("--claude-auth plan covers claude-code only")
+        return PLAN_TOKEN
+    return PROVIDERS[agent][0]
 
 
 def preflight(image: str, execute: bool) -> str:
@@ -123,7 +142,7 @@ def task(repo: Path, case: suite_mine.Candidate, path: Path, agent: str, image: 
         )
 
 
-def execute(path: Path, agent: str, model: str) -> Path:
+def execute(path: Path, agent: str, model: str, auth: str = "api-key") -> Path:
     cmd = [
         "harbor",
         "run",
@@ -143,11 +162,14 @@ def execute(path: Path, agent: str, model: str) -> Path:
     keys = ["HOME", "PATH", "DOCKER_HOST", "XDG_RUNTIME_DIR", "DOCKER_CONFIG"]
     if agent in PROVIDERS:
         cmd.extend(["--model", model])
-        keys.append(PROVIDERS[agent][0])
+        keys.append(credential(agent, auth))
+    env = {k: os.environ[k] for k in keys if k in os.environ}
+    if agent in PROVIDERS and auth == "plan":
+        env["CLAUDE_FORCE_OAUTH"] = "1"
     subprocess.run(
         cmd,
         cwd=path.parent,
-        env={k: os.environ[k] for k in keys if k in os.environ},
+        env=env,
         check=True,
         stdout=subprocess.DEVNULL,
     )
@@ -155,6 +177,32 @@ def execute(path: Path, agent: str, model: str) -> Path:
     if len(files) != 1:
         raise ValueError("expected one Harbor trial")
     return files[0].parent
+
+
+def plan_limit(trial: Path) -> bool:
+    """Whether the agent stopped at the plan's usage limit rather than failing the task."""
+    row = json.loads((trial / "result.json").read_text())
+    return bool(PLAN_LIMIT.search(json.dumps(row.get("exception_info"), ensure_ascii=False)))
+
+
+def scrub(folder: Path, secret: str | None) -> list[str]:
+    """Replace a credential wherever Harbor or the agent wrote it. Returns the files changed.
+
+    Harbor already scrubs its trial directory. This second pass covers everything Forge
+    keeps, including the workspace that becomes the graded tree.
+    """
+    if not secret or len(secret) < 16:
+        return []
+    needle = secret.encode()
+    changed = []
+    for entry in sorted(folder.rglob("*")):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        data = entry.read_bytes()
+        if needle in data:
+            entry.write_bytes(data.replace(needle, REDACTED))
+            changed.append(entry.relative_to(folder).as_posix())
+    return changed
 
 
 def collect(trial: Path) -> tuple[Path, dict[str, Any]]:

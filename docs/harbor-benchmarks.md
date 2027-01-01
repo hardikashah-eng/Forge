@@ -85,6 +85,59 @@ a provider allowlist, or no network for controls. These settings are requests, n
 independent evidence of isolation. Use a trusted host and protect the output directory,
 which can include private source and raw agent logs.
 
+## Run Claude Code on your Claude plan
+
+If you pay for a Claude Pro, Max, Ultra, Team or Enterprise plan, claude-code can run on
+that plan instead of an API key. Create a sign-in token yourself with `claude setup-token`
+(it opens your browser and prints a token that lasts a year), then:
+
+```sh
+export CLAUDE_CODE_OAUTH_TOKEN=...   # from claude setup-token; never put it in a file
+forge agent compare --repo ../my-project --agents claude-code --limit 5 --trials 2 \
+  --claude-auth plan --plan-runs 10 --allow-provider \
+  --reviewed-prompts /tmp/reviewed-prompts.json --resume --out /tmp/compare
+```
+
+- **Only the plan token is passed.** Claude Code prefers `ANTHROPIC_API_KEY` when both are
+  set, so Forge never passes the key on a plan run, and turns on Harbor's
+  `CLAUDE_FORCE_OAUTH`. Codex and Gemini CLI in the same run still need their API keys
+  and `--provider-cap`.
+- **Capped by runs, not dollars.** A plan run sends no bill, so `--plan-runs` is required:
+  the most plan trials this output may start, counted across `--resume` runs in
+  `plan-ledger.json`. The planner refuses a run that needs more. `--plan-tokens` optionally
+  stops starting new plan trials once the input and output tokens Harbor reported pass it.
+  Each trial is also limited by the task's 20-minute agent timeout. Raise either cap on a
+  later `--resume`; the cap is not part of the run's identity.
+- **Plan limits pause, they don't fail.** When Claude Code stops with one of its plan-limit
+  messages ("You've hit your session limit", weekly or per-model limits, "Usage limit
+  reached", "Usage credits ran out"), Forge moves that attempt to `paused-N`, starts no more
+  plan trials in this invocation, and marks the rest as paused. Paused attempts are neither
+  passes nor failures. The report is marked partial, shows rates over finished tasks only
+  and skips the paired comparison. Rerun the same command with `--resume` after the limit
+  resets. An unrecognised message is recorded as an incomplete trial, as before.
+- **Dollars are not reported as spent.** `cost_usd` is null for plan trials. Harbor's own
+  estimate stays in `reported.cost_usd` for reference. report.md shows the tokens used.
+- **The token stays out of the output.** Harbor scrubs its trial directory. Forge then
+  replaces the token with `[redacted]` in every file it keeps, records the files in
+  `redacted_files`, and refuses to grade a trial whose workspace contained the token. The
+  agent can still read the token inside its container, as it can an API key, and can reach
+  only the provider host.
+
+Usage credits: if your account has paid usage credits turned on, Claude Code may keep going
+past a plan limit and spend them. Turn them off first if you want plan runs to cost nothing.
+
+Terms: Pro, Max and Ultra plans are under Anthropic's Consumer Terms; Team and Enterprise
+under the Commercial Terms. Anthropic documents `claude setup-token` for "CI pipelines and
+scripts", and lets an end user sign in to the unmodified Claude Code binary with their own
+plan. Its advertised plan limits "assume ordinary, individual usage", and products may not
+collect, store or route other people's plan sign-ins. So use only your own token, on your
+own machine, for your own evaluation. Forge never stores it, and offers no sign-in of its
+own. For runs on behalf of others, or anything you sell, use API keys. See
+code.claude.com/docs/en/legal-and-compliance and code.claude.com/docs/en/authentication.
+The `forge agent qualify` path can pass the same token with
+`--pass-env CLAUDE_CODE_OAUTH_TOKEN`; its metering proxy forwards the sign-in header
+unchanged, but that path has not been tried with a plan token.
+
 ## Evidence and recovery
 
 Forge collects the /app artifact before grading. It rejects missing artifacts and

@@ -83,6 +83,16 @@ def judge(
         )
 
 
+def tokens(row: Row) -> int:
+    """Input plus output tokens that Harbor reported for one trial."""
+    reported = row.get("reported") or {}
+    return sum(
+        int(v)
+        for k in ("n_input_tokens", "n_output_tokens")
+        if isinstance(v := reported.get(k), (int, float)) and math.isfinite(v)
+    )
+
+
 def report(rows: list[Row], agents: list[str], tasks: list[str]) -> Row:
     if not tasks or not agents:
         raise ValueError("empty comparison")
@@ -91,6 +101,9 @@ def report(rows: list[Row], agents: list[str], tasks: list[str]) -> Row:
         if r["trial_id"] in seen:
             raise ValueError("duplicate trial ID")
         seen.add(r["trial_id"])
+    paused = [r for r in rows if "paused" in r]
+    if paused:
+        return partial([r for r in rows if "paused" not in r], paused, agents, tasks)
     summaries: Row = {}
     values: dict[str, list[float]] = {}
     for agent in agents:
@@ -122,7 +135,42 @@ def report(rows: list[Row], agents: list[str], tasks: list[str]) -> Row:
             means[25],
             means[974],
         ]
+    for agent in agents:
+        plan = [r for r in rows if r["agent"] == agent and r.get("auth") == "plan"]
+        if plan:
+            summaries[agent].update(auth="plan", plan_tokens=sum(tokens(r) for r in plan))
     return {"agents": summaries, "trials": rows, "advisory": True}
+
+
+def partial(rows: list[Row], paused: list[Row], agents: list[str], tasks: list[str]) -> Row:
+    """A run parked at a plan limit. Paused attempts are neither passes nor failures, so
+    rates use only the tasks each agent finished, and no paired comparison is made."""
+    summaries: Row = {}
+    for agent in agents:
+        group = [r for r in rows if r["agent"] == agent]
+        first = [r for r in group if r["attempt"] == 1]
+        done = len({r["task"] for r in first})
+        summaries[agent] = {
+            "finished_tasks": done,
+            "Pass@1": sum(r.get("passed", False) for r in first) / done if done else None,
+            "Mergeable@1": sum(r.get("approved", False) for r in first) / done if done else None,
+            "cost_usd": None,
+            "cost_per_approved": None,
+            "reviews": sum(r.get("gate") == "review" for r in group),
+            "incomplete": sum("error" in r for r in group),
+            "paused": sum(r["agent"] == agent for r in paused),
+            "unstable_tasks": [],
+        }
+        if any(r.get("auth") == "plan" for r in group) or summaries[agent]["paused"]:
+            summaries[agent].update(auth="plan", plan_tokens=sum(tokens(r) for r in group))
+    return {
+        "agents": summaries,
+        "trials": rows + paused,
+        "advisory": True,
+        "partial": True,
+        "paused": len(paused),
+        "tasks": len(tasks),
+    }
 
 
 def markdown(result: Row) -> str:
@@ -138,9 +186,20 @@ def markdown(result: Row) -> str:
     for name, m in result["agents"].items():
         value = m["cost_per_approved"]
         cost = f"{value:.4f}" if value is not None else "—"
+        if m.get("auth") == "plan":
+            cost = f"plan, {m['plan_tokens']} tokens"
+        rates = [f"{m[k]:.1%}" if m[k] is not None else "—" for k in ("Pass@1", "Mergeable@1")]
         lines.append(
-            f"| {name} | {m['Pass@1']:.1%} | {m['Mergeable@1']:.1%} | "
-            f"{cost} | {m['reviews']} | {m['incomplete']} |"
+            f"| {name} | {rates[0]} | {rates[1]} | {cost} | {m['reviews']} | {m['incomplete']} |"
+        )
+    if result.get("partial"):
+        lines.extend(
+            [
+                "",
+                f"Paused: {result['paused']} attempts waited for a plan usage limit or cap. "
+                "They count as neither passes nor failures. Rates use finished tasks only, "
+                "and agents are not compared. Rerun with --resume to finish.",
+            ]
         )
     lines.extend(
         [
