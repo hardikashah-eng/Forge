@@ -125,9 +125,11 @@ jobs:
       - name: Run the tests at base and head
         env:
           BASE_REF: ${{ needs.find.outputs.base }}
+        # 7200: two hours for each command (base and head each run the whole suite), because
+        # tests that install npm tools wait minutes for a network the sandbox doesn't have.
         run: |
           mkdir -p out && chmod 700 out
-          forge tests run --allow-exec --sandbox-user forge-sandbox \
+          forge tests run --allow-exec --sandbox-user forge-sandbox --timeout 7200 \
             --network isolated --setup-network allowlist --network-fallback refuse \
             --base "origin/${BASE_REF}" --head refs/forge/pr-head --out out/tests.json
 

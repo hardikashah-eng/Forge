@@ -89,6 +89,8 @@ jobs:
           forge proof-report replays/*/backtest.jsonl --out proof
           forge proof-coverage replays >> proof/proof.md
           cat proof/proof.md >> "$GITHUB_STEP_SUMMARY"
+          # Also in the job log, which the API serves without the artifact download.
+          cat proof/proof.md proof/dimension-verdicts.json
       - uses: actions/upload-artifact@v4
         with:
           name: proof

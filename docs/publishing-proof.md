@@ -17,7 +17,7 @@ Actions → **Proof replay** → *Run workflow* (manual only; it never runs on p
    including a partial file if it times out.
 2. **Report**: pools every shard with `forge proof-report` and appends `forge proof-coverage`,
    which lists planned versus scored PRs per repository so a missing shard is visible. The
-   report goes to the run summary and the `proof` artifact.
+   report goes to the run summary, the job log and the `proof` artifact.
 
 The workflow has read-only permissions and uses no secrets. On a public repository the
 runners are free; a full run takes roughly one to three hours of wall time.
