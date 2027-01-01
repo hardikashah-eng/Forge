@@ -66,7 +66,7 @@ def check(image: str, command: str, tree: Path) -> int:
     ).returncode
 
 
-def fake_agent(task: Path, agent: str, model: str) -> Path:
+def fake_agent(task: Path, agent: str, model: str, auth: str = "api-key") -> Path:
     dest = task.parent / "job" / "trial"
     root = dest / "artifacts" / "app"
     shutil.copytree(task / "environment" / "base", root)

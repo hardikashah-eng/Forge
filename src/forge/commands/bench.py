@@ -30,6 +30,14 @@ def options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider-cap", type=float, help="Externally enforced USD limit per trial")
     p.add_argument("--reviewed-prompts", type=Path, help="Reviewed task SHA to prompt SHA256 map")
     p.add_argument("--allow-provider", action="store_true", help="Permit provider API traffic")
+    p.add_argument(
+        "--claude-auth",
+        choices=["api-key", "plan"],
+        default="api-key",
+        help="plan: run claude-code on your Claude plan with CLAUDE_CODE_OAUTH_TOKEN",
+    )
+    p.add_argument("--plan-runs", type=int, help="Most plan trials this output may start")
+    p.add_argument("--plan-tokens", type=int, help="Stop starting plan trials past these tokens")
     p.add_argument("--image", default=harbor.IMAGE, help="Local pytest image with worker UID 10001")
     p.add_argument("--resume", action="store_true")
 
@@ -46,6 +54,12 @@ def add_parsers(sub: Any) -> None:
             p.add_argument("source", type=Path)
 
 
+def auth_for(args: argparse.Namespace, agent: str) -> str:
+    """Only claude-code can run on a Claude plan sign-in; every other agent uses its key."""
+    auth = getattr(args, "claude_auth", None) or "api-key"
+    return auth if agent == "claude-code" else "api-key"
+
+
 def plan(args: argparse.Namespace, count: int) -> trials.Row:
     if args.limit is None or args.trials is None:
         args = settings.configure(args)
@@ -54,7 +68,7 @@ def plan(args: argparse.Namespace, count: int) -> trials.Row:
     agents = (args.agents or "nop").split(",")
     if len(set(agents)) != len(agents):
         raise ValueError("duplicate agent")
-    paid = 0
+    paid = on_plan = 0
     for label in agents:
         name, _, model = label.partition("=")
         if label in ("oracle", "nop"):
@@ -63,11 +77,25 @@ def plan(args: argparse.Namespace, count: int) -> trials.Row:
             r"[A-Za-z0-9][A-Za-z0-9._:/+-]*", model
         ):
             raise ValueError("use nop, oracle or codex=MODEL,claude-code=MODEL,gemini-cli=MODEL")
-        paid += 1
+        if auth_for(args, name) == "plan":
+            on_plan += 1
+        else:
+            paid += 1
     cap = args.provider_cap or 0.0
     if not all(math.isfinite(v) and v >= 0 for v in (cap, args.budget)) or (paid and not cap):
         raise ValueError("paid agents need a positive externally enforced --provider-cap")
     cost = count * args.trials * paid * cap
+    extra: trials.Row = {}
+    if on_plan:
+        # A plan run sends no bill, so it is capped by trials started instead of dollars.
+        runs = count * args.trials * on_plan
+        limit = getattr(args, "plan_runs", None)
+        tokens = getattr(args, "plan_tokens", None)
+        if not limit or limit < 1 or (tokens is not None and tokens < 1):
+            raise ValueError("plan sign-in runs need a positive --plan-runs")
+        # The cap itself stays out of this proposal, which fixes the run's identity, so a
+        # later --resume may raise it.
+        extra = dict(auth="plan", plan_runs=runs)
     return dict(
         requested=args.limit,
         available=count,
@@ -76,6 +104,7 @@ def plan(args: argparse.Namespace, count: int) -> trials.Row:
         max_usd=cost,
         budget=args.budget,
         within_budget=cost <= args.budget,
+        **extra,
     )
 
 
@@ -83,6 +112,24 @@ def save(path: Path, row: trials.Row) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(row, indent=2, allow_nan=False))
     tmp.replace(path)
+
+
+def billed(agent: str, auth: str, usage: trials.Row) -> Any:
+    """Dollars the trial was billed. A plan run's dollars are Harbor's estimate, not a bill."""
+    if agent not in harbor.PROVIDERS:
+        return 0
+    return None if auth == "plan" else usage.get("cost_usd")
+
+
+def plan_stop(args: argparse.Namespace, ledger: trials.Row, rows: list[trials.Row]) -> str | None:
+    """Why no further plan trial may start now, or None."""
+    if ledger["started"] >= args.plan_runs:
+        return f"--plan-runs {args.plan_runs} trials already started"
+    cap = getattr(args, "plan_tokens", None)
+    used = sum(trials.tokens(r) for r in rows if r.get("auth") == "plan")
+    if cap is not None and used >= cap:
+        return f"--plan-tokens {cap} reached ({used} used)"
+    return None
 
 
 def compare(args: argparse.Namespace) -> trials.Row:
@@ -102,7 +149,7 @@ def compare(args: argparse.Namespace) -> trials.Row:
     for label in proposal["agents"]:
         agent = label.partition("=")[0]
         if op == "run" and agent in harbor.PROVIDERS:
-            key = harbor.PROVIDERS[agent][0]
+            key = harbor.credential(agent, auth_for(args, agent))
             if not args.allow_provider or not os.environ.get(key):
                 raise ValueError(f"provider execution requires --allow-provider and {key}")
     image_id = harbor.preflight(args.image, op == "run")
@@ -155,11 +202,16 @@ def compare(args: argparse.Namespace) -> trials.Row:
         dataset.require_reviewed_prompts(getattr(args, "reviewed_prompts", None), prompt_audits)
     if not result["within_budget"]:
         raise ValueError(f"planned cost exceeds budget: {result}")
+    if result.get("plan_runs", 0) > (getattr(args, "plan_runs", None) or 0):
+        raise ValueError(f"planned plan trials exceed --plan-runs: {result['plan_runs']}")
     identity = trials.digest([lock, image_id, proposal, args.trials, args.provider_cap])
     config = out / "run.json"
     if config.exists() and json.loads(config.read_text())["id"] != identity:
         raise ValueError("configuration changed, requalification requires a new output")
     save(config, {"id": identity, "plan": result})
+    ledger_path = out / "plan-ledger.json"
+    ledger = json.loads(ledger_path.read_text()) if ledger_path.exists() else {"started": 0}
+    halted: str | None = None
     rows = []
     for case in mined.cases:
         for label in result["agents"]:
@@ -171,23 +223,48 @@ def compare(args: argparse.Namespace) -> trials.Row:
                     row = json.loads(record.read_text())
                     if row["trial_id"] != tid:
                         raise ValueError("trial ID mismatch")
-                    if "error" not in row:
+                    if "error" not in row and "paused" not in row:
                         rows.append(row)
                         continue
                 folder.mkdir(exist_ok=True)
                 row = dict(trial_id=tid, agent=label, task=case.sha, attempt=repeat)
                 agent, _, model = label.partition("=")
+                auth = auth_for(args, agent) if agent in harbor.PROVIDERS else "api-key"
                 try:
                     existing = list((folder / "job").glob("*/result.json"))
                     if len(existing) == 1:
                         trial = existing[0].parent
                     elif op == "rejudge" or (folder / "started").exists():
                         raise ValueError("unresolved trial, refusing automatic rebilling")
+                    elif auth == "plan" and (reason := halted or plan_stop(args, ledger, rows)):
+                        row["paused"] = reason
+                        save(record, row)
+                        rows.append(row)
+                        continue
                     else:
                         task = folder / "task"
                         harbor.task(repo, case, task, agent, args.image)
                         (folder / "started").touch(exist_ok=False)
-                        trial = harbor.execute(task, agent, model)
+                        if auth == "plan":
+                            ledger["started"] += 1
+                            save(ledger_path, ledger)
+                        trial = harbor.execute(task, agent, model, auth)
+                    if agent in harbor.PROVIDERS:
+                        secret = os.environ.get(harbor.credential(agent, auth))
+                        leaked = harbor.scrub(folder, secret)
+                        if leaked:
+                            row["redacted_files"] = leaked
+                        if any("/artifacts/app/" in f"/{name}" for name in leaked):
+                            raise ValueError("agent wrote its credential into the workspace")
+                    if auth == "plan" and harbor.plan_limit(trial):
+                        # Not the agent's failure: park the attempt so --resume runs it again.
+                        halted = "plan usage limit reached, rerun with --resume after it resets"
+                        (folder / "job").rename(folder / f"paused-{ledger['started']}")
+                        (folder / "started").unlink()
+                        row["paused"] = halted
+                        save(record, row)
+                        rows.append(row)
+                        continue
                     workspace, raw = harbor.collect(trial)
                     if raw.get("agent_info", {}).get("name", agent) != agent:
                         raise ValueError("Harbor agent mismatch")
@@ -205,11 +282,13 @@ def compare(args: argparse.Namespace) -> trials.Row:
                         },
                         seconds=harbor.duration(raw),
                         agent_info=raw.get("agent_info"),
-                        cost_usd=usage.get("cost_usd") if agent in harbor.PROVIDERS else 0,
+                        cost_usd=billed(agent, auth, usage),
                         requested_isolation="docker/provider-allowlist"
                         if agent in harbor.PROVIDERS
                         else "docker/no-network",
                     )
+                    if auth == "plan":
+                        row["auth"] = "plan"
                     row.update(trials.judge(repo, case, workspace, folder, check))
                 except ERRORS as exc:
                     row["error"] = str(exc)
