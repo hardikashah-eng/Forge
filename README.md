@@ -226,7 +226,7 @@ Every PR presents its own scorecard: the built-in dimensions, each scored 0–10
 
 Rules for the scorecard:
 
-- **Each dimension gates on its own.** There is no blended average, so a strong score in one dimension can't hide a bad one.
+- **Each dimension gates on its own.** There is no blended average, so a strong score in one dimension can't hide a bad one. By default only deterministic checks gate: Compliance (with test integrity), Security, Breaks and Structure's new-cycle rule; the six scores the [first proof report](docs/proof/2026-12-20.md) found no better than PR size are shown but informational ([docs/default-gates.md](docs/default-gates.md)).
 - **No double counting.** Complexity and readability are measured on their own; maintainability covers tests, docs and dependencies only.
 - **Breaks is a count, not a percentage.** Any unplanned break blocks; a break declared in the PR (with its migration) goes to review instead.
 - **Aggregation keeps each dimension separate.** Across a multi-repo change set, the worst Risk, Breaks and Structure win; Scope adds up.

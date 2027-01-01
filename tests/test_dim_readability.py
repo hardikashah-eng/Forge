@@ -32,7 +32,7 @@ def test_long_deep_badly_named_code_scores_low(tmp_path: Path) -> None:
     assert by_id["nesting"].raw == 7
     assert by_id["naming"].raw is not None and by_id["naming"].raw > 0
     assert d.score is not None and d.score < 60
-    assert d.gate == "review"
+    assert d.extra.get("undemoted_gate", d.gate) == "review"  # informational by default
 
 
 def test_clear_code_scores_high(tmp_path: Path) -> None:

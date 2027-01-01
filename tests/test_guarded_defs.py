@@ -128,7 +128,7 @@ def test_complexity_scores_a_function_under_a_version_check(tmp_path: Path) -> N
     assert peak.raw == 18
     assert growth.raw is not None and growth.raw > 0.5
     assert any("route: complexity 1 → 18" in i.message for i in d.items)
-    assert d.score is not None and d.gate == "review"
+    assert d.score is not None and d.extra.get("undemoted_gate", d.gate) == "review"
 
 
 def test_readability_measures_a_function_under_a_version_check(tmp_path: Path) -> None:

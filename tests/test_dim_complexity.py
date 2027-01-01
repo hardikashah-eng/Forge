@@ -31,7 +31,8 @@ def test_more_tangled_code_scores_worse(tmp_path: Path) -> None:
     assert growth.raw is not None and growth.raw > 0.5  # clamped to the bad anchor
     assert peak.raw == 18
     assert d.score is not None and d.score > 50
-    assert d.gate == "review"
+    # Complexity is informational by default (docs/default-gates.md); its own gate is kept
+    assert d.extra.get("undemoted_gate", d.gate) == "review"
     assert any("1 → 18" in i.message for i in d.items)
 
 

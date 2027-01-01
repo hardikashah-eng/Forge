@@ -39,7 +39,7 @@ def test_critical_bug_prone_code_goes_to_review(tmp_path: Path) -> None:
     assert by_id["churn"] == 7
     # c = 1.0; p = 0.30 + 0.2*(7/20) + 0.20 = 0.57 -> 57
     assert d.score == 57
-    assert d.gate == "review"
+    assert d.extra.get("undemoted_gate", d.gate) == "review"  # informational by default
 
 
 def test_concurrency_counts_as_risky_change_type(tmp_path: Path) -> None:
