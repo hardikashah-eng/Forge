@@ -428,6 +428,7 @@ One tool per row, in alphabetical order:
 | `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |
 | `qualify_agent` | Run an agent on a qualification suite in the sandbox |
 | `run_tests` | Run the tests the way the gate does, as a local preview (results count as untrusted) |
+| `safety_evidence` | Which qualification record field answers each ISO 26262-8 clause 11 and ASPICE evidence item, and which ones Forge leaves to the team ([docs/safety-evidence.md](docs/safety-evidence.md)) |
 | `scan_repo` | The riskiest-looking files from history: bug fixes, churn, fan-in, tests, owners |
 | `score_change_set` | Linked PRs across repos scored as one change |
 | `score_pr` | The full scorecard CI will post, with one gate and fingerprint |
