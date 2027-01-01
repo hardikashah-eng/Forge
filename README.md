@@ -8,7 +8,7 @@ The score is **agent-blind and reproducible**: whichever coding agent writes the
 
 Every PR gets a **scorecard** of built-in dimensions, each with a locked formula in [`spec/scoring/`](spec/scoring/): risk, security (from trusted scanner reports), breaks, maintainability, reusability, complexity, readability, structure, scope and compliance (build, type, lint, test and language standards). Teams can add their own, such as a regulatory requirement, with one reviewed YAML file.
 
-It ships as **one MCP server plus one skill**. First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
+It ships with **one MCP server**, the core Forge skill and [optional automotive investigation skills](docs/automotive.md). First it scans a repo and drafts a risk profile. You review that draft, and the reviewed profile becomes the ground truth that every PR is judged against. Across repos, linked PRs are scored and merged as one change set, so risk adds up instead of hiding in pieces.
 
 > **Status (December 2026):** the compliance gate and the scorecard are working and gate this repo's own PRs. The risk-profile workflow, agent permissions and validation against real regressions are next. See [Status](#status).
 
@@ -409,6 +409,7 @@ One tool per row, in alphabetical order:
 |---|---|
 | `agent_commits` | Which commits in a change an agent made, with the evidence, and Compliance after each agent commit; shown, never scored ([docs/agent-commits.md](docs/agent-commits.md)) |
 | `agent_record` | An agent's registry history: qualifications, decisions, track record ([docs/agents.md](docs/agents.md)) |
+| `analyze_drive_replay` | Compare exported DRIVE timing and fallback evidence with the [automotive skills](docs/automotive.md) |
 | `check_agent` | Whether PRs from an account may merge: onboarded, current, the qualified version |
 | `check_compliance` | Type, lint, format, rules and test integrity per language, plus test bypass |
 | `check_tests` | Fast, tool-free: tests removed, skipped or weakened, and tests switched off in CI/config |

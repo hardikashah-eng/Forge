@@ -1,0 +1,147 @@
+{
+  "baseline": {
+    "build": "old",
+    "hardware": "Thor-synthetic",
+    "bsp": "test-1",
+    "power_mode": "fixed",
+    "workload": "replay-9",
+    "clock": "bench",
+    "trace": "run-0",
+    "cycles": [
+      {
+        "scenario": "turn",
+        "cycle": 1,
+        "capture": 100,
+        "ready": 170,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 40,
+          "cuda_sync_ms": 3,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      },
+      {
+        "scenario": "turn",
+        "cycle": 2,
+        "capture": 200,
+        "ready": 270,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 40,
+          "cuda_sync_ms": 3,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      },
+      {
+        "scenario": "turn",
+        "cycle": 3,
+        "capture": 300,
+        "ready": 370,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 40,
+          "cuda_sync_ms": 3,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      }
+    ]
+  },
+  "candidate": {
+    "build": "new",
+    "hardware": "Thor-synthetic",
+    "bsp": "test-1",
+    "power_mode": "fixed",
+    "workload": "replay-9",
+    "clock": "bench",
+    "trace": "run-1",
+    "cycles": [
+      {
+        "scenario": "turn",
+        "cycle": 1,
+        "capture": 100,
+        "ready": 170,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 40,
+          "cuda_sync_ms": 3,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      },
+      {
+        "scenario": "turn",
+        "cycle": 2,
+        "capture": 200,
+        "ready": 270,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 40,
+          "cuda_sync_ms": 3,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      },
+      {
+        "scenario": "turn",
+        "cycle": 3,
+        "capture": 300,
+        "ready": 410,
+        "approved": true,
+        "metrics": {
+          "copy_mb": 140,
+          "cuda_sync_ms": 21,
+          "wake_ms": 1,
+          "prefill_ms": 14,
+          "queue_ms": 2,
+          "gpu_mhz": 1200,
+          "temp_c": 60,
+          "throttle_ms": 0
+        }
+      }
+    ]
+  },
+  "policy": {
+    "level": "L4",
+    "deadline_ms": 100,
+    "max_misses": 0,
+    "expected": {
+      "turn": 3
+    },
+    "required_checks": [
+      "hazards"
+    ]
+  },
+  "checks": {
+    "hazards": {
+      "result": "pass",
+      "evidence": "test-hazards"
+    },
+    "autonomous_fallback": {
+      "result": "pass",
+      "evidence": "test-autonomous_fallback"
+    }
+  }
+}
