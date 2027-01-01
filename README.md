@@ -78,7 +78,7 @@ The steps of [docs/roadmap.md](docs/roadmap.md), in build order. ✅ on `main`, 
 
 #### 9. Cross-repo enforcement and dashboard
 
-🟡 Change-set scoring and `forge agent compare`. Linked PRs merge together or not at all: `forge linked-merge` holds every member's *Forge linked merge* status (GitHub and GitLab) until the whole set is approved, green and mergeable at the scored commits; a push to any member resets all, the status names the member that blocks and the merge order, and a member merged alone flags the set as broken on the others. Forge never merges ([docs/linked-merge.md](docs/linked-merge.md)). ⬜ Bitbucket members and a reference gate workflow for linked merges; governance dashboard.
+🟡 Change-set scoring and `forge agent compare`. Linked PRs merge together or not at all: `forge linked-merge` holds every member's *Forge linked merge* status (GitHub and GitLab) until the whole set is approved, green and mergeable at the scored commits; a push to any member resets all, the status names the member that blocks and the merge order, and a member merged alone flags the set as broken on the others. Forge never merges ([docs/linked-merge.md](docs/linked-merge.md)). `forge bench-published` scores agents' published benchmark patches as pull requests, with no agent run: Mergeable@1 beside Pass@1, test tampering, leftover files and size against the task's own fix ([docs/published-patches.md](docs/published-patches.md)); the first run, 10 SWE-bench Lite agents on 62 tasks, is in [docs/benchmarks/2026-12-31-swebench-lite-published.md](docs/benchmarks/2026-12-31-swebench-lite-published.md). ⬜ Bitbucket members and a reference gate workflow for linked merges; governance dashboard.
 
 ---
 

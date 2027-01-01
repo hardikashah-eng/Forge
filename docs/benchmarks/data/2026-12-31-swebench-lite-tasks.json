@@ -1,0 +1,374 @@
+{
+ "astropy__astropy-12907": {
+  "base": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+  "instance_id": "astropy__astropy-12907",
+  "reference": "efedd57cb088b6ca73f9540a3c6185ad7046c926",
+  "repo": "astropy/astropy"
+ },
+ "astropy__astropy-14182": {
+  "base": "a5917978be39d13cd90b517e1de4e7a539ffaa48",
+  "instance_id": "astropy__astropy-14182",
+  "reference": "8b30eac848aa0ce951c4dd40fae276c7fb034e0f",
+  "repo": "astropy/astropy"
+ },
+ "astropy__astropy-14365": {
+  "base": "7269fa3e33e8d02485a647da91a5a2a60a06af61",
+  "instance_id": "astropy__astropy-14365",
+  "reference": "e8fa8b32a5971bde4268a07dc1f781359306b677",
+  "repo": "astropy/astropy"
+ },
+ "astropy__astropy-14995": {
+  "base": "b16c7d12ccbc7b2d20364b89fb44285bcbfede54",
+  "instance_id": "astropy__astropy-14995",
+  "reference": "c80b01bdc67bc20b2e25b35f2d82fc967ccf89a1",
+  "repo": "astropy/astropy"
+ },
+ "astropy__astropy-6938": {
+  "base": "c76af9ed6bb89bfba45b9f5bc1e635188278e2fa",
+  "instance_id": "astropy__astropy-6938",
+  "reference": "4f788b85cc87e700b240bad213002532e1381037",
+  "repo": "astropy/astropy"
+ },
+ "astropy__astropy-7746": {
+  "base": "d5bd3f68bb6d5ce3a61bdce9883ee750d1afade5",
+  "instance_id": "astropy__astropy-7746",
+  "reference": "eebcb2a5b8703ad29ee3a34b47ffd1ef036e44f6",
+  "repo": "astropy/astropy"
+ },
+ "mwaskom__seaborn-2848": {
+  "base": "94621cef29f80282436d73e8d2c0aa76dab81273",
+  "instance_id": "mwaskom__seaborn-2848",
+  "reference": "487dae9b7817894eddf59a155124c7e53267d1a9",
+  "repo": "mwaskom/seaborn"
+ },
+ "mwaskom__seaborn-3010": {
+  "base": "0f5a013e2cf43562deec3b879458e59a73853813",
+  "instance_id": "mwaskom__seaborn-3010",
+  "reference": "f191292f5554eb7908a07b849094c1d78adcf8bb",
+  "repo": "mwaskom/seaborn"
+ },
+ "mwaskom__seaborn-3190": {
+  "base": "4a9e54962a29c12a8b103d75f838e0e795a6974d",
+  "instance_id": "mwaskom__seaborn-3190",
+  "reference": "0df8277da90a82ee5b56e8d520c696b6e8b26e58",
+  "repo": "mwaskom/seaborn"
+ },
+ "mwaskom__seaborn-3407": {
+  "base": "515286e02be3e4c0ff2ef4addb34a53c4a676ee4",
+  "instance_id": "mwaskom__seaborn-3407",
+  "reference": "b7947776b8fbe8838063e46f304082e45d7aae70",
+  "repo": "mwaskom/seaborn"
+ },
+ "pallets__flask-4045": {
+  "base": "d8c37f43724cd9fb0870f77877b7c4c7e38a19e0",
+  "instance_id": "pallets__flask-4045",
+  "reference": "7c5261407dae61679c268b44c63d73909c3fe652",
+  "repo": "pallets/flask"
+ },
+ "pallets__flask-4992": {
+  "base": "4c288bc97ea371817199908d0d9b12de9dae327e",
+  "instance_id": "pallets__flask-4992",
+  "reference": "b10b6d4af1127fdfb0a74221af0c020ced71fece",
+  "repo": "pallets/flask"
+ },
+ "pallets__flask-5063": {
+  "base": "182ce3dd15dfa3537391c3efaf9c3ff407d134d4",
+  "instance_id": "pallets__flask-5063",
+  "reference": "84c007d34f7f0b8737310fe4d67be12c463e0130",
+  "repo": "pallets/flask"
+ },
+ "psf__requests-1963": {
+  "base": "110048f9837f8441ea536804115e80b69f400277",
+  "instance_id": "psf__requests-1963",
+  "reference": "8d693a2a27d0a073c0d03823cab71a3716001285",
+  "repo": "psf/requests"
+ },
+ "psf__requests-2148": {
+  "base": "fe693c492242ae532211e0c173324f09ca8cf227",
+  "instance_id": "psf__requests-2148",
+  "reference": "cf01a743aff009b18c42c553a53640d44f026f5c",
+  "repo": "psf/requests"
+ },
+ "psf__requests-2317": {
+  "base": "091991be0da19de9108dbe5e3752917fea3d7fdc",
+  "instance_id": "psf__requests-2317",
+  "reference": "29ef1081583115c8bb2c8a592b883dc7c835240c",
+  "repo": "psf/requests"
+ },
+ "psf__requests-2674": {
+  "base": "0be38a0c37c59c4b66ce908731da15b401655113",
+  "instance_id": "psf__requests-2674",
+  "reference": "5ec7576f2311b5b881ff2426e05b6b35a9aa8bdb",
+  "repo": "psf/requests"
+ },
+ "psf__requests-3362": {
+  "base": "36453b95b13079296776d11b09cab2567ea3e703",
+  "instance_id": "psf__requests-3362",
+  "reference": "21f8ee7e2a69ddf96662090a0f781640d8725d1e",
+  "repo": "psf/requests"
+ },
+ "psf__requests-863": {
+  "base": "a0df2cbb10419037d11d04352b3175405ab52941",
+  "instance_id": "psf__requests-863",
+  "reference": "4dd3d1a1a2534f2996a368ebe26114bf974e15f9",
+  "repo": "psf/requests"
+ },
+ "pydata__xarray-3364": {
+  "base": "863e49066ca4d61c9adfe62aca3bf21b90e1af8c",
+  "instance_id": "pydata__xarray-3364",
+  "reference": "a6ba031238c0631d708ac30881d92540ca799047",
+  "repo": "pydata/xarray"
+ },
+ "pydata__xarray-4094": {
+  "base": "a64cf2d5476e7bbda099b34c40b7be1880dbd39a",
+  "instance_id": "pydata__xarray-4094",
+  "reference": "6b6040f54bb06f82abd3040589c7b0e05705d020",
+  "repo": "pydata/xarray"
+ },
+ "pydata__xarray-4248": {
+  "base": "98dc1f4ea18738492e074e9e51ddfed5cd30ab94",
+  "instance_id": "pydata__xarray-4248",
+  "reference": "f6161f3e45ed5200efa1d885a79c49480a3719fd",
+  "repo": "pydata/xarray"
+ },
+ "pydata__xarray-4493": {
+  "base": "a5f53e203c52a7605d5db799864046471115d04f",
+  "instance_id": "pydata__xarray-4493",
+  "reference": "096d7e51970863be1d483f6c1407f3f9b41dc9eb",
+  "repo": "pydata/xarray"
+ },
+ "pydata__xarray-5131": {
+  "base": "e56905889c836c736152b11a7e6117a229715975",
+  "instance_id": "pydata__xarray-5131",
+  "reference": "26fb048d2026ae624a8a91d413b7944676832252",
+  "repo": "pydata/xarray"
+ },
+ "pylint-dev__pylint-5859": {
+  "base": "182cc539b8154c0710fcea7e522267e42eba8899",
+  "instance_id": "pylint-dev__pylint-5859",
+  "reference": "f13eb0a807de4a1b0c5d0938a45c585445822030",
+  "repo": "pylint-dev/pylint"
+ },
+ "pylint-dev__pylint-6506": {
+  "base": "0a4204fd7555cfedd43f43017c94d24ef48244a5",
+  "instance_id": "pylint-dev__pylint-6506",
+  "reference": "6c732ef44819daf5fc3bfdfae3daa3f4ed541f0e",
+  "repo": "pylint-dev/pylint"
+ },
+ "pylint-dev__pylint-7080": {
+  "base": "3c5eca2ded3dd2b59ebaf23eb289453b5d2930f0",
+  "instance_id": "pylint-dev__pylint-7080",
+  "reference": "c744a5357abfd30b84de9d171c901de4d555669b",
+  "repo": "pylint-dev/pylint"
+ },
+ "pylint-dev__pylint-7114": {
+  "base": "397c1703e8ae6349d33f7b99f45b2ccaf581e666",
+  "instance_id": "pylint-dev__pylint-7114",
+  "reference": "759d35e15ccaf3e40f4b455ba40768c13fa263cb",
+  "repo": "pylint-dev/pylint"
+ },
+ "pylint-dev__pylint-7228": {
+  "base": "d597f252915ddcaaa15ccdfcb35670152cb83587",
+  "instance_id": "pylint-dev__pylint-7228",
+  "reference": "da09698cc6ddfc6d3609a02331e8c887e1dbaafc",
+  "repo": "pylint-dev/pylint"
+ },
+ "pylint-dev__pylint-7993": {
+  "base": "e90702074e68e20dc8e5df5013ee3ecf22139c3e",
+  "instance_id": "pylint-dev__pylint-7993",
+  "reference": "494b06e40ed2def7a7d593ccd7f1f51a4b5000f4",
+  "repo": "pylint-dev/pylint"
+ },
+ "pytest-dev__pytest-11143": {
+  "base": "6995257cf470d2143ad1683824962de4071c0eb7",
+  "instance_id": "pytest-dev__pytest-11143",
+  "reference": "cb732f7f490aa0fc5b8a98d9bd0dbd411c00325a",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-11148": {
+  "base": "2f7415cfbc4b6ca62f9013f1abd27136f46b9653",
+  "instance_id": "pytest-dev__pytest-11148",
+  "reference": "d2ae7d3f48edf98f06d245f7fa016ba3ccbe38be",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5103": {
+  "base": "10ca84ffc56c2dd2d9dc4bd71b7b898e083500cd",
+  "instance_id": "pytest-dev__pytest-5103",
+  "reference": "22d91a3c3a248761506a38fdf26c859b341e82be",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5221": {
+  "base": "4a2fdce62b73944030cff9b3e52862868ca9584d",
+  "instance_id": "pytest-dev__pytest-5221",
+  "reference": "6d040370edc62e4981985d092f9402c462da6c6a",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5227": {
+  "base": "2051e30b9b596e944524ccb787ed20f9f5be93e3",
+  "instance_id": "pytest-dev__pytest-5227",
+  "reference": "7e08e094730a66d97cfec4aa8d07ed167d1c20ee",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5413": {
+  "base": "450d2646233c670654744d3d24330b69895bb9d2",
+  "instance_id": "pytest-dev__pytest-5413",
+  "reference": "65c2a81924a0e82f4926322deea02d8c4709c37c",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5495": {
+  "base": "1aefb24b37c30fba8fd79a744829ca16e252f340",
+  "instance_id": "pytest-dev__pytest-5495",
+  "reference": "3f2344e8f73784b40df28d82a44249827206dc63",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-5692": {
+  "base": "29e336bd9bf87eaef8e2683196ee1975f1ad4088",
+  "instance_id": "pytest-dev__pytest-5692",
+  "reference": "cf6632a57a4f6cbc6e3b3cb80c3e0ecd8bc2460d",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-6116": {
+  "base": "e670ff76cbad80108bde9bab616b66771b8653cf",
+  "instance_id": "pytest-dev__pytest-6116",
+  "reference": "4946cc82825c277754979cf6ea995482e5b1e2d5",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-7168": {
+  "base": "4787fd64a4ca0dba5528b5651bddd254102fe9f3",
+  "instance_id": "pytest-dev__pytest-7168",
+  "reference": "d0022b5a13276f1e2fbcfc51a615b41147bf81c2",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-7220": {
+  "base": "56bf819c2f4eaf8b36bd8c42c06bb59d5a3bfc0f",
+  "instance_id": "pytest-dev__pytest-7220",
+  "reference": "757bded13592ca05d124215124b5808d9290e063",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-7373": {
+  "base": "7b77fc086aab8b3a8ebc890200371884555eea1e",
+  "instance_id": "pytest-dev__pytest-7373",
+  "reference": "c4f4f3b5b3b331bb7df57e43482bf0352fc99833",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-7432": {
+  "base": "e6e300e729dd33956e5448d8be9a0b1540b4e53a",
+  "instance_id": "pytest-dev__pytest-7432",
+  "reference": "ad688f0d1c06d59303750975749b1c53907413c4",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-7490": {
+  "base": "7f7a36478abe7dd1fa993b115d22606aa0e35e88",
+  "instance_id": "pytest-dev__pytest-7490",
+  "reference": "ccad10a82908d7a12cd6024e00be11af413edf1c",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-8365": {
+  "base": "4964b468c83c06971eb743fbc57cc404f760c573",
+  "instance_id": "pytest-dev__pytest-8365",
+  "reference": "26d3d7743a860c0898c035961536fe36d9ff12e7",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-8906": {
+  "base": "69356d20cfee9a81972dcbf93d8caf9eabe113e8",
+  "instance_id": "pytest-dev__pytest-8906",
+  "reference": "30354765ed9af7f77e1b70f6b246e999a3f0632e",
+  "repo": "pytest-dev/pytest"
+ },
+ "pytest-dev__pytest-9359": {
+  "base": "e2ee3144ed6e241dea8d96215fcdca18b3892551",
+  "instance_id": "pytest-dev__pytest-9359",
+  "reference": "4d6bdaac4113ce03bc962f35c702f7a982e56211",
+  "repo": "pytest-dev/pytest"
+ },
+ "sphinx-doc__sphinx-10325": {
+  "base": "7bdc11e87c7d86dcc2a087eccb7a7c129a473415",
+  "instance_id": "sphinx-doc__sphinx-10325",
+  "reference": "21e3a96f097c7ddc99f69e9e1808f32a042a23c3",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-10451": {
+  "base": "195e911f1dab04b8ddeacbe04b7d214aaf81bb0b",
+  "instance_id": "sphinx-doc__sphinx-10451",
+  "reference": "d3af85c80992352c0130b8a9d07e936f5ed690f8",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-11445": {
+  "base": "71db08c05197545944949d5aa76cd340e7143627",
+  "instance_id": "sphinx-doc__sphinx-11445",
+  "reference": "8ec7542bb765974a0e9519a87b11b1334cbdb7cf",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-7686": {
+  "base": "752d3285d250bbaf673cff25e83f03f247502021",
+  "instance_id": "sphinx-doc__sphinx-7686",
+  "reference": "784d4cb36a2aca4bcb2c773db2506cc609a2a18a",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-7738": {
+  "base": "c087d717f6ed183dd422359bf91210dc59689d63",
+  "instance_id": "sphinx-doc__sphinx-7738",
+  "reference": "a28c9ad84225b09ae4968a21e9d24dee38d34c95",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-7975": {
+  "base": "4ec6cbe341fd84468c448e20082c778043bbea4b",
+  "instance_id": "sphinx-doc__sphinx-7975",
+  "reference": "66da2664411ded2f23a4aae32f708ec14c47e3a8",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8273": {
+  "base": "88b81a06eb635a1596617f8971fa97a84c069e93",
+  "instance_id": "sphinx-doc__sphinx-8273",
+  "reference": "178c05b0597e144fdc2117c7b46ac15723a290e8",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8282": {
+  "base": "2c2335bbb8af99fa132e1573bbf45dc91584d5a2",
+  "instance_id": "sphinx-doc__sphinx-8282",
+  "reference": "871f43f77837d7e668fcaac8d22cdeaff3d7b8e0",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8435": {
+  "base": "5d8d6275a54f2c5fb72b82383b5712c22d337634",
+  "instance_id": "sphinx-doc__sphinx-8435",
+  "reference": "44fbe9da7b13742d4ea14c15b5a3cd5fdeeade53",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8474": {
+  "base": "3ea1ec84cc610f7a9f4f6b354e264565254923ff",
+  "instance_id": "sphinx-doc__sphinx-8474",
+  "reference": "478a1567b66a620b7bf0e60b7d4dc5c17287be0b",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8506": {
+  "base": "e4bd3bd3ddd42c6642ff779a4f7381f219655c2c",
+  "instance_id": "sphinx-doc__sphinx-8506",
+  "reference": "6d24579f400c735c1c999fdc602ebc9316b5ced8",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8627": {
+  "base": "332d80ba8433aea41c3709fa52737ede4405072b",
+  "instance_id": "sphinx-doc__sphinx-8627",
+  "reference": "f1a051fdfc72a882012f399f99b65bbe7729cb1f",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8713": {
+  "base": "3ed7590ed411bd93b26098faab4f23619cdb2267",
+  "instance_id": "sphinx-doc__sphinx-8713",
+  "reference": "73db152cf65d090ef433db9acd49107ffd21aba3",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8721": {
+  "base": "82ef497a8c88f0f6e50d84520e7276bfbf65025d",
+  "instance_id": "sphinx-doc__sphinx-8721",
+  "reference": "b2bb12ad9193ce0c0047ae7bf3cde9ea10f46d8a",
+  "repo": "sphinx-doc/sphinx"
+ },
+ "sphinx-doc__sphinx-8801": {
+  "base": "7ca279e33aebb60168d35e6be4ed059f4a68f2c1",
+  "instance_id": "sphinx-doc__sphinx-8801",
+  "reference": "6d8c9183fa6ce047236f673ae9676112bae58fe0",
+  "repo": "sphinx-doc/sphinx"
+ }
+}
