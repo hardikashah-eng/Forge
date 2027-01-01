@@ -347,7 +347,10 @@ def _py_skip_decorated(decorators: list[ast.expr]) -> bool:
 
 def _python_tests(tree: ast.Module) -> list[TestCase]:
     """Every ``test*`` function, also inside ``Test*`` classes, with its assertion counts
-    and whether a decorator, its class or a skip call inside it skips it."""
+    and whether a decorator, its class or a skip call inside it skips it. An assertion is an
+    ``assert`` statement or a call to anything named ``assert*`` or ``raises``, whether
+    called as an attribute (``self.assertEqual``, ``np.testing.assert_allclose``) or by a
+    name imported on its own (``assert_identical``, ``raises``)."""
     found: list[TestCase] = []
 
     def visit(body: list[ast.stmt], class_skipped: bool, prefix: str) -> None:
@@ -373,7 +376,12 @@ def _python_tests(tree: ast.Module) -> list[TestCase]:
                         if attr in ("skip", "skipTest", "xfail"):
                             skip_call = True
                     elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
-                        if sub.func.id in ("skip", "xfail"):
+                        # Imported helpers count like their attribute form: numpy's
+                        # assert_array_equal, xarray's assert_identical, pytest's raises.
+                        name = sub.func.id
+                        if name.startswith("assert") or name == "raises":
+                            asserts += 1
+                        if name in ("skip", "xfail"):
                             skip_call = True
                     if _py_is_trivial(sub):
                         trivial += 1
