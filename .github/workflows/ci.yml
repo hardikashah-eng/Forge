@@ -9,9 +9,32 @@ permissions:
   contents: read
 
 jobs:
-  lint-type-test:
-    name: Lint, type check, test
+  lint-type:
+    name: Lint and type check
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Format (ruff format)
+        run: ruff format --check .
+      - name: Type check (mypy --strict)
+        run: mypy src tests
+
+  # The suite is split into 10 smaller suites that run side by side (tools/split_tests.py
+  # deals every tests/test_*.py file to exactly one of them, by size).
+  tests:
+    name: Tests (${{ matrix.suite }}/10)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,11 +56,27 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-format-18
       - name: Install
         run: python -m pip install -e ".[dev]"
-      - name: Lint (ruff)
-        run: ruff check .
-      - name: Format (ruff format)
-        run: ruff format --check .
-      - name: Type check (mypy --strict)
-        run: mypy src tests
-      - name: Test
-        run: pytest -q
+      - name: Test (suite ${{ matrix.suite }} of 10)
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          files="$(python tools/split_tests.py "${SUITE}/10")"
+          # an empty suite would make pytest run everything; fail instead
+          test -n "$files" || { echo "suite ${SUITE}/10 has no test files"; exit 1; }
+          # shellcheck disable=SC2086 # one path per word
+          pytest -q $files
+
+  # One check that passes only when linting, type checking and all 10 suites passed.
+  lint-type-test:
+    name: Lint, type check, test
+    needs: [lint-type, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          LINT: ${{ needs.lint-type.result }}
+          TESTS: ${{ needs.tests.result }}
+        run: |
+          echo "lint and type check: ${LINT}; test suites: ${TESTS}"
+          test "$LINT" = success && test "$TESTS" = success

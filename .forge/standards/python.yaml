@@ -16,3 +16,20 @@ checks:
       "tools/**": ["S603", "S607"]
   format:
     line_length: 100
+
+# How the gate's trusted job runs Forge's own tests (forge tests run). The suite takes longer
+# than one command's 30-minute limit when it runs serially, so it runs as 10 parallel
+# workers (pytest-xdist), whole files per worker. Setup is the default plus a pinned
+# pytest-xdist, so a PR branched before xdist joined the dev extra still gets it.
+tests:
+  setup:
+    - "python -m venv --system-site-packages .forge-venv"
+    - >-
+      if [ -f pyproject.toml ] || [ -f setup.py ]; then
+      .forge-venv/bin/python -m pip install -q -e ".[dev]"
+      || .forge-venv/bin/python -m pip install -q -e .; fi
+    - '.forge-venv/bin/python -c "import pytest" || .forge-venv/bin/python -m pip install -q pytest'
+    - '.forge-venv/bin/python -m pip install -q "pytest-xdist==3.9.0"'
+  run: >-
+    .forge-venv/bin/python -m pytest -p no:cacheprovider -o addopts= -q
+    -n 10 --dist loadfile --junitxml={report}/junit.xml
