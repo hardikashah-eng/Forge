@@ -248,7 +248,13 @@ def compare(args: argparse.Namespace) -> trials.Row:
                         if auth == "plan":
                             ledger["started"] += 1
                             save(ledger_path, ledger)
-                        trial = harbor.execute(task, agent, model, auth)
+                        # API-key runs keep the original call, so existing callers
+                        # and test doubles of execute() stay valid.
+                        trial = (
+                            harbor.execute(task, agent, model, auth)
+                            if auth == "plan"
+                            else harbor.execute(task, agent, model)
+                        )
                     if agent in harbor.PROVIDERS:
                         secret = os.environ.get(harbor.credential(agent, auth))
                         leaked = harbor.scrub(folder, secret)
