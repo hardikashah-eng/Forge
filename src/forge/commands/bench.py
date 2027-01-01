@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from forge import gitutil, suite, suite_mine
-from forge.bench import dataset, settings, trials
+from forge.bench import dataset, harbor_import, settings, trials
 from forge.execution import harbor
 
 ERRORS = (ValueError, OSError, subprocess.SubprocessError, KeyError, gitutil.GitError)
@@ -42,7 +42,7 @@ def add_parsers(sub: Any) -> None:
         p = verbs.add_parser(op)
         options(p)
         if op == "import":
-            p.add_argument("--format", choices=["repo2bench"], default="repo2bench")
+            p.add_argument("--format", choices=["repo2bench", "harbor"], default="repo2bench")
             p.add_argument("source", type=Path)
 
 
@@ -221,9 +221,12 @@ def compare(args: argparse.Namespace) -> trials.Row:
     return result
 
 
+IMPORTERS = {"harbor": harbor_import.from_args}
+
+
 def launch(args: argparse.Namespace) -> int:
     try:
-        result = compare(args)
+        result = IMPORTERS.get(getattr(args, "format", ""), compare)(args)
         print(json.dumps(result, indent=2))
         return int(any("error" in r for r in result.get("trials", [])))
     except ERRORS as exc:
