@@ -418,11 +418,13 @@ One tool per row, in alphabetical order:
 | `detect_drift` | Where the reviewed risk profile no longer fits: hot spots, reverts, stale rules, with a proposal |
 | `explain_score` | Why a dimension scored what it did, signal by signal |
 | `get_formula` | A dimension's locked 0–100 formula |
+| `inspect_farm_issue` | Identify [Farm](docs/farm.md) coverage gaps from supplied incident and bench evidence |
 | `label_outcomes` | What happened to each merged PR: reverted, regression-linked or SZZ-traced |
 | `list_dimensions` | The dimensions and their specs |
 | `list_languages` | Languages and their pinned tools |
 | `list_standards` | Each language's rules and which ones are enforced |
 | `mutation_report` | Mutation testing on the changed Python lines: which small breaks the tests catch; shown, never scored ([docs/mutation-testing.md](docs/mutation-testing.md)) |
+| `plan_hil_recovery` | Preview [Farm bench recovery](docs/farm.md) on a supplied snapshot without scheduler access |
 | `propose_profile` | Draft a risk profile with a reason and confidence per rule, for review |
 | `propose_standards` | Draft each language's standards from the repo's own linter configs, for review |
 | `provenance_report` | Who wrote each added line (AI, human, mixed, unknown) from Agent Trace and Git AI records |

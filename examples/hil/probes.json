@@ -1,0 +1,10 @@
+{
+  "session":"trial-1",
+  "bench":"thor-01",
+  "probes":[
+    {"vendor":"trace32","executable":"/opt/farm/bin/checked-t32mcp","tool":"trace32_get_status"},
+    {"vendor":"winidea","executable":"/opt/farm/bin/checked-winidea","tool":"REPLACE_WITH_AUDITED_STATUS_TOOL"},
+    {"vendor":"nsight","executable":"/opt/nvidia/bin/nsys"},
+    {"vendor":"sanitizer","executable":"/opt/nvidia/bin/compute-sanitizer"}
+  ]
+}
