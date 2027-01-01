@@ -29,6 +29,10 @@ _SHA = re.compile(r"@[0-9a-f]{40}\Z")
 _USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^\s'\"#]+)")
 _FORGE_RUN = re.compile(r"\bforge\s+(?:score|post)\b")
 _FORGE_ACTION = re.compile(r"(?:^|/)forge(?:@|/|\Z)", re.IGNORECASE)
+# Forge Lite: `forge score --lite`, or a caller of Forge's reusable lite.yml (`forge init`).
+_FORGE_LITE = re.compile(
+    r"\bforge\s+score\s+--lite\b|/forge/\.github/workflows/lite\.yml@", re.IGNORECASE
+)
 _SARIF_ARG = re.compile(r"--sarif\b|\bFORGE_SARIF\b")
 
 
@@ -124,7 +128,9 @@ def load_workflows(setup: Setup) -> list[Workflow]:
 
 
 def is_gate(workflow: Workflow) -> bool:
-    """A workflow that scores or posts with Forge, or uses Forge's action."""
+    """A workflow that scores or posts with Forge, or uses Forge's action (not Forge Lite)."""
+    if _FORGE_LITE.search(workflow.text):
+        return False
     if _FORGE_RUN.search(workflow.text):
         return True
     return any(_FORGE_ACTION.search(str(s.get("uses", ""))) for _, s in workflow.steps())
@@ -159,8 +165,20 @@ def check_policy(setup: Setup) -> list[Check]:
 # --- gate workflows ------------------------------------------------------------------
 
 
+def is_lite(workflow: Workflow) -> bool:
+    """Forge Lite: a day-one check on pull_request, not the trusted gate."""
+    return bool(_FORGE_LITE.search(workflow.text))
+
+
 def check_gate_present(setup: Setup) -> list[Check]:
     gates = [w for w in setup.workflows if is_gate(w)]
+    lite = [w for w in setup.workflows if is_lite(w)]
+    if lite and not gates:
+        return [Check("gate.workflow", "warn", f"Forge Lite runs in {lite[0].path}: it posts "
+                      "scorecards but runs on pull_request, so a PR can switch it off, and it "
+                      "runs no tests",
+                      "To enforce, add forge-request.yml and forge-gate.yml (docs/lite.md).",
+                      lite[0].path)]  # fmt: skip
     if gates:
         names = ", ".join(w.path for w in gates)
         return [Check("gate.workflow", "ok", f"gate workflow found: {names}")]

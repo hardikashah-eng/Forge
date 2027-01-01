@@ -1,0 +1,102 @@
+# Forge Lite as a reusable workflow: call it from one ten-line file instead of copying Forge's
+# workflows (`forge init` writes the caller). It scores Compliance (lint, types, format, test
+# integrity, test bypass) and Scope with `forge score --lite`: no risk profile, no sandbox user,
+# no trusted test run. It is the check for day one, not the trusted gate; docs/lite.md says
+# what it doesn't protect against and how to move to the full gate.
+#
+#   jobs:
+#     forge:
+#       permissions: {contents: read, pull-requests: write}
+#       uses: hardikashah-eng/Forge/.github/workflows/lite.yml@<sha>
+#       with:
+#         forge-ref: <the same sha>
+name: Forge Lite
+
+on:
+  workflow_call:
+    inputs:
+      forge-ref:
+        description: Forge commit to install. Use the same SHA as the `uses:` line.
+        type: string
+        required: true
+      fail-on:
+        description: Fail the check at this gate level (block, review or never).
+        type: string
+        default: block
+      comment:
+        description: Post the scorecard as a PR comment (same-repository PRs only).
+        type: boolean
+        default: true
+      python-version:
+        type: string
+        default: "3.12"
+    outputs:
+      gate:
+        description: pass, review or block
+        value: ${{ jobs.lite.outputs.gate }}
+
+permissions: {}
+
+jobs:
+  lite:
+    name: Forge Lite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      gate: ${{ steps.score.outputs.gate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Install Forge
+        env:
+          FORGE_REF: ${{ inputs.forge-ref }}
+        run: |
+          if ! [[ "$FORGE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "forge-ref must be a full commit SHA, got '$FORGE_REF'" >&2
+            exit 2
+          fi
+          python -m pip install --quiet "forge-pr @ git+https://github.com/hardikashah-eng/Forge@${FORGE_REF}"
+      - name: Score (Lite)
+        id: score
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          FAIL_ON: ${{ inputs.fail-on }}
+          PR: ${{ github.event.pull_request.number }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          COMMENT: ${{ inputs.comment }}
+          FORGE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Shadow mode (gate.mode: shadow in the target branch's policy): post, never fail.
+          mode=$(git show "origin/${BASE_REF}:.forge/policy.yaml" 2>/dev/null | python -c \
+            "import sys, yaml; print(((yaml.safe_load(sys.stdin) or {}).get('gate') or {}).get('mode', 'enforce'))" \
+            2>/dev/null || echo enforce)
+          if [ "$mode" = "shadow" ]; then
+            FAIL_ON=never
+            echo "Shadow mode: the scorecard is posted, the check never fails." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          comment_args=()
+          if [ "$COMMENT" = "true" ] && [ "$SAME_REPO" = "true" ]; then
+            comment_args=(--comment-pr "$PR")
+          fi
+          set +e
+          forge score --lite --base "origin/${BASE_REF}" --head HEAD \
+            --policy-ref "origin/${BASE_REF}" --fail-on "$FAIL_ON" --json \
+            --markdown-out "$GITHUB_STEP_SUMMARY" "${comment_args[@]}" > scorecard.json
+          status=$?
+          set -e
+          gate=$(python -c "import json; print(json.load(open('scorecard.json'))['gate'])" 2>/dev/null || echo "")
+          echo "gate=${gate}" >> "$GITHUB_OUTPUT"
+          if [ -z "$gate" ]; then
+            echo "Forge stopped without a scorecard; see the log above." >&2
+            exit "${status:-1}"
+          fi
+          exit "$status"

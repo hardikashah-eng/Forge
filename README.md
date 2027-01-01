@@ -346,6 +346,16 @@ Success measures: fewer reverts and HIL regressions on agent PRs, and fewer revi
 
 ## Getting started
 
+**Quickstart (Forge Lite, about five minutes)**
+
+```bash
+pip install "git+https://github.com/hardikashah-eng/forge"
+forge init            # writes .github/workflows/forge.yml (10 lines, pinned) and .forge/policy.yaml
+git add .github/workflows/forge.yml .forge/policy.yaml && git commit -m "Add Forge Lite"
+```
+
+Open a pull request with those two files and its own run posts the first scorecard. Lite scores Compliance (lint, types, format, test integrity, test bypass) and Scope with `forge score --lite`: no risk profile to review, no sandbox user, no test run, nothing copied from this repo. It starts in shadow mode (posts, never fails the check). It runs on `pull_request`, so it is a check for day one, not the trusted gate; [docs/lite.md](docs/lite.md) says what that means and how to move to the full gate.
+
 **Compliance** covers Python, Go, Rust, TypeScript and C/C++:
 
 - New type-check, lint and format failures cost points (mypy/ruff, go build/vet/gofmt, clippy/rustfmt, tsc/ESLint/Prettier, clang/clang-tidy/clang-format, all pinned). Failures already present at the base are free.
