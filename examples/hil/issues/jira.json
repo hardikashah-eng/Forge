@@ -1,0 +1,9 @@
+{
+  "key": "AV-7",
+  "fields": {
+    "summary": "turn-night missed a timing requirement",
+    "description": {"type":"doc","content":[
+      {"type":"paragraph","content":[{"type":"text","text":"Observed age_ms=140 ms"}]}
+    ]}
+  }
+}

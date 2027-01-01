@@ -1,0 +1,64 @@
+{
+  "pool": "lab",
+  "revision": 1,
+  "observed": 1000,
+  "isolated": true,
+  "paused": false,
+  "benches": [
+    {
+      "id": "bad",
+      "profile": "thor",
+      "mode": "active",
+      "heartbeat": 990,
+      "probes_failed": 4,
+      "running": true,
+      "changed": 500,
+      "selftest_passed_at": 989
+    },
+    {
+      "id": "spare",
+      "profile": "thor",
+      "mode": "standby",
+      "heartbeat": 990,
+      "probes_failed": 0,
+      "running": false,
+      "changed": 500,
+      "selftest_passed_at": 989
+    },
+    {
+      "id": "good",
+      "profile": "thor",
+      "mode": "active",
+      "heartbeat": 990,
+      "probes_failed": 0,
+      "running": false,
+      "changed": 500,
+      "selftest_passed_at": 989
+    }
+  ],
+  "jobs": [
+    {
+      "id": "j1",
+      "profile": "thor",
+      "state": "failed",
+      "since": 800,
+      "bench": "bad",
+      "failure": "transport",
+      "retry_safe": true
+    },
+    {
+      "id": "j2",
+      "profile": "thor",
+      "state": "failed",
+      "since": 800,
+      "bench": "bad",
+      "failure": "product"
+    },
+    {
+      "id": "j3",
+      "profile": "thor",
+      "state": "queued",
+      "since": 800
+    }
+  ]
+}

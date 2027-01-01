@@ -1,0 +1,19 @@
+{
+  "incident": "DEMO-7",
+  "scenario": "turn-night",
+  "field_ref": "synthetic-field-7",
+  "bench_ref": "synthetic-bench-3",
+  "requirement": "example-age-bound",
+  "rule": {
+    "signal": "age_ms", "unit": "ms", "op": "max", "bound": "le",
+    "limit": 100, "minimum_samples": 1
+  },
+  "field": [{"scenario":"turn-night","signals":{"age_ms":140}}],
+  "control": [{"scenario":"turn-night","signals":{"age_ms":81}}],
+  "required_capabilities": ["camera-delay"],
+  "bench_result": "passed",
+  "bench_scenarios": ["turn-day"],
+  "bench_signals": ["inference_ms"],
+  "bench_rules": [],
+  "bench_capabilities": []
+}
